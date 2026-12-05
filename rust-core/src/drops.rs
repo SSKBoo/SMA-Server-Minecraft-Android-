@@ -72,6 +72,15 @@ impl DropWorld {
         &self.items
     }
 
+    pub fn list(&self) -> Vec<DroppedItem> {
+        self.items.clone()
+    }
+
+    pub fn remove(&mut self, runtime_id: u64) -> Option<DroppedItem> {
+        let idx = self.items.iter().position(|d| d.runtime_id == runtime_id)?;
+        Some(self.items.remove(idx))
+    }
+
     pub fn take_drop_at(&mut self, bx: i32, by: i32, bz: i32) -> Option<DroppedItem> {
         let idx = self.items.iter().position(|d| {
             d.x.floor() as i32 == bx && d.y.floor() as i32 == by && d.z.floor() as i32 == bz
