@@ -114,7 +114,7 @@ pub fn apply_bone_meal(
     }
 
     let kelp_id = block_state_hash_nbtx_props("minecraft:kelp", &[]);
-    if cur == kelp_id && y + 1 <= 61 {
+    if cur == kelp_id && y < 61 {
         let water_id =
             block_state_hash_nbtx_props("minecraft:water", &[NbtProp::Int("liquid_depth", 0)]);
         if store.get_block(x, y + 1, z) == water_id {

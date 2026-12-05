@@ -1,7 +1,7 @@
-/// Catálogo canónico unificado de `network_id` (Bedrock Edition 1.26.60 / protocolo v2225).
-/// Todos los IDs aquí definidos coinciden con `VANILLA_ITEM_REGISTRY_ZLIB_B64` (`0xa2`) y
-/// garantizan cero colisiones entre crafting, herramientas, armaduras, comida, pesca,
-/// comercio, herrería, destilación, estructuras y combate.
+//! Catálogo canónico unificado de `network_id` (Bedrock Edition 1.26.60 / protocolo v2225).
+//! Todos los IDs aquí definidos coinciden con `VANILLA_ITEM_REGISTRY_ZLIB_B64` (`0xa2`) y
+//! garantizan cero colisiones entre crafting, herramientas, armaduras, comida, pesca,
+//! comercio, herrería, destilación, estructuras y combate.
 
 // --- Bloques básicos y construcción ---
 pub const ITEM_STONE: i32 = 1;

@@ -128,16 +128,11 @@ pub fn score_tactical_utilities(ctx: &TacticalUnitContext) -> Vec<(TacticalActio
         (TacticalAction::RangedSuppress, ranged_u),
         (
             TacticalAction::FlankLeft,
-            flank_bonus * (if (ctx.runtime_id % 2 == 0) { 1.0 } else { 0.85 }),
+            flank_bonus * if ctx.runtime_id % 2 == 0 { 1.0 } else { 0.85 },
         ),
         (
             TacticalAction::FlankRight,
-            flank_bonus
-                * (if !(ctx.runtime_id % 2 == 0) {
-                    1.0
-                } else {
-                    0.85
-                }),
+            flank_bonus * if ctx.runtime_id % 2 != 0 { 1.0 } else { 0.85 },
         ),
         (TacticalAction::HoldShieldWall, shield_wall_u),
         (TacticalAction::AdvanceDirect, direct_u),

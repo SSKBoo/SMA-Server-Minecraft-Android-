@@ -12,7 +12,7 @@ pub const HOSTILE_ATTACK_COOLDOWN_TICKS: u8 = 20;
 pub const SUNLIGHT_BURN_INTERVAL_TICKS: u8 = 20;
 
 /// Entidad/mob del servidor (P2 + Ola 4 IA hostil).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MobEntity {
     pub runtime_id: u64,
     pub entity_type: String,
@@ -1056,7 +1056,7 @@ impl EntityWorld {
                 let sy = Self::resolve_step_y(store, sx, py, sz).unwrap_or(64.0);
                 let k = match nb {
                     crate::dimensions::NetherBiome::CrimsonForest => {
-                        if (tick % 160 == 0) {
+                        if tick % 160 == 0 {
                             "minecraft:hoglin"
                         } else {
                             "minecraft:piglin"
@@ -1066,7 +1066,7 @@ impl EntityWorld {
                     crate::dimensions::NetherBiome::SoulSandValley => "minecraft:skeleton",
                     crate::dimensions::NetherBiome::WarpedForest => "minecraft:enderman",
                     crate::dimensions::NetherBiome::NetherWastes => {
-                        if (tick / (80) % 3 == 0) {
+                        if tick / 80 % 3 == 0 {
                             "minecraft:ghast"
                         } else {
                             "minecraft:piglin"
@@ -1095,7 +1095,7 @@ impl EntityWorld {
                                 _ => "minecraft:dolphin",
                             },
                             crate::world::Biome::ColdOcean | crate::world::Biome::FrozenOcean => {
-                                if (tick / (80) % 2 == 0) {
+                                if tick / 80 % 2 == 0 {
                                     "minecraft:salmon"
                                 } else {
                                     "minecraft:squid"
@@ -1109,7 +1109,7 @@ impl EntityWorld {
                                 }
                             }
                             _ => {
-                                if (tick / (80) % 3 == 0) {
+                                if tick / 80 % 3 == 0 {
                                     "minecraft:turtle"
                                 } else {
                                     "minecraft:cod"

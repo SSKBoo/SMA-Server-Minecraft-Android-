@@ -1,5 +1,9 @@
-use crate::block_catalog::block_state_hash_nbtx;
+use crate::block_catalog::block_state_hash_nbtx_props;
 use crate::containers::ContainerStore;
+
+fn block_state_hash_nbtx(name: &str) -> u32 {
+    block_state_hash_nbtx_props(name, &[])
+}
 use crate::inventory::InvSlot;
 use crate::item_catalog::*;
 use crate::world::ChunkStore;
@@ -162,7 +166,7 @@ pub fn generate_wfc_dungeon(width: usize, height: usize, seed: u64) -> WfcDungeo
             WfcTile::BossArena
         } else if (gx + gy).is_multiple_of(3) {
             WfcTile::LootVault
-        } else if (gx % 2 == 0) {
+        } else if gx % 2 == 0 {
             WfcTile::CorridorNS
         } else {
             WfcTile::CorridorEW

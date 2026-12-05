@@ -87,7 +87,7 @@ impl LivingWorldState {
             };
             f.prosperity = (f.prosperity + delta).clamp(0.3, 2.0);
             if i == 1 {
-                f.active_patrol = (world_day % 2 == 0);
+                f.active_patrol = world_day % 2 == 0;
                 f.home_pos.0 = ((world_day as i32 * 37) % 240) - 120;
             }
         }

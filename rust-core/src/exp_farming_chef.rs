@@ -38,7 +38,7 @@ pub enum DishKind {
     HeartyPie,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct DishRecipe {
     pub dish: DishKind,
     pub ingredients: &'static [(&'static str, u8)],

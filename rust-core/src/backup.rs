@@ -533,7 +533,7 @@ pub fn surgical_rollback(
         let blob_path = obj_dir.join(format!("{}.gz", rec.blake3_hex));
         let blob_file = std::fs::File::open(&blob_path)
             .map_err(|e| format!("blob CAS faltante {}: {}", rec.blake3_hex, e))?;
-        let mut gz = GzDecoder::new(blob_file);
+        let gz = GzDecoder::new(blob_file);
         let mut decoded = Vec::new();
         gz.take(MAX_BACKUP_DECOMPRESS_BYTES)
             .read_to_end(&mut decoded)

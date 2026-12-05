@@ -1,5 +1,9 @@
-use crate::block_catalog::block_state_hash_nbtx;
+use crate::block_catalog::block_state_hash_nbtx_props;
 use crate::drops::DropWorld;
+
+fn block_state_hash_nbtx(name: &str) -> u32 {
+    block_state_hash_nbtx_props(name, &[])
+}
 use crate::entities::EntityWorld;
 use crate::storage::{experimental_world_dir, is_experimental_world_path};
 use crate::world::ChunkStore;
@@ -471,8 +475,8 @@ impl LabEngine {
             }
             PrebuiltTemplate::Tower => {
                 for dy in 0..8 {
-                    for dx in -2..=2 {
-                        for dz in -2..=2 {
+                    for dx in -2i32..=2 {
+                        for dz in -2i32..=2 {
                             let shell = dx.abs() == 2 || dz.abs() == 2 || dy == 0 || dy == 7;
                             let id = if dy == 7 && (dx.abs() == 2 && dz.abs() == 2) {
                                 torch
@@ -507,8 +511,8 @@ impl LabEngine {
             }
             PrebuiltTemplate::Bunker => {
                 for dy in 0..4 {
-                    for dx in -3..=3 {
-                        for dz in -3..=3 {
+                    for dx in -3i32..=3 {
+                        for dz in -3i32..=3 {
                             let shell = dx.abs() == 3 || dz.abs() == 3 || dy == 0 || dy == 3;
                             let door = dz == -3 && dx == 0 && (dy == 1 || dy == 2);
                             let id = if door {
@@ -526,8 +530,8 @@ impl LabEngine {
                 }
             }
             PrebuiltTemplate::VillagePlaza => {
-                for dx in -4..=4 {
-                    for dz in -4..=4 {
+                for dx in -4i32..=4 {
+                    for dz in -4i32..=4 {
                         let id = if dx == 0 && dz == 0 {
                             block_state_hash_nbtx("minecraft:bell")
                         } else if dx.abs() <= 1 && dz.abs() <= 1 {

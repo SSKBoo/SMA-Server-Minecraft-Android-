@@ -1,7 +1,5 @@
 use crate::inventory::PlayerInventory;
-use crate::item_catalog::{
-    ITEM_BOOKSHELF, ITEM_BREAD, ITEM_COAL, ITEM_EMERALD, ITEM_IRON_PICKAXE, ITEM_LANTERN,
-};
+use crate::item_catalog::{ITEM_BREAD, ITEM_COAL, ITEM_EMERALD, ITEM_IRON_PICKAXE};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TradeOffer {

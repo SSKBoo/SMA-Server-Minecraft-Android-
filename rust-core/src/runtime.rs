@@ -4626,7 +4626,7 @@ pub fn build_v2225_start_game_packet_bytes() -> Result<Bytes, String> {
             dimension: 0,
         },
         generator_type,
-        game_type,
+        game_type: game_type.clone(),
         is_hardcore_enabled: false,
         game_difficulty,
         default_spawn_block_position: NetworkBlockPosition { x: 0, y: 64, z: 0 },
@@ -8230,7 +8230,7 @@ pub fn handle_bedrock_session_data(
                             -pitch_rad.sin(),
                             yaw_rad.cos() * pitch_rad.cos(),
                         );
-                        if (progress.player_auth_input_count % 4 == 0) {
+                        if progress.player_auth_input_count % 4 == 0 {
                             if let Ok(mut ew) = entity_world().lock() {
                                 ew.set_player_look(peer_addr, progress.look_dir);
                             }
@@ -9888,7 +9888,7 @@ pub fn handle_bedrock_session_data(
                                                                 .unwrap_or(true);
                                                             if !allowed {
                                                                 send_server_chat(peer_addr, "[Claim] Territorio protegido: no puedes construir aquí.");
-                                                                continue;
+                                                                return;
                                                             }
                                                         }
                                                         if crop_override.is_some() {
@@ -12824,7 +12824,7 @@ pub fn start_async_engine(
                                     }
                                 }
                             }
-                            let (mut m_res, p_res) = if let Ok(mut ew) = entity_world().lock() {
+                            let (m_res, p_res) = if let Ok(mut ew) = entity_world().lock() {
                                 let m = ew.tick_ai(ai_tick, cur_world_time, &store, &ai_players);
                                 let nat = ew.step_natural_spawning(
                                     ai_tick,
@@ -13298,7 +13298,7 @@ pub fn start_async_engine(
                                     0,
                                     260,
                                 );
-                                if (ai_tick % 80 == 0) {
+                                if ai_tick % 80 == 0 {
                                     survival_pkts.push((
                                         BroadcastTarget::Only(paddr),
                                         crate::effects::build_v2225_mob_effect_bytes(
@@ -13404,7 +13404,7 @@ pub fn start_async_engine(
                     if let Ok(mut mt) = metrics_tracker().lock() {
                         mt.record_tick(tick_start.elapsed().as_micros() as u64);
                     }
-                    if (ai_tick % 100 == 0) {
+                    if ai_tick % 100 == 0 {
                         let therm_enabled = lab_engine()
                             .lock()
                             .map(|l| l.is_enabled(crate::lab::ExperimentalFeature::ThermalWatchdog))
