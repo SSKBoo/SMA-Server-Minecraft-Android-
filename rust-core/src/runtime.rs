@@ -7979,6 +7979,39 @@ pub fn handle_bedrock_session_data(
                                 );
                             }
                         }
+                        Ok((4, target)) => {
+                            let is_villager = entity_world()
+                                .lock()
+                                .ok()
+                                .and_then(|ew| {
+                                    ew.list()
+                                        .into_iter()
+                                        .find(|m| m.runtime_id == target)
+                                        .map(|m| m.entity_type.contains("villager"))
+                                })
+                                .unwrap_or(false);
+                            if is_villager {
+                                if let Ok(vm) = villager_merchant().lock() {
+                                    let trade_pkt = crate::trading::build_v2225_update_trade_bytes(
+                                        target as i64,
+                                        progress.remote_entity_id.max(1) as i64,
+                                        2,
+                                        vm.profession,
+                                        vm.level,
+                                        &vm.offers,
+                                        vm.cured_discount,
+                                    );
+                                    let batch = session.encode(&[trade_pkt]);
+                                    conn.send(batch, now);
+                                }
+                            } else {
+                                log::info!(
+                                    "[Bedrock Inventory] Interact acción=4 target={} de {} (sin manejar)",
+                                    target,
+                                    peer_addr
+                                );
+                            }
+                        }
                         Ok((action, target)) => log::info!(
                             "[Bedrock Inventory] Interact acción={} target={} de {} (sin manejar)",
                             action,
@@ -10085,6 +10118,32 @@ pub fn start_async_engine(
                             / 24_000;
                         if let Ok(mut vm) = villager_merchant().lock() {
                             let _ = vm.restock_if_due(world_day);
+                            let wt = WORLD_TIME.load(std::sync::atomic::Ordering::Relaxed);
+                            let activity =
+                                crate::trading::VillagerScheduleActivity::activity_for_time(wt);
+                            let sched_target = match activity {
+                                crate::trading::VillagerScheduleActivity::Work => vm.workstation,
+                                crate::trading::VillagerScheduleActivity::Sleep => vm.bed,
+                                _ => None,
+                            };
+                            if let Some((tx, ty, tz)) = sched_target {
+                                if let Ok(mut ew) = entity_world().lock() {
+                                    let vids: Vec<u64> = ew
+                                        .list()
+                                        .into_iter()
+                                        .filter(|m| m.entity_type.contains("villager"))
+                                        .map(|m| m.runtime_id)
+                                        .collect();
+                                    for vid in vids {
+                                        let _ = ew.step_toward_target(
+                                            vid,
+                                            (tx as f32 + 0.5, ty as f32, tz as f32 + 0.5),
+                                            0.2,
+                                            &store,
+                                        );
+                                    }
+                                }
+                            }
                         }
                         if let Ok(mut cw) = copper_world().lock() {
                             if !cw.blocks.is_empty() {
@@ -12250,5 +12309,25 @@ mod tests {
             3
         ));
         assert_ne!(store.get_block(2, 64, 2), wheat0);
+    }
+
+    #[test]
+    fn ola33_villages_professions_schedules_and_curing_work() {
+        let mut vm = villager_merchant().lock().expect("vm lock");
+        vm.set_profession(
+            crate::trading::VillagerProfession::Toolsmith,
+            Some((6, 64, 6)),
+        );
+        assert!(vm.cure_zombie_villager(true, true));
+        let pkt = crate::trading::build_v2225_update_trade_bytes(
+            77,
+            1,
+            2,
+            vm.profession,
+            vm.level,
+            &vm.offers,
+            vm.cured_discount,
+        );
+        assert_eq!(pkt[0], 0x50);
     }
 }

@@ -482,6 +482,8 @@ pub fn build_canonical_block_pairs() -> Vec<(u32, i32)> {
         "minecraft:deepslate_emerald_ore",
         "minecraft:deepslate_diamond_ore",
         "minecraft:lightning_rod",
+        "minecraft:bell",
+        "minecraft:dirt_path",
     ] {
         push_unique(name, &[]);
     }

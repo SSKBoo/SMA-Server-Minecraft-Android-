@@ -530,6 +530,32 @@ impl EntityWorld {
         Self::resolve_step_y_max(store, x, cur_y, z, 1)
     }
 
+    /// Mueve una entidad un paso hacia `target` respetando colisión/escalón de 1 bloque.
+    pub fn step_toward_target(
+        &mut self,
+        runtime_id: u64,
+        target: (f32, f32, f32),
+        speed: f32,
+        store: &ChunkStore,
+    ) -> Option<MobEntity> {
+        let mob = self.entities.get_mut(&runtime_id)?;
+        let dx = target.0 - mob.x;
+        let dz = target.2 - mob.z;
+        let dist = (dx * dx + dz * dz).sqrt();
+        if dist <= 0.15 {
+            return None;
+        }
+        let step = speed.clamp(0.05, dist);
+        let nx = mob.x + (dx / dist) * step;
+        let nz = mob.z + (dz / dist) * step;
+        let ny = Self::resolve_step_y(store, nx, mob.y, nz)?;
+        mob.x = nx;
+        mob.y = ny;
+        mob.z = nz;
+        mob.yaw = dz.atan2(dx).to_degrees();
+        Some(mob.clone())
+    }
+
     /// Avanza 1 tick de IA completa: spawn nocturno, persecución, ataque melee con cooldown y quemadura solar.
     /// `players`: `(SocketAddr, x, feet_y, z, dead)`.
     pub fn tick_ai(
@@ -1305,5 +1331,16 @@ mod tests {
             ),
             Some("minecraft:dolphin")
         );
+    }
+
+    #[test]
+    fn entity_step_toward_target_moves_villager_along_path() {
+        let store = ChunkStore::flat_for_test(0, 1, 2);
+        let mut ew = EntityWorld::new();
+        let v = ew.spawn_mob("minecraft:villager", 0.5, 64.0, 0.5).unwrap();
+        let moved = ew
+            .step_toward_target(v.runtime_id, (5.5, 64.0, 0.5), 0.25, &store)
+            .unwrap();
+        assert!(moved.x > 0.5);
     }
 }
