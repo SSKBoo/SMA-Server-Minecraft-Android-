@@ -368,6 +368,23 @@ pub fn fluid_engine() -> &'static Mutex<crate::fluids::FluidEngine> {
     FLUID_ENGINE.get_or_init(|| Mutex::new(crate::fluids::FluidEngine::new()))
 }
 
+pub fn conduit_positions() -> &'static Mutex<std::collections::HashSet<(i32, i32, i32)>> {
+    static CONDUITS: OnceLock<Mutex<std::collections::HashSet<(i32, i32, i32)>>> = OnceLock::new();
+    CONDUITS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+pub fn weather_state() -> &'static Mutex<crate::weather::WeatherState> {
+    static WEATHER: OnceLock<Mutex<crate::weather::WeatherState>> = OnceLock::new();
+    WEATHER.get_or_init(|| Mutex::new(crate::weather::WeatherState::default()))
+}
+
+pub type TrackedCropEntry = (i32, i32, i32, crate::farming::CropKind);
+
+pub fn tracked_crops() -> &'static Mutex<Vec<TrackedCropEntry>> {
+    static CROPS: OnceLock<Mutex<Vec<TrackedCropEntry>>> = OnceLock::new();
+    CROPS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 pub fn metrics_tracker() -> &'static Mutex<crate::metrics::MetricsTracker> {
     METRICS_TRACKER.get_or_init(|| Mutex::new(crate::metrics::MetricsTracker::new()))
 }
@@ -1042,6 +1059,50 @@ pub fn world_store() -> &'static Mutex<crate::world::ChunkStore> {
                         block_state_hash_nbtx("minecraft:sand"),
                         block_state_hash_nbtx("minecraft:sandstone"),
                         block_state_hash_nbtx("minecraft:water"),
+                    )
+                    .with_marine_blocks(
+                        block_state_hash_nbtx("minecraft:kelp"),
+                        block_state_hash_nbtx("minecraft:seagrass"),
+                        block_state_hash_nbtx("minecraft:sea_pickle"),
+                        [
+                            block_state_hash_nbtx("minecraft:tube_coral_block"),
+                            block_state_hash_nbtx("minecraft:brain_coral_block"),
+                            block_state_hash_nbtx("minecraft:bubble_coral_block"),
+                            block_state_hash_nbtx("minecraft:fire_coral_block"),
+                            block_state_hash_nbtx("minecraft:horn_coral_block"),
+                        ],
+                        block_state_hash_nbtx("minecraft:sponge"),
+                        block_state_hash_nbtx("minecraft:packed_ice"),
+                        block_state_hash_nbtx("minecraft:blue_ice"),
+                    )
+                    .with_ola32_blocks(
+                        block_state_hash_nbtx("minecraft:deepslate"),
+                        block_state_hash_nbtx("minecraft:copper_ore"),
+                        block_state_hash_nbtx("minecraft:gold_ore"),
+                        block_state_hash_nbtx("minecraft:lapis_ore"),
+                        block_state_hash_nbtx("minecraft:emerald_ore"),
+                        block_state_hash_nbtx("minecraft:diamond_ore"),
+                        [
+                            block_state_hash_nbtx("minecraft:deepslate_coal_ore"),
+                            block_state_hash_nbtx("minecraft:deepslate_iron_ore"),
+                            block_state_hash_nbtx("minecraft:deepslate_copper_ore"),
+                            block_state_hash_nbtx("minecraft:deepslate_gold_ore"),
+                            block_state_hash_nbtx("minecraft:deepslate_redstone_ore"),
+                            block_state_hash_nbtx("minecraft:deepslate_lapis_ore"),
+                            block_state_hash_nbtx("minecraft:deepslate_emerald_ore"),
+                            block_state_hash_nbtx("minecraft:deepslate_diamond_ore"),
+                        ],
+                        block_state_hash_nbtx("minecraft:mycelium"),
+                        block_state_hash_nbtx("minecraft:red_mushroom_block"),
+                        block_state_hash_nbtx("minecraft:mud"),
+                        block_state_hash_nbtx("minecraft:moss_block"),
+                        block_state_hash_nbtx("minecraft:dripstone_block"),
+                        block_state_hash_nbtx("minecraft:sculk"),
+                        block_state_hash_nbtx("minecraft:pale_oak_log"),
+                        block_state_hash_nbtx("minecraft:pale_oak_leaves"),
+                        block_state_hash_nbtx("minecraft:creaking_heart"),
+                        block_state_hash_nbtx("minecraft:cherry_log"),
+                        block_state_hash_nbtx("minecraft:cherry_leaves"),
                     ),
             )
         } else {
@@ -2085,6 +2146,7 @@ fn handle_world_command(message: &str, peer_addr: SocketAddr) -> bool {
         || trimmed.starts_with("/heal")
         || trimmed.starts_with("/kill")
         || trimmed.starts_with("/summon")
+        || trimmed.starts_with("/weather")
         || trimmed.starts_with("/allowlist");
     if is_admin_cmd && !is_peer_op(&world_base, peer_addr) {
         send_server_chat(
@@ -2138,6 +2200,18 @@ fn handle_world_command(message: &str, peer_addr: SocketAddr) -> bool {
         } else {
             log::warn!("[Bedrock World] Uso: /setblock <x> <y> <z> <block_runtime_id>");
         }
+        return true;
+    }
+    if let Some((w_kind, w_dur)) = crate::weather::WeatherState::parse_weather_command(message) {
+        if let Ok(mut ws) = weather_state().lock() {
+            for pkt in ws.set_weather(w_kind, w_dur) {
+                publish_broadcast(pkt);
+            }
+        }
+        send_server_chat(
+            peer_addr,
+            &format!("Clima actualizado a {}", w_kind.as_str()),
+        );
         return true;
     }
     if message.trim().eq_ignore_ascii_case("/save") {
@@ -4491,6 +4565,15 @@ pub fn apply_block_place_in_dim(
         if let Ok(mut fe) = fluid_engine().lock() {
             fe.on_block_changed(&store, (x, y, z));
         }
+        if effective_id == block_state_hash_nbtx("minecraft:conduit") {
+            if let Ok(mut cp) = conduit_positions().lock() {
+                cp.insert((x, y, z));
+            }
+        } else if effective_id == block_state_hash_nbtx("minecraft:lightning_rod") {
+            if let Ok(mut ws) = weather_state().lock() {
+                ws.register_lightning_rod((x, y, z));
+            }
+        }
         let hopper_id = block_state_hash_nbtx("minecraft:hopper");
         let dispenser_id = block_state_hash_nbtx("minecraft:dispenser");
         let dropper_id = block_state_hash_nbtx("minecraft:dropper");
@@ -4564,18 +4647,26 @@ pub fn apply_block_break_in_dim(
 ) -> u32 {
     let sand_id = block_state_hash_nbtx("minecraft:sand");
     let gravel_id = block_state_hash_nbtx("minecraft:gravel");
-    let (prev_id, rs_updates, container_items, fell_above) = if let Ok(mut store) =
+    let (prev_id, next_id, rs_updates, container_items, fell_above) = if let Ok(mut store) =
         store_for_dimension(dim).lock()
     {
         let prev = store.get_block(x, y, z);
-        let air_id = store.air_id();
-        store.set_block(x, y, z, air_id);
+        let next_id = crate::fluids::break_waterlogged_block(&mut store, (x, y, z));
         let fell = falling_blocks()
             .lock()
             .map(|mut fb| fb.trigger_column_above_spawned(&mut store, x, y, z, sand_id, gravel_id))
             .unwrap_or_default();
         if let Ok(mut fe) = fluid_engine().lock() {
             fe.on_block_changed(&store, (x, y, z));
+        }
+        if prev == block_state_hash_nbtx("minecraft:conduit") {
+            if let Ok(mut cp) = conduit_positions().lock() {
+                cp.remove(&(x, y, z));
+            }
+        } else if prev == block_state_hash_nbtx("minecraft:lightning_rod") {
+            if let Ok(mut ws) = weather_state().lock() {
+                ws.unregister_lightning_rod((x, y, z));
+            }
         }
         let rsu = redstone_engine()
             .lock()
@@ -4585,9 +4676,15 @@ pub fn apply_block_break_in_dim(
             .lock()
             .map(|mut cs| cs.take_all_items_at((x, y, z)))
             .unwrap_or_default();
-        (prev, rsu, c_items, fell)
+        (prev, next_id, rsu, c_items, fell)
     } else {
-        (0, Vec::new(), Vec::new(), Vec::new())
+        (
+            0,
+            air_block_runtime_id(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     };
     let air_id = air_block_runtime_id();
     for ((fx, fy, fz), fb) in fell_above {
@@ -4608,13 +4705,13 @@ pub fn apply_block_break_in_dim(
         };
         publish_broadcast(crate::entities::build_v2225_add_actor_bytes(&falling_mob));
     }
-    publish_broadcast(build_v2225_update_block_bytes(x, y, z, air_id));
+    publish_broadcast(build_v2225_update_block_bytes(x, y, z, next_id));
     crate::bridge::cross_play_bus().publish(crate::bridge::UnifiedEvent::BlockUpdate {
         x,
         y,
         z,
-        bedrock_id: air_id,
-        java_state_id: 0,
+        bedrock_id: next_id,
+        java_state_id: crate::bridge::bedrock_to_java_block(next_id),
     });
     broadcast_redstone_updates(rs_updates);
     if let Some((net_id, block_rid, count)) = block_runtime_to_drop_item_at(prev_id, (x, y, z)) {
@@ -7168,6 +7265,9 @@ pub fn handle_bedrock_session_data(
                         let prev_x = progress.last_position.0;
                         let prev_z = progress.last_position.2;
                         progress.last_position = (input.x, input.y, input.z);
+                        if let Ok(mut ew) = entity_world().lock() {
+                            ew.set_player_look(peer_addr, input.yaw, input.pitch);
+                        }
                         if progress.remote_entity_id == 0 {
                             progress.remote_entity_id = allocate_remote_entity_id();
                         }
@@ -9938,7 +10038,7 @@ pub fn start_async_engine(
                     } else {
                         Vec::new()
                     };
-                    let (rs_updates, fluid_updates, drop_res, falling_res) =
+                    let (rs_updates, fluid_updates, drop_res, falling_res, bubble_deltas, conduit_targets) =
                         if let Ok(mut store) = world_store().lock() {
                         let rsu = if let (Ok(mut cs), Ok(mut dw), Ok(mut pw), Ok(mut rs)) = (
                             container_store().lock(),
@@ -9994,6 +10094,25 @@ pub fn start_async_engine(
                         if let Ok(mut sw) = sculk_world().lock() {
                             sw.tick();
                         }
+                        if let Ok(mut ws) = weather_state().lock() {
+                            for wpkt in ws.tick() {
+                                publish_broadcast(wpkt);
+                            }
+                        }
+                        if let Ok(crops) = tracked_crops().lock() {
+                            if !crops.is_empty() {
+                                let wt = WORLD_TIME
+                                    .load(std::sync::atomic::Ordering::Relaxed)
+                                    .max(0) as u64;
+                                for (cx, cy, cz, cid) in
+                                    crate::farming::tick_random_crop_growth(&mut store, &crops, wt)
+                                {
+                                    publish_broadcast(build_v2225_update_block_bytes(
+                                        cx, cy, cz, cid,
+                                    ));
+                                }
+                            }
+                        }
                         if let Ok(mut cbw) = command_block_world().lock() {
                             if !cbw.blocks.is_empty() {
                                 let _ = cbw.tick(&mut |cmd| {
@@ -10044,15 +10163,95 @@ pub fn start_async_engine(
                                 }
                             }
                         }
-                        (rsu, flu, dr, fb_res)
+                        let mut bubble_deltas: Vec<(SocketAddr, f32)> = Vec::new();
+                        let mut conduit_targets: Vec<SocketAddr> = Vec::new();
+                        {
+                            let water_id = fluid_engine()
+                                .lock()
+                                .map(|fe| fe.table.state_id(crate::fluids::FluidKind::Water, 0))
+                                .unwrap_or(0);
+                            let soul_sand_id = block_state_hash_nbtx("minecraft:soul_sand");
+                            let magma_id = block_state_hash_nbtx("minecraft:magma");
+                            if water_id != 0 {
+                                for &(paddr, _, px, py, pz) in &player_positions {
+                                    if let Some(kind) = crate::fluids::classify_bubble_column(
+                                        &store,
+                                        (px.floor() as i32, py.floor() as i32, pz.floor() as i32),
+                                        water_id,
+                                        soul_sand_id,
+                                        magma_id,
+                                    ) {
+                                        bubble_deltas.push((
+                                            paddr,
+                                            crate::fluids::bubble_column_vertical_velocity(kind),
+                                        ));
+                                    }
+                                }
+                                if let Ok(cp) = conduit_positions().lock() {
+                                    if !cp.is_empty() {
+                                        let prismarine_ids = [
+                                            block_state_hash_nbtx("minecraft:prismarine"),
+                                            block_state_hash_nbtx("minecraft:prismarine_bricks"),
+                                            block_state_hash_nbtx("minecraft:dark_prismarine"),
+                                            block_state_hash_nbtx("minecraft:sea_lantern"),
+                                        ];
+                                        for &(cx, cy, cz) in cp.iter() {
+                                            let frame = crate::fluids::check_conduit_frame(
+                                                &store,
+                                                (cx, cy, cz),
+                                                &prismarine_ids,
+                                                water_id,
+                                            );
+                                            let rad = crate::fluids::conduit_effect_radius(frame);
+                                            if rad > 0.0 {
+                                                for &(paddr, _, px, py, pz) in &player_positions {
+                                                    let dx = px - (cx as f32 + 0.5);
+                                                    let dy = py - (cy as f32 + 0.5);
+                                                    let dz = pz - (cz as f32 + 0.5);
+                                                    if dx * dx + dy * dy + dz * dz <= rad * rad {
+                                                        conduit_targets.push(paddr);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        (rsu, flu, dr, fb_res, bubble_deltas, conduit_targets)
                     } else {
                         (
                             Vec::new(),
                             Vec::new(),
                             crate::drops::DropTickResult::default(),
                             crate::falling_blocks::FallingStepOutcome::default(),
+                            Vec::new(),
+                            Vec::new(),
                         )
                     };
+                    if !bubble_deltas.is_empty() || !conduit_targets.is_empty() {
+                        if let Ok(mut guard) = peers.lock() {
+                            for (addr, dy) in bubble_deltas {
+                                if let Some(peer) =
+                                    guard.values_mut().find(|p| p.remote_addr == addr)
+                                {
+                                    peer.progress.last_position.1 =
+                                        (peer.progress.last_position.1 + dy).clamp(-64.0, 319.0);
+                                }
+                            }
+                            for addr in conduit_targets {
+                                if let Some(peer) =
+                                    guard.values_mut().find(|p| p.remote_addr == addr)
+                                {
+                                    peer.progress.survival.effects.apply(
+                                        crate::effects::EffectKind::ConduitPower,
+                                        0,
+                                        260,
+                                    );
+                                }
+                            }
+                        }
+                    }
                     // Ejecutar hooks WASM / scripts fuera del lock de world_store() para evitar deadlocks
                     let tick_now_outer = WORLD_TIME.load(std::sync::atomic::Ordering::Relaxed);
                     if let Ok(mut ph) = plugin_host().lock() {
@@ -12001,5 +12200,55 @@ mod tests {
             b"SUBCHUNK_BYTES"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ola31_sea_update_wires_cleanly() {
+        let mut store = crate::world::ChunkStore::flat_for_test(0, 1, 2);
+        let water_id = fluid_engine()
+            .lock()
+            .expect("fe lock")
+            .table
+            .state_id(crate::fluids::FluidKind::Water, 0);
+        let slab_id = block_state_hash_nbtx("minecraft:oak_slab");
+        store.set_block(4, 64, 4, slab_id);
+        store.set_waterlogged(4, 64, 4, water_id);
+        assert_eq!(store.get_liquid_layer1(4, 64, 4), Some(water_id));
+        let restored = crate::fluids::break_waterlogged_block(&mut store, (4, 64, 4));
+        assert_eq!(restored, water_id);
+        assert_eq!(store.get_block(4, 64, 4), water_id);
+        assert_eq!(store.get_liquid_layer1(4, 64, 4), None);
+
+        let riptide = crate::enchanting::riptide_launch_velocity(3, true, (0.0, 1.0, 0.0));
+        assert!(riptide.is_some());
+    }
+
+    #[test]
+    fn ola32_biomes_weather_farming_and_creaking_wire_cleanly() {
+        let mut ws = weather_state().lock().expect("weather lock");
+        let pkts = ws.set_weather(crate::weather::WeatherKind::Thunder, Some(100));
+        assert!(!pkts.is_empty());
+        assert!(ws.is_thundering());
+        let rod_id = block_state_hash_nbtx("minecraft:lightning_rod");
+        let mut store = crate::world::ChunkStore::flat_for_test(0, 1, 2);
+        store.set_block(12, 65, 12, rod_id);
+        ws.register_lightning_rod((12, 65, 12));
+        let (rx, ry, rz, redirected) = ws.strike_lightning(&store, 0, 0, rod_id);
+        assert!(redirected);
+        assert_eq!((rx, ry, rz), (12, 66, 12));
+        drop(ws);
+
+        let wheat0 = crate::redstone::block_state_hash_nbtx_props(
+            "minecraft:wheat",
+            &[crate::redstone::NbtProp::Int("growth", 0)],
+        );
+        store.set_block(2, 64, 2, wheat0);
+        assert!(crate::farming::apply_bone_meal(
+            &mut store,
+            (2, 64, 2),
+            crate::farming::CropKind::Wheat,
+            3
+        ));
+        assert_ne!(store.get_block(2, 64, 2), wheat0);
     }
 }

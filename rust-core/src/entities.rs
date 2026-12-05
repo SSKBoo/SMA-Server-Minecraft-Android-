@@ -46,9 +46,28 @@ impl MobEntity {
                 | "minecraft:ravager"
                 | "minecraft:guardian"
                 | "minecraft:elder_guardian"
+                | "minecraft:drowned"
+                | "minecraft:creaking"
                 | "minecraft:breeze"
                 | "minecraft:bogged"
                 | "minecraft:phantom"
+        )
+    }
+
+    pub fn is_aquatic(&self) -> bool {
+        matches!(
+            self.entity_type.as_str(),
+            "minecraft:squid"
+                | "minecraft:glow_squid"
+                | "minecraft:cod"
+                | "minecraft:salmon"
+                | "minecraft:tropical_fish"
+                | "minecraft:pufferfish"
+                | "minecraft:dolphin"
+                | "minecraft:turtle"
+                | "minecraft:guardian"
+                | "minecraft:elder_guardian"
+                | "minecraft:drowned"
         )
     }
 
@@ -72,6 +91,7 @@ impl MobEntity {
             "minecraft:pillager" | "minecraft:bogged" => 4.0,
             "minecraft:vindicator" => 9.0,
             "minecraft:evoker" | "minecraft:guardian" => 6.0,
+            "minecraft:drowned" | "minecraft:creaking" => 3.0,
             "minecraft:ravager" => 12.0,
             "minecraft:elder_guardian" => 8.0,
             "minecraft:breeze" => 3.0,
@@ -130,6 +150,7 @@ pub struct EntityWorld {
     tamed_by: HashMap<u64, String>,
     saddled: HashSet<u64>,
     path_cache: crate::pathfinding::PathCache,
+    player_looks: HashMap<SocketAddr, (f32, f32, f32)>,
 }
 
 fn shared_fluid_table() -> &'static crate::fluids::FluidTable {
@@ -149,7 +170,53 @@ impl EntityWorld {
             tamed_by: HashMap::new(),
             saddled: HashSet::new(),
             path_cache: crate::pathfinding::PathCache::default(),
+            player_looks: HashMap::new(),
         }
+    }
+
+    pub fn set_player_look(&mut self, addr: SocketAddr, yaw_deg: f32, pitch_deg: f32) {
+        let yaw = yaw_deg.to_radians();
+        let pitch = pitch_deg.to_radians();
+        let cp = pitch.cos();
+        let dir = (-yaw.sin() * cp, -pitch.sin(), yaw.cos() * cp);
+        self.player_looks.insert(addr, dir);
+    }
+
+    pub fn is_creaking_watched(
+        &self,
+        mob: &MobEntity,
+        players: &[(SocketAddr, f32, f32, f32, bool)],
+    ) -> bool {
+        Self::is_creaking_watched_with(&self.player_looks, mob, players)
+    }
+
+    fn is_creaking_watched_with(
+        player_looks: &HashMap<SocketAddr, (f32, f32, f32)>,
+        mob: &MobEntity,
+        players: &[(SocketAddr, f32, f32, f32, bool)],
+    ) -> bool {
+        if mob.entity_type != "minecraft:creaking" {
+            return false;
+        }
+        for &(addr, px, py, pz, dead) in players {
+            if dead {
+                continue;
+            }
+            let Some(&(lx, ly, lz)) = player_looks.get(&addr) else {
+                continue;
+            };
+            let dx = mob.x - px;
+            let dy = mob.y - py;
+            let dz = mob.z - pz;
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            if dist > 0.01 && dist <= 32.0 {
+                let dot = (dx * lx + dy * ly + dz * lz) / dist;
+                if dot > 0.65 {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn spawn_mob(&mut self, entity_type: &str, x: f32, y: f32, z: f32) -> Option<MobEntity> {
@@ -585,6 +652,11 @@ impl EntityWorld {
                     .filter(|t| t.4 <= HOSTILE_CHASE_RANGE)
                     .min_by(|a, b| a.4.total_cmp(&b.4));
 
+                if mob.entity_type == "minecraft:creaking"
+                    && Self::is_creaking_watched_with(&self.player_looks, mob, players)
+                {
+                    continue;
+                }
                 if let Some((taddr, px, py, pz, dist)) = nearest {
                     if mob.entity_type == "minecraft:creeper" {
                         if dist <= 3.0 {
@@ -661,12 +733,44 @@ impl EntityWorld {
                     self.creeper_fuses.remove(&mob_id);
                 }
             } else if (tick + mob.tick_phase).is_multiple_of(20) {
-                let angle =
-                    ((tick + mob.tick_phase * 7) % 360) as f32 * std::f32::consts::PI / 180.0;
-                mob.x += angle.cos() * 0.35;
-                mob.z += angle.sin() * 0.35;
-                mob.yaw = angle.to_degrees();
-                res.moved.push(mob.clone());
+                if mob.is_aquatic() {
+                    let angle =
+                        ((tick + mob.tick_phase * 7) % 360) as f32 * std::f32::consts::PI / 180.0;
+                    let nx = mob.x + angle.cos() * 0.45;
+                    let nz = mob.z + angle.sin() * 0.45;
+                    let dy = if ((tick / 20 + mob.tick_phase) & 1) == 0 {
+                        0.15
+                    } else {
+                        -0.15
+                    };
+                    let ny = (mob.y + dy).clamp(-60.0, 62.0);
+                    let ft = shared_fluid_table();
+                    let bx = nx.floor() as i32;
+                    let by = ny.floor() as i32;
+                    let bz = nz.floor() as i32;
+                    let target_blk = store.get_block(bx, by, bz);
+                    let in_water = matches!(
+                        ft.classify(target_blk),
+                        Some((crate::fluids::FluidKind::Water, _))
+                    ) || store
+                        .get_liquid_layer1(bx, by, bz)
+                        .and_then(|id| ft.classify(id))
+                        .is_some_and(|(k, _)| k == crate::fluids::FluidKind::Water);
+                    if in_water {
+                        mob.x = nx;
+                        mob.y = ny;
+                        mob.z = nz;
+                        mob.yaw = angle.to_degrees();
+                        res.moved.push(mob.clone());
+                    }
+                } else {
+                    let angle =
+                        ((tick + mob.tick_phase * 7) % 360) as f32 * std::f32::consts::PI / 180.0;
+                    mob.x += angle.cos() * 0.35;
+                    mob.z += angle.sin() * 0.35;
+                    mob.yaw = angle.to_degrees();
+                    res.moved.push(mob.clone());
+                }
             }
         }
 
@@ -888,6 +992,88 @@ pub fn allay_collect_same_item(held_item_id: i32, ground_items: &[(u64, i32, u16
         .collect()
 }
 
+/// Selecciona un mob natural sensible a dimensión, bioma, nivel de luz, medio (agua/tierra) y hora del día.
+pub fn select_natural_spawn_type(
+    dim: crate::dimensions::DimensionId,
+    biome: crate::world::Biome,
+    light_level: u8,
+    in_water: bool,
+    world_time: i32,
+    roll: u64,
+) -> Option<&'static str> {
+    match dim {
+        crate::dimensions::DimensionId::TheEnd => Some("minecraft:enderman"),
+        crate::dimensions::DimensionId::Nether => {
+            let pool = [
+                "minecraft:piglin",
+                "minecraft:hoglin",
+                "minecraft:ghast",
+                "minecraft:blaze",
+            ];
+            Some(pool[(roll as usize) % pool.len()])
+        }
+        crate::dimensions::DimensionId::Overworld => {
+            if in_water {
+                if biome.is_ocean() {
+                    if light_level == 0 && roll.is_multiple_of(5) {
+                        return Some("minecraft:drowned");
+                    }
+                    let pool = [
+                        "minecraft:cod",
+                        "minecraft:salmon",
+                        "minecraft:dolphin",
+                        "minecraft:squid",
+                        "minecraft:tropical_fish",
+                    ];
+                    return Some(pool[(roll as usize) % pool.len()]);
+                }
+                return Some(if roll.is_multiple_of(2) {
+                    "minecraft:squid"
+                } else {
+                    "minecraft:cod"
+                });
+            }
+            let is_night = (13_000..=23_000).contains(&world_time.rem_euclid(24_000));
+            if biome == crate::world::Biome::PaleGarden && is_night {
+                return Some("minecraft:creaking");
+            }
+            if biome == crate::world::Biome::MushroomFields {
+                return Some("minecraft:mooshroom");
+            }
+            if light_level <= 7 && is_night {
+                let hostiles = [
+                    "minecraft:zombie",
+                    "minecraft:skeleton",
+                    "minecraft:creeper",
+                    "minecraft:spider",
+                ];
+                return Some(hostiles[(roll as usize) % hostiles.len()]);
+            }
+            let passives = match biome {
+                crate::world::Biome::Mountains | crate::world::Biome::CherryGrove => [
+                    "minecraft:sheep",
+                    "minecraft:llama",
+                    "minecraft:cow",
+                    "minecraft:chicken",
+                ],
+                crate::world::Biome::Taiga => [
+                    "minecraft:wolf",
+                    "minecraft:fox",
+                    "minecraft:sheep",
+                    "minecraft:pig",
+                ],
+                _ => [
+                    "minecraft:cow",
+                    "minecraft:sheep",
+                    "minecraft:pig",
+                    "minecraft:chicken",
+                ],
+            };
+            Some(passives[(roll as usize) % passives.len()])
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1053,5 +1239,71 @@ mod tests {
 
         let collected = allay_collect_same_item(264, &[(1, 264, 3), (2, 3, 5), (3, 264, 2)]);
         assert_eq!(collected, vec![1, 3]);
+    }
+
+    #[test]
+    fn aquatic_mobs_swim_only_inside_water() {
+        let ft = shared_fluid_table();
+        let water = ft.state_id(crate::fluids::FluidKind::Water, 0);
+        let mut store = ChunkStore::flat_for_test(ft.air_id, 1, 2);
+        for x in -4..=4 {
+            for y in 58..=62 {
+                for z in -4..=4 {
+                    store.set_block(x, y, z, water);
+                }
+            }
+        }
+        let mut ew = EntityWorld::new();
+        let mob = ew.spawn_mob("minecraft:dolphin", 0.0, 60.0, 0.0).unwrap();
+        assert!(mob.is_aquatic());
+        let res = ew.tick_ai(0, 6000, &store, &[]);
+        assert!(res.moved.iter().any(|m| m.runtime_id == mob.runtime_id));
+    }
+
+    #[test]
+    fn creaking_freezes_when_player_looks_at_it_and_natural_spawner_respects_biome() {
+        let store = ChunkStore::flat_for_test(0, 1, 2);
+        let mut ew = EntityWorld::new();
+        let creaking = ew.spawn_mob("minecraft:creaking", 0.0, 64.0, 5.0).unwrap();
+        let addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
+        // Mirando hacia +Z (yaw = 0, pitch = 0)
+        ew.set_player_look(addr, 0.0, 0.0);
+        let res_watched = ew.tick_ai(0, 18000, &store, &[(addr, 0.0, 64.0, 0.0, false)]);
+        assert!(!res_watched
+            .moved
+            .iter()
+            .any(|m| m.runtime_id == creaking.runtime_id));
+        assert!(res_watched.attacks.is_empty());
+
+        // Mirando al lado opuesto (-Z, yaw = 180)
+        ew.set_player_look(addr, 180.0, 0.0);
+        let res_free = ew.tick_ai(1, 18000, &store, &[(addr, 0.0, 64.0, 0.0, false)]);
+        assert!(res_free
+            .moved
+            .iter()
+            .any(|m| m.runtime_id == creaking.runtime_id));
+
+        assert_eq!(
+            select_natural_spawn_type(
+                crate::dimensions::DimensionId::Overworld,
+                crate::world::Biome::MushroomFields,
+                15,
+                false,
+                6000,
+                0
+            ),
+            Some("minecraft:mooshroom")
+        );
+        assert_eq!(
+            select_natural_spawn_type(
+                crate::dimensions::DimensionId::Overworld,
+                crate::world::Biome::WarmOcean,
+                15,
+                true,
+                6000,
+                2
+            ),
+            Some("minecraft:dolphin")
+        );
     }
 }

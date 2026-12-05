@@ -282,6 +282,179 @@ pub struct BdsSubChunk {
     pub palette: Vec<BdsPaletteEntry>,
 }
 
+/// Subchunk BDS con soporte dual-layer (capa 0 = bloque, capa 1 opcional = waterlogging).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BdsSubChunkLayers {
+    pub layer0: BdsSubChunk,
+    pub layer1: Option<(Vec<u16>, Vec<BdsPaletteEntry>)>,
+}
+
+fn encode_storage_layer(
+    blocks: &[u16],
+    palette: &[BdsPaletteEntry],
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    if blocks.len() != 4096 {
+        return Err(format!(
+            "Se esperan exactamente 4096 bloques, llegaron {}",
+            blocks.len()
+        ));
+    }
+    if palette.is_empty() {
+        return Err("La paleta del subchunk no puede estar vacía".to_string());
+    }
+    let bits_per_block: u8 = [1, 2, 3, 4, 5, 6, 8, 16]
+        .into_iter()
+        .find(|&b| (1usize << b) >= palette.len())
+        .ok_or_else(|| "Paleta excede 65536 entradas".to_string())?;
+    let blocks_per_word = 32usize / usize::from(bits_per_block);
+    let word_count = 4096usize.div_ceil(blocks_per_word);
+    let mask = (1u32 << bits_per_block) - 1;
+    out.push(bits_per_block << 1); // persistent (disk) storage header
+    for w in 0..word_count {
+        let mut word = 0u32;
+        for slot in 0..blocks_per_word {
+            let idx = w * blocks_per_word + slot;
+            if idx >= 4096 {
+                break;
+            }
+            let val = usize::from(blocks[idx]);
+            if val >= palette.len() {
+                return Err(format!("Índice de paleta {} fuera de rango", val));
+            }
+            word |= ((val as u32) & mask) << (slot * usize::from(bits_per_block));
+        }
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    let pal_len = i32::try_from(palette.len())
+        .map_err(|_| "Longitud de paleta excede i32::MAX".to_string())?;
+    out.extend_from_slice(&pal_len.to_le_bytes());
+    for entry in palette {
+        encode_palette_entry_nbt(entry, out)?;
+    }
+    Ok(())
+}
+
+fn decode_storage_layer(
+    data: &[u8],
+    pos: &mut usize,
+) -> Result<(Vec<u16>, Vec<BdsPaletteEntry>), String> {
+    let header = *data
+        .get(*pos)
+        .ok_or_else(|| "Subchunk sin storage header".to_string())?;
+    *pos += 1;
+    let bits_per_block = header >> 1;
+    if !matches!(bits_per_block, 1 | 2 | 3 | 4 | 5 | 6 | 8 | 16) {
+        return Err(format!("bits_per_block inválido: {}", bits_per_block));
+    }
+    let blocks_per_word = 32usize / usize::from(bits_per_block);
+    let word_count = 4096usize.div_ceil(blocks_per_word);
+    let words_bytes = word_count
+        .checked_mul(4)
+        .ok_or_else(|| "Overflow en word_count".to_string())?;
+    let words_end = pos
+        .checked_add(words_bytes)
+        .filter(|&e| e <= data.len())
+        .ok_or_else(|| "Subchunk truncado en palabras empaquetadas".to_string())?;
+    let mask = (1u32 << bits_per_block) - 1;
+    let mut blocks = Vec::with_capacity(4096);
+    for w in 0..word_count {
+        let off = *pos + w * 4;
+        let word = u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]);
+        for slot in 0..blocks_per_word {
+            if blocks.len() >= 4096 {
+                break;
+            }
+            let val = ((word >> (slot * usize::from(bits_per_block))) & mask) as u16;
+            blocks.push(val);
+        }
+    }
+    *pos = words_end;
+    let pal_len_i32 = read_nbt_le_i32(data, pos)?;
+    if pal_len_i32 <= 0 || pal_len_i32 > 65_536 {
+        return Err(format!("Longitud de paleta inválida: {}", pal_len_i32));
+    }
+    let pal_len = pal_len_i32 as usize;
+    let mut palette = Vec::with_capacity(pal_len);
+    for _ in 0..pal_len {
+        palette.push(decode_palette_entry_nbt(data, pos)?);
+    }
+    for (idx, &pidx) in blocks.iter().enumerate() {
+        if usize::from(pidx) >= palette.len() {
+            return Err(format!(
+                "Bloque {} referencia índice {} fuera de paleta ({})",
+                idx,
+                pidx,
+                palette.len()
+            ));
+        }
+    }
+    Ok((blocks, palette))
+}
+
+/// Codifica un subchunk BDS con soporte de capa 1 (waterlogging).
+pub fn encode_bds_subchunk_layers(sub: &BdsSubChunkLayers) -> Result<Vec<u8>, String> {
+    if sub.layer0.version != 8 && sub.layer0.version != 9 {
+        return Err(format!(
+            "Versión de subchunk BDS no soportada: {}",
+            sub.layer0.version
+        ));
+    }
+    let num_storages = if sub.layer1.is_some() { 2u8 } else { 1u8 };
+    let mut out = Vec::with_capacity(256);
+    out.push(sub.layer0.version);
+    out.push(num_storages);
+    if sub.layer0.version == 9 {
+        out.push(sub.layer0.sub_y as u8);
+    }
+    encode_storage_layer(&sub.layer0.blocks, &sub.layer0.palette, &mut out)?;
+    if let Some((ref l1_blocks, ref l1_palette)) = sub.layer1 {
+        encode_storage_layer(l1_blocks, l1_palette, &mut out)?;
+    }
+    Ok(out)
+}
+
+/// Decodifica un subchunk BDS preservando la capa 1 de waterlogging si `num_storages >= 2`.
+pub fn decode_bds_subchunk_layers(data: &[u8]) -> Result<BdsSubChunkLayers, String> {
+    let mut pos = 0usize;
+    let version = *data.get(pos).ok_or_else(|| "Subchunk vacío".to_string())?;
+    pos += 1;
+    if version != 8 && version != 9 {
+        return Err(format!("Versión de subchunk BDS inválida: {}", version));
+    }
+    let num_storages = *data
+        .get(pos)
+        .ok_or_else(|| "Subchunk sin num_storages".to_string())?;
+    pos += 1;
+    if num_storages == 0 {
+        return Err("Subchunk con 0 storages".to_string());
+    }
+    let sub_y = if version == 9 {
+        let y = *data
+            .get(pos)
+            .ok_or_else(|| "Subchunk v9 sin byte sub_y".to_string())?;
+        pos += 1;
+        y as i8
+    } else {
+        0
+    };
+    let (blocks, palette) = decode_storage_layer(data, &mut pos)?;
+    let layer1 = if num_storages >= 2 {
+        Some(decode_storage_layer(data, &mut pos)?)
+    } else {
+        None
+    };
+    Ok(BdsSubChunkLayers {
+        layer0: BdsSubChunk {
+            version,
+            sub_y,
+            blocks,
+            palette,
+        },
+        layer1,
+    })
+}
+
 fn write_nbt_le_str(s: &str, out: &mut Vec<u8>) -> Result<(), String> {
     let bytes = s.as_bytes();
     let len = u16::try_from(bytes.len()).map_err(|_| "NBT string > u16::MAX".to_string())?;
@@ -1066,5 +1239,34 @@ mod tests {
         std::fs::write(&bad_zip, &archive).unwrap();
         assert!(import_mcworld_zip(&bad_zip, &base.join("out")).is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bds_subchunk_dual_layer_waterlogging_roundtrip() {
+        let mut blocks0 = vec![0u16; 4096];
+        blocks0[10] = 1;
+        let mut blocks1 = vec![0u16; 4096];
+        blocks1[10] = 1;
+        let layers = BdsSubChunkLayers {
+            layer0: BdsSubChunk {
+                version: 9,
+                sub_y: 4,
+                blocks: blocks0,
+                palette: vec![
+                    BdsPaletteEntry::simple("minecraft:air"),
+                    BdsPaletteEntry::simple("minecraft:oak_slab"),
+                ],
+            },
+            layer1: Some((
+                blocks1,
+                vec![
+                    BdsPaletteEntry::simple("minecraft:air"),
+                    BdsPaletteEntry::simple("minecraft:water"),
+                ],
+            )),
+        };
+        let encoded = encode_bds_subchunk_layers(&layers).unwrap();
+        let decoded = decode_bds_subchunk_layers(&encoded).unwrap();
+        assert_eq!(decoded, layers);
     }
 }

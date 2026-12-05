@@ -22,6 +22,7 @@ pub mod effects;
 pub mod enchanting;
 pub mod entities;
 pub mod falling_blocks;
+pub mod farming;
 pub mod fishing;
 pub mod fluids;
 pub mod inventory;
@@ -51,6 +52,7 @@ pub mod survival;
 pub mod tools;
 pub mod trading;
 pub mod vehicles;
+pub mod weather;
 pub mod world;
 
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};

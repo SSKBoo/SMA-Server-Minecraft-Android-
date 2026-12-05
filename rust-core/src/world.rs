@@ -56,6 +56,31 @@ pub enum Biome {
     Badlands,
     Mountains,
     Ocean,
+    WarmOcean,
+    DeepOcean,
+    ColdOcean,
+    FrozenOcean,
+    CherryGrove,
+    MangroveSwamp,
+    PaleGarden,
+    MushroomFields,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CaveBiome {
+    Normal,
+    LushCaves,
+    DripstoneCaves,
+    DeepDark,
+}
+
+impl Biome {
+    pub fn is_ocean(self) -> bool {
+        matches!(
+            self,
+            Self::Ocean | Self::WarmOcean | Self::DeepOcean | Self::ColdOcean | Self::FrozenOcean
+        )
+    }
 }
 
 pub struct OverworldGenerator {
@@ -72,6 +97,31 @@ pub struct OverworldGenerator {
     pub sand_id: u32,
     pub sandstone_id: u32,
     pub water_id: u32,
+    pub kelp_id: u32,
+    pub seagrass_id: u32,
+    pub sea_pickle_id: u32,
+    pub coral_block_ids: [u32; 5],
+    pub sponge_id: u32,
+    pub packed_ice_id: u32,
+    pub blue_ice_id: u32,
+    pub deepslate_id: u32,
+    pub copper_ore_id: u32,
+    pub gold_ore_id: u32,
+    pub lapis_ore_id: u32,
+    pub emerald_ore_id: u32,
+    pub diamond_ore_id: u32,
+    pub deepslate_ores: [u32; 8],
+    pub mycelium_id: u32,
+    pub red_mushroom_block_id: u32,
+    pub mud_id: u32,
+    pub moss_block_id: u32,
+    pub dripstone_block_id: u32,
+    pub sculk_id: u32,
+    pub pale_oak_log_id: u32,
+    pub pale_oak_leaves_id: u32,
+    pub creaking_heart_id: u32,
+    pub cherry_log_id: u32,
+    pub cherry_leaves_id: u32,
 }
 
 impl OverworldGenerator {
@@ -90,6 +140,31 @@ impl OverworldGenerator {
             sand_id: 0,
             sandstone_id: 0,
             water_id: 0,
+            kelp_id: 0,
+            seagrass_id: 0,
+            sea_pickle_id: 0,
+            coral_block_ids: [0; 5],
+            sponge_id: 0,
+            packed_ice_id: 0,
+            blue_ice_id: 0,
+            deepslate_id: 0,
+            copper_ore_id: 0,
+            gold_ore_id: 0,
+            lapis_ore_id: 0,
+            emerald_ore_id: 0,
+            diamond_ore_id: 0,
+            deepslate_ores: [0; 8],
+            mycelium_id: 0,
+            red_mushroom_block_id: 0,
+            mud_id: 0,
+            moss_block_id: 0,
+            dripstone_block_id: 0,
+            sculk_id: 0,
+            pale_oak_log_id: 0,
+            pale_oak_leaves_id: 0,
+            creaking_heart_id: 0,
+            cherry_log_id: 0,
+            cherry_leaves_id: 0,
         }
     }
 
@@ -113,6 +188,70 @@ impl OverworldGenerator {
         self.sand_id = sand_id;
         self.sandstone_id = sandstone_id;
         self.water_id = water_id;
+        self
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_marine_blocks(
+        mut self,
+        kelp_id: u32,
+        seagrass_id: u32,
+        sea_pickle_id: u32,
+        coral_block_ids: [u32; 5],
+        sponge_id: u32,
+        packed_ice_id: u32,
+        blue_ice_id: u32,
+    ) -> Self {
+        self.kelp_id = kelp_id;
+        self.seagrass_id = seagrass_id;
+        self.sea_pickle_id = sea_pickle_id;
+        self.coral_block_ids = coral_block_ids;
+        self.sponge_id = sponge_id;
+        self.packed_ice_id = packed_ice_id;
+        self.blue_ice_id = blue_ice_id;
+        self
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_ola32_blocks(
+        mut self,
+        deepslate_id: u32,
+        copper_ore_id: u32,
+        gold_ore_id: u32,
+        lapis_ore_id: u32,
+        emerald_ore_id: u32,
+        diamond_ore_id: u32,
+        deepslate_ores: [u32; 8],
+        mycelium_id: u32,
+        red_mushroom_block_id: u32,
+        mud_id: u32,
+        moss_block_id: u32,
+        dripstone_block_id: u32,
+        sculk_id: u32,
+        pale_oak_log_id: u32,
+        pale_oak_leaves_id: u32,
+        creaking_heart_id: u32,
+        cherry_log_id: u32,
+        cherry_leaves_id: u32,
+    ) -> Self {
+        self.deepslate_id = deepslate_id;
+        self.copper_ore_id = copper_ore_id;
+        self.gold_ore_id = gold_ore_id;
+        self.lapis_ore_id = lapis_ore_id;
+        self.emerald_ore_id = emerald_ore_id;
+        self.diamond_ore_id = diamond_ore_id;
+        self.deepslate_ores = deepslate_ores;
+        self.mycelium_id = mycelium_id;
+        self.red_mushroom_block_id = red_mushroom_block_id;
+        self.mud_id = mud_id;
+        self.moss_block_id = moss_block_id;
+        self.dripstone_block_id = dripstone_block_id;
+        self.sculk_id = sculk_id;
+        self.pale_oak_log_id = pale_oak_log_id;
+        self.pale_oak_leaves_id = pale_oak_leaves_id;
+        self.creaking_heart_id = creaking_heart_id;
+        self.cherry_log_id = cherry_log_id;
+        self.cherry_leaves_id = cherry_leaves_id;
         self
     }
 
@@ -174,9 +313,27 @@ impl OverworldGenerator {
         let hum = Self::smooth_noise_scaled(seed ^ 0x4855_4d49, x, z, 72.0);
 
         if cont < 0.24 {
+            if temp >= 0.72 {
+                return Biome::WarmOcean;
+            }
+            if temp < 0.22 {
+                return Biome::FrozenOcean;
+            }
+            if temp < 0.42 {
+                return Biome::ColdOcean;
+            }
+            if cont < 0.12 {
+                return Biome::DeepOcean;
+            }
             return Biome::Ocean;
         }
+        if (0.24..0.27).contains(&cont) && hum > 0.84 {
+            return Biome::MushroomFields;
+        }
         if cont > 0.80 {
+            if (0.42..=0.62).contains(&temp) && hum >= 0.45 {
+                return Biome::CherryGrove;
+            }
             return Biome::Mountains;
         }
         if temp < 0.25 {
@@ -188,27 +345,48 @@ impl OverworldGenerator {
         } else if temp < 0.52 {
             if hum < 0.35 {
                 Biome::Plains
-            } else if hum < 0.60 {
+            } else if hum < 0.56 {
                 Biome::Forest
-            } else if hum < 0.78 {
+            } else if hum < 0.72 {
                 Biome::BirchForest
-            } else if hum < 0.90 {
+            } else if hum < 0.82 {
                 Biome::DarkForest
+            } else if hum < 0.89 {
+                Biome::PaleGarden
             } else {
                 Biome::Swamp
             }
         } else if temp < 0.75 {
             if hum < 0.38 {
                 Biome::Savanna
-            } else if hum < 0.68 {
+            } else if hum < 0.64 {
                 Biome::Plains
-            } else {
+            } else if hum < 0.84 {
                 Biome::Jungle
+            } else {
+                Biome::MangroveSwamp
             }
         } else if hum < 0.48 {
             Biome::Desert
         } else {
             Biome::Badlands
+        }
+    }
+
+    pub fn cave_biome_at_seed(seed: i64, x: i32, y: i32, z: i32) -> CaveBiome {
+        if y <= -8 {
+            let dd = Self::smooth_noise_scaled(seed ^ 0x4444_4152, x, z, 48.0);
+            if dd > 0.58 {
+                return CaveBiome::DeepDark;
+            }
+        }
+        let hum = Self::smooth_noise_scaled(seed ^ 0x4341_5648, x, z, 64.0);
+        if hum > 0.66 {
+            CaveBiome::LushCaves
+        } else if hum < 0.34 {
+            CaveBiome::DripstoneCaves
+        } else {
+            CaveBiome::Normal
         }
     }
 
@@ -266,12 +444,15 @@ impl OverworldGenerator {
         }
         let n = self.smooth_noise(x, z);
         match self.biome_at(x, z) {
-            Biome::Ocean => 54 + (n * 5.0).round() as i32,
-            Biome::Swamp => 60 + (n * 3.0).round() as i32,
-            Biome::Desert | Biome::Savanna => 62 + (n * 4.0).round() as i32,
-            Biome::Taiga | Biome::Jungle => 62 + (n * 6.0).round() as i32,
+            Biome::DeepOcean => 43 + (n * 5.0).round() as i32,
+            Biome::Ocean | Biome::WarmOcean | Biome::ColdOcean | Biome::FrozenOcean => {
+                52 + (n * 5.0).round() as i32
+            }
+            Biome::Swamp | Biome::MangroveSwamp => 60 + (n * 3.0).round() as i32,
+            Biome::Desert | Biome::Savanna | Biome::MushroomFields => 62 + (n * 4.0).round() as i32,
+            Biome::Taiga | Biome::Jungle | Biome::PaleGarden => 62 + (n * 6.0).round() as i32,
             Biome::Badlands => 63 + (n * 7.0).round() as i32,
-            Biome::Mountains => 66 + (n * 16.0).round() as i32,
+            Biome::Mountains | Biome::CherryGrove => 66 + (n * 16.0).round() as i32,
             Biome::Plains
             | Biome::Forest
             | Biome::BirchForest
@@ -304,22 +485,38 @@ impl OverworldGenerator {
         if dx > 2 || dz > 2 {
             return None;
         }
+        let biome = self.biome_at(tx, tz);
+        let (log_id, leaves_id) = match biome {
+            Biome::PaleGarden if self.pale_oak_log_id != 0 && self.pale_oak_leaves_id != 0 => {
+                (self.pale_oak_log_id, self.pale_oak_leaves_id)
+            }
+            Biome::CherryGrove if self.cherry_log_id != 0 && self.cherry_leaves_id != 0 => {
+                (self.cherry_log_id, self.cherry_leaves_id)
+            }
+            Biome::MushroomFields if self.red_mushroom_block_id != 0 => {
+                (self.oak_log_id, self.red_mushroom_block_id)
+            }
+            _ => (self.oak_log_id, self.oak_leaves_id),
+        };
         let base_y = self.surface_y(tx, tz);
         let trunk_h = 4 + ((h >> 16) % 3) as i32;
         if dx == 0 && dz == 0 && y > base_y && y <= base_y + trunk_h {
-            return Some(self.oak_log_id);
+            if biome == Biome::PaleGarden && self.creaking_heart_id != 0 && y == base_y + 2 {
+                return Some(self.creaking_heart_id);
+            }
+            return Some(log_id);
         }
         let top_y = base_y + trunk_h;
         if y == top_y - 2 || y == top_y - 1 {
             if !(dx == 2 && dz == 2) {
-                return Some(self.oak_leaves_id);
+                return Some(leaves_id);
             }
         } else if y == top_y {
             if dx <= 1 && dz <= 1 {
-                return Some(self.oak_leaves_id);
+                return Some(leaves_id);
             }
         } else if y == top_y + 1 && dx + dz <= 1 {
-            return Some(self.oak_leaves_id);
+            return Some(leaves_id);
         }
         None
     }
@@ -328,25 +525,124 @@ impl OverworldGenerator {
         let px = x >> 1;
         let py = y >> 1;
         let pz = z >> 1;
+        let use_deepslate = y < 0
+            || (y < 8 && (Self::hash_3d_u64(self.seed ^ 0x4445_4550, x, y, z) % 8) >= (y as u64));
+        let pick = |stone_ore: u32, deep_idx: usize| -> u32 {
+            if use_deepslate && self.deepslate_ores[deep_idx] != 0 {
+                self.deepslate_ores[deep_idx]
+            } else {
+                stone_ore
+            }
+        };
+        if self.diamond_ore_id != 0
+            && (-58..=16).contains(&y)
+            && Self::hash_3d_u64(self.seed ^ 0x4449_414d, px, py, pz).is_multiple_of(84)
+        {
+            return pick(self.diamond_ore_id, 7);
+        }
+        if self.emerald_ore_id != 0
+            && (-16..=48).contains(&y)
+            && Self::hash_3d_u64(self.seed ^ 0x454d_4552, px, py, pz).is_multiple_of(96)
+        {
+            return pick(self.emerald_ore_id, 6);
+        }
+        if self.lapis_ore_id != 0
+            && (-32..=32).contains(&y)
+            && Self::hash_3d_u64(self.seed ^ 0x4c41_5049, px, py, pz).is_multiple_of(68)
+        {
+            return pick(self.lapis_ore_id, 5);
+        }
         if self.redstone_ore_id != 0
-            && (1..=16).contains(&y)
+            && (-58..=16).contains(&y)
             && Self::hash_3d_u64(self.seed ^ 0x5245_4453, px, py, pz).is_multiple_of(56)
         {
-            return self.redstone_ore_id;
+            return pick(self.redstone_ore_id, 4);
+        }
+        if self.gold_ore_id != 0
+            && (-48..=32).contains(&y)
+            && Self::hash_3d_u64(self.seed ^ 0x474f_4c44, px, py, pz).is_multiple_of(64)
+        {
+            return pick(self.gold_ore_id, 3);
+        }
+        if self.copper_ore_id != 0
+            && (-16..=64).contains(&y)
+            && Self::hash_3d_u64(self.seed ^ 0x434f_5050, px, py, pz).is_multiple_of(34)
+        {
+            return pick(self.copper_ore_id, 2);
         }
         if self.iron_ore_id != 0
-            && (5..=54).contains(&y)
+            && (-32..=54).contains(&y)
             && Self::hash_3d_u64(self.seed ^ 0x4952_4f4e, px, py, pz).is_multiple_of(40)
         {
-            return self.iron_ore_id;
+            return pick(self.iron_ore_id, 1);
         }
         if self.coal_ore_id != 0
-            && (5..=60).contains(&y)
+            && (0..=64).contains(&y)
             && Self::hash_3d_u64(self.seed ^ 0x434f_414c, px, py, pz).is_multiple_of(24)
         {
-            return self.coal_ore_id;
+            return pick(self.coal_ore_id, 0);
         }
-        self.stone_id
+        if use_deepslate && self.deepslate_id != 0 {
+            self.deepslate_id
+        } else {
+            self.stone_id
+        }
+    }
+    fn marine_block_at(&self, biome: Biome, x: i32, y: i32, z: i32, top: i32) -> Option<u32> {
+        if !biome.is_ocean() || y <= top {
+            return None;
+        }
+        let col_hash = Self::hash_2d_u64(self.seed ^ 0x4d41_5249, x, z);
+        if biome == Biome::FrozenOcean {
+            let ice_noise = Self::smooth_noise_scaled(self.seed ^ 0x4943_4542, x, z, 20.0);
+            if ice_noise > 0.66 && (62..=64).contains(&y) {
+                let id = if ice_noise > 0.78 && self.blue_ice_id != 0 {
+                    self.blue_ice_id
+                } else {
+                    self.packed_ice_id
+                };
+                if id != 0 {
+                    return Some(id);
+                }
+            }
+        }
+        if y > 62 {
+            return None;
+        }
+        if biome == Biome::WarmOcean {
+            let reef_noise = Self::smooth_noise_scaled(self.seed ^ 0x434f_5241, x, z, 12.0);
+            if reef_noise > 0.62 {
+                let reef_h = 1 + ((col_hash >> 4) % 3) as i32;
+                if y <= top + reef_h && y < 61 {
+                    if self.sponge_id != 0 && (col_hash & 0x3F) == 0 && y == top + 1 {
+                        return Some(self.sponge_id);
+                    }
+                    let cid = self.coral_block_ids[(col_hash as usize) % 5];
+                    if cid != 0 {
+                        return Some(cid);
+                    }
+                } else if y == top + reef_h + 1
+                    && y < 62
+                    && self.sea_pickle_id != 0
+                    && (col_hash & 0x0F) == 0
+                {
+                    return Some(self.sea_pickle_id);
+                }
+            }
+        }
+        if y == top + 1 && self.seagrass_id != 0 && col_hash.is_multiple_of(7) && y < 62 {
+            return Some(self.seagrass_id);
+        }
+        if matches!(biome, Biome::Ocean | Biome::DeepOcean | Biome::ColdOcean)
+            && self.kelp_id != 0
+            && col_hash.is_multiple_of(11)
+        {
+            let kelp_h = 1 + ((col_hash >> 8) % 4) as i32;
+            if y <= top + kelp_h && y <= 61 {
+                return Some(self.kelp_id);
+            }
+        }
+        None
     }
 }
 
@@ -361,21 +657,39 @@ impl WorldGenerator for OverworldGenerator {
         let top = self.surface_y(x, z);
         let biome = self.biome_at(x, z);
         if y > top {
-            if biome == Biome::Ocean && y <= 62 && self.water_id != 0 {
+            if let Some(marine_id) = self.marine_block_at(biome, x, y, z, top) {
+                return marine_id;
+            }
+            if biome.is_ocean() && y <= 62 && self.water_id != 0 {
                 return self.water_id;
             }
-            if matches!(biome, Biome::Desert | Biome::Ocean) {
+            if biome == Biome::Desert || biome.is_ocean() {
                 return self.air_id;
             }
             self.tree_block_at(x, y, z).unwrap_or(self.air_id)
         } else if y == top {
-            match biome {
-                Biome::Desert | Biome::Ocean if self.sand_id != 0 => self.sand_id,
-                _ => self.surface_id,
+            if (biome == Biome::Desert || biome.is_ocean()) && self.sand_id != 0 {
+                self.sand_id
+            } else if biome == Biome::MushroomFields && self.mycelium_id != 0 {
+                self.mycelium_id
+            } else if biome == Biome::MangroveSwamp && self.mud_id != 0 {
+                self.mud_id
+            } else {
+                self.surface_id
             }
         } else {
             if y < top - 3 && self.is_cave(x, y, z) {
                 return self.air_id;
+            }
+            if y < top - 4 && self.is_cave(x, y + 1, z) {
+                match Self::cave_biome_at_seed(self.seed, x, y, z) {
+                    CaveBiome::LushCaves if self.moss_block_id != 0 => return self.moss_block_id,
+                    CaveBiome::DripstoneCaves if self.dripstone_block_id != 0 => {
+                        return self.dripstone_block_id;
+                    }
+                    CaveBiome::DeepDark if self.sculk_id != 0 => return self.sculk_id,
+                    _ => {}
+                }
             }
             if biome == Biome::Desert && y >= top - 3 && self.sandstone_id != 0 {
                 return self.sandstone_id;
@@ -390,6 +704,7 @@ pub struct ChunkStore {
     air_id: u32,
     generator: Box<dyn WorldGenerator>,
     overrides: HashMap<(i32, i32, i32), u32>,
+    liquid_layer1: HashMap<(i32, i32, i32), u32>,
 }
 
 impl ChunkStore {
@@ -398,6 +713,7 @@ impl ChunkStore {
             air_id,
             generator,
             overrides: HashMap::new(),
+            liquid_layer1: HashMap::new(),
         }
     }
 
@@ -455,6 +771,29 @@ impl ChunkStore {
         &mut self.overrides
     }
 
+    pub fn get_liquid_layer1(&self, x: i32, y: i32, z: i32) -> Option<u32> {
+        self.liquid_layer1.get(&(x, y, z)).copied()
+    }
+
+    pub fn set_waterlogged(&mut self, x: i32, y: i32, z: i32, liquid_id: u32) {
+        if !(-64..=319).contains(&y) || liquid_id == 0 || liquid_id == self.air_id {
+            return;
+        }
+        self.liquid_layer1.insert((x, y, z), liquid_id);
+    }
+
+    pub fn clear_waterlogged(&mut self, x: i32, y: i32, z: i32) -> Option<u32> {
+        self.liquid_layer1.remove(&(x, y, z))
+    }
+
+    pub fn liquid_layer1_map(&self) -> &HashMap<(i32, i32, i32), u32> {
+        &self.liquid_layer1
+    }
+
+    pub fn liquid_layer1_map_mut(&mut self) -> &mut HashMap<(i32, i32, i32), u32> {
+        &mut self.liquid_layer1
+    }
+
     /// Serializa un chunk `(cx, cz)` completo (9 subchunks `-4..=4` + biomas + border_blocks=0)
     /// directamente desde `ChunkStore` (generador + overrides).
     pub fn build_chunk_payload(&self, cx: i32, cz: i32, biome_id: i32) -> Vec<u8> {
@@ -479,66 +818,104 @@ impl ChunkStore {
 
         for sub_y in sub_start..=sub_end {
             let base_y = (sub_y as i32) * 16;
-            let mut palette: Vec<u32> = Vec::with_capacity(8);
-            let mut palette_map: HashMap<u32, u16> = HashMap::with_capacity(8);
-            let mut indices = [0u16; 4096];
-
-            for lx in 0..16i32 {
-                for lz in 0..16i32 {
-                    for ly in 0..16i32 {
-                        let id = self.get_block(base_x + lx, base_y + ly, base_z + lz);
-                        let p_idx = if let Some(&idx) = palette_map.get(&id) {
-                            idx
-                        } else {
-                            let idx = palette.len() as u16;
-                            palette.push(id);
-                            palette_map.insert(id, idx);
-                            idx
-                        };
-                        let idx = ((lx as usize) << 8) | ((lz as usize) << 4) | (ly as usize);
-                        indices[idx] = p_idx;
+            let mut has_layer1 = false;
+            if !self.liquid_layer1.is_empty() {
+                for lx in 0..16i32 {
+                    for lz in 0..16i32 {
+                        for ly in 0..16i32 {
+                            if self.liquid_layer1.contains_key(&(
+                                base_x + lx,
+                                base_y + ly,
+                                base_z + lz,
+                            )) {
+                                has_layer1 = true;
+                                break;
+                            }
+                        }
+                        if has_layer1 {
+                            break;
+                        }
+                    }
+                    if has_layer1 {
+                        break;
                     }
                 }
             }
-
-            // Elegimos bits/bloque dinámicamente (1/2/3/4/5/6/8/16) según tamaño de paleta.
-            let bits_per_block: u8 = match palette.len() {
-                0..=2 => 1,
-                3..=4 => 2,
-                5..=8 => 3,
-                9..=16 => 4,
-                17..=32 => 5,
-                33..=64 => 6,
-                65..=256 => 8,
-                _ => 16,
-            };
-            let blocks_per_word = 32usize / (bits_per_block as usize);
-            let words_count = 4096usize.div_ceil(blocks_per_word);
 
             out.push(0x09); // SubChunk v9
-            out.push(0x01); // 1 capa
+            out.push(if has_layer1 { 0x02 } else { 0x01 }); // 1 o 2 capas (waterlogging)
             out.push(sub_y as u8);
-            out.push((bits_per_block << 1) | 1); // network Little-Endian
 
-            let mask = if bits_per_block >= 32 {
-                u32::MAX
-            } else {
-                (1u32 << bits_per_block) - 1
-            };
-            for w in 0..words_count {
-                let mut word = 0u32;
-                let base_i = w * blocks_per_word;
-                for slot in 0..blocks_per_word {
-                    if let Some(&p_idx) = indices.get(base_i + slot) {
-                        word |= (u32::from(p_idx) & mask) << (slot * (bits_per_block as usize));
+            let write_layer = |out: &mut Vec<u8>, use_layer1: bool| {
+                let mut palette: Vec<u32> = Vec::with_capacity(8);
+                let mut palette_map: HashMap<u32, u16> = HashMap::with_capacity(8);
+                let mut indices = [0u16; 4096];
+
+                for lx in 0..16i32 {
+                    for lz in 0..16i32 {
+                        for ly in 0..16i32 {
+                            let id = if use_layer1 {
+                                self.liquid_layer1
+                                    .get(&(base_x + lx, base_y + ly, base_z + lz))
+                                    .copied()
+                                    .unwrap_or(self.air_id)
+                            } else {
+                                self.get_block(base_x + lx, base_y + ly, base_z + lz)
+                            };
+                            let p_idx = if let Some(&idx) = palette_map.get(&id) {
+                                idx
+                            } else {
+                                let idx = palette.len() as u16;
+                                palette.push(id);
+                                palette_map.insert(id, idx);
+                                idx
+                            };
+                            let idx = ((lx as usize) << 8) | ((lz as usize) << 4) | (ly as usize);
+                            indices[idx] = p_idx;
+                        }
                     }
                 }
-                out.extend_from_slice(&word.to_le_bytes());
-            }
 
-            encode_varuint32(zigzag32(palette.len() as i32), &mut out);
-            for &pid in &palette {
-                encode_varuint32(zigzag32(pid as i32), &mut out);
+                let bits_per_block: u8 = match palette.len() {
+                    0..=2 => 1,
+                    3..=4 => 2,
+                    5..=8 => 3,
+                    9..=16 => 4,
+                    17..=32 => 5,
+                    33..=64 => 6,
+                    65..=256 => 8,
+                    _ => 16,
+                };
+                let blocks_per_word = 32usize / (bits_per_block as usize);
+                let words_count = 4096usize.div_ceil(blocks_per_word);
+
+                out.push((bits_per_block << 1) | 1); // network Little-Endian
+
+                let mask = if bits_per_block >= 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << bits_per_block) - 1
+                };
+                for w in 0..words_count {
+                    let mut word = 0u32;
+                    let base_i = w * blocks_per_word;
+                    for slot in 0..blocks_per_word {
+                        if let Some(&p_idx) = indices.get(base_i + slot) {
+                            word |= (u32::from(p_idx) & mask) << (slot * (bits_per_block as usize));
+                        }
+                    }
+                    out.extend_from_slice(&word.to_le_bytes());
+                }
+
+                encode_varuint32(zigzag32(palette.len() as i32), out);
+                for &pid in &palette {
+                    encode_varuint32(zigzag32(pid as i32), out);
+                }
+            };
+
+            write_layer(&mut out, false);
+            if has_layer1 {
+                write_layer(&mut out, true);
             }
         }
 
@@ -719,5 +1096,83 @@ mod tests {
         assert!(saw_sandstone, "el desierto debe generar sandstone");
         assert!(saw_water, "el océano debe generar agua hasta y=62");
         assert!(saw_cave, "deben existir cuevas 3D en y=10..52");
+    }
+
+    #[test]
+    fn ocean_sub_biomes_and_waterlogging_layer1_roundtrip() {
+        let mut saw_sub = std::collections::HashSet::new();
+        for x in (-640..=640).step_by(32) {
+            for z in (-640..=640).step_by(32) {
+                let b = OverworldGenerator::biome_at_seed(777, x, z);
+                if b.is_ocean() {
+                    saw_sub.insert(b);
+                }
+            }
+        }
+        assert!(
+            saw_sub.len() >= 3,
+            "deben generarse múltiples sub-biomas oceánicos (vistos={})",
+            saw_sub.len()
+        );
+
+        let mut store = ChunkStore::flat_for_test(0, 1, 2);
+        store.set_block(2, 64, 3, 99);
+        store.set_waterlogged(2, 64, 3, 86);
+        assert_eq!(store.get_liquid_layer1(2, 64, 3), Some(86));
+        let payload = store.build_chunk_payload(0, 0, 0);
+        assert!(payload.len() > 100);
+        assert_eq!(store.clear_waterlogged(2, 64, 3), Some(86));
+        assert_eq!(store.get_liquid_layer1(2, 64, 3), None);
+    }
+
+    #[test]
+    fn ola32_biomes_caves_and_deepslate_ores_work() {
+        let mut gen = OverworldGenerator::new(2026, 0, 7, 1, 2)
+            .with_survival_blocks(10, 11, 20, 21, 22)
+            .with_ola32_blocks(
+                30,
+                23,
+                24,
+                25,
+                26,
+                27,
+                [40, 41, 42, 43, 44, 45, 46, 47],
+                50,
+                51,
+                52,
+                53,
+                54,
+                55,
+                60,
+                61,
+                62,
+                63,
+                64,
+            );
+        gen.coal_ore_id = 20;
+        let mut saw_deepslate = false;
+        let mut saw_deep_ore = false;
+        for x in -16..=16 {
+            for z in -16..=16 {
+                let b = gen.base_block(x, -20, z);
+                if b == 30 {
+                    saw_deepslate = true;
+                }
+                if (40..=47).contains(&b) {
+                    saw_deep_ore = true;
+                }
+            }
+        }
+        assert!(saw_deepslate);
+        assert!(saw_deep_ore);
+
+        let mut saw_caves = std::collections::HashSet::new();
+        for x in (-512..=512).step_by(32) {
+            for z in (-512..=512).step_by(32) {
+                saw_caves.insert(OverworldGenerator::cave_biome_at_seed(2026, x, -20, z));
+            }
+        }
+        assert!(saw_caves.contains(&CaveBiome::DeepDark));
+        assert!(saw_caves.len() >= 2);
     }
 }

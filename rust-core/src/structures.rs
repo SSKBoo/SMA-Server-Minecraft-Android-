@@ -14,6 +14,9 @@ pub enum StructureKind {
     Bastion,
     PillagerOutpost,
     OceanMonument,
+    Shipwreck,
+    OceanRuin,
+    BuriedTreasure,
     AncientCity,
     WoodlandMansion,
     TrialChambers,
@@ -30,6 +33,9 @@ impl StructureKind {
             "bastion" => Some(Self::Bastion),
             "pillager_outpost" | "outpost" => Some(Self::PillagerOutpost),
             "ocean_monument" | "monument" => Some(Self::OceanMonument),
+            "shipwreck" | "naufragio" => Some(Self::Shipwreck),
+            "ocean_ruin" | "ruins" => Some(Self::OceanRuin),
+            "buried_treasure" | "treasure" => Some(Self::BuriedTreasure),
             "ancient_city" => Some(Self::AncientCity),
             "woodland_mansion" | "mansion" => Some(Self::WoodlandMansion),
             "trial_chambers" => Some(Self::TrialChambers),
@@ -45,6 +51,9 @@ impl StructureKind {
             | Self::Stronghold
             | Self::PillagerOutpost
             | Self::OceanMonument
+            | Self::Shipwreck
+            | Self::OceanRuin
+            | Self::BuriedTreasure
             | Self::AncientCity
             | Self::WoodlandMansion
             | Self::TrialChambers => DimensionId::Overworld,
@@ -54,7 +63,7 @@ impl StructureKind {
 
     pub fn region_size_chunks(self) -> i32 {
         match self {
-            Self::Dungeon => 8,
+            Self::Dungeon | Self::BuriedTreasure => 8,
             Self::Stronghold | Self::WoodlandMansion | Self::AncientCity => 32,
             _ => 16,
         }
@@ -73,6 +82,9 @@ impl StructureKind {
             Self::AncientCity => 0x414e_4349_454e_5409,
             Self::WoodlandMansion => 0x4d41_4e53_494f_4e0a,
             Self::TrialChambers => 0x5452_4941_4c43_480b,
+            Self::Shipwreck => 0x5348_4950_5752_450c,
+            Self::OceanRuin => 0x4f43_4541_4e52_550d,
+            Self::BuriedTreasure => 0x4255_5249_4544_540e,
         }
     }
 }
@@ -116,6 +128,9 @@ pub fn structure_in_region(seed: i64, kind: StructureKind, rx: i32, rz: i32) -> 
         StructureKind::AncientCity => -50,
         StructureKind::TrialChambers => -20,
         StructureKind::OceanMonument => 48,
+        StructureKind::Shipwreck => 56,
+        StructureKind::OceanRuin => 52,
+        StructureKind::BuriedTreasure => 58,
         StructureKind::Fortress | StructureKind::Bastion => 64,
         _ => 64,
     };
@@ -188,6 +203,9 @@ pub fn loot_for_structure(kind: StructureKind) -> Vec<InvSlot> {
         StructureKind::Bastion => vec![slot(741, 1), slot(742, 1), slot(266, 8)], // netherite_upgrade_template, netherite_ingot, gold
         StructureKind::PillagerOutpost => vec![slot(471, 1), slot(388, 3), slot(305, 4)], // crossbow, emerald, iron
         StructureKind::OceanMonument => vec![slot(409, 8), slot(410, 4), slot(266, 8)], // prismarine, crystals, gold
+        StructureKind::Shipwreck => vec![slot(388, 5), slot(305, 8), slot(266, 4)], // emerald, iron, gold
+        StructureKind::OceanRuin => vec![slot(388, 3), slot(296, 6), slot(305, 4)], // emerald, wheat, iron
+        StructureKind::BuriedTreasure => vec![slot(306, 2), slot(266, 8), slot(388, 6)], // diamond, gold, emerald
         StructureKind::AncientCity => vec![slot(306, 3), slot(403, 1), slot(388, 5)], // diamond, enchanted_book, emerald
         StructureKind::WoodlandMansion => vec![slot(449, 1), slot(306, 2), slot(388, 6)], // totem, diamond, emerald
         StructureKind::TrialChambers => vec![slot(760, 2), slot(306, 2), slot(388, 4)], // breeze_rod, diamond, emerald
@@ -211,6 +229,9 @@ pub fn generate_structure_for_chunk(
             StructureKind::Stronghold,
             StructureKind::PillagerOutpost,
             StructureKind::OceanMonument,
+            StructureKind::Shipwreck,
+            StructureKind::OceanRuin,
+            StructureKind::BuriedTreasure,
             StructureKind::AncientCity,
             StructureKind::WoodlandMansion,
             StructureKind::TrialChambers,
@@ -423,6 +444,44 @@ pub fn generate_structure_for_chunk(
                 store.set_block(cpos.0, cpos.1, cpos.2, chest);
                 out.loot_chests.push((cpos, loot_for_structure(kind)));
             }
+            StructureKind::Shipwreck => {
+                let planks = block_state_hash_nbtx_props("minecraft:oak_planks", &[]);
+                let log = block_state_hash_nbtx_props("minecraft:spruce_log", &[]);
+                let chest = block_state_hash_nbtx_props("minecraft:chest", &[]);
+                for dx in 4..=11 {
+                    for dz in 5..=9 {
+                        store.set_block(bx + dx, 55, bz + dz, planks);
+                    }
+                }
+                for dy in 56..=60 {
+                    store.set_block(bx + 7, dy, bz + 7, log);
+                }
+                let cpos = (bx + 8, 56, bz + 7);
+                store.set_block(cpos.0, cpos.1, cpos.2, chest);
+                out.loot_chests.push((cpos, loot_for_structure(kind)));
+            }
+            StructureKind::OceanRuin => {
+                let stone_bricks = block_state_hash_nbtx_props("minecraft:stone_bricks", &[]);
+                let lantern = block_state_hash_nbtx_props("minecraft:sea_lantern", &[]);
+                let chest = block_state_hash_nbtx_props("minecraft:chest", &[]);
+                for dx in 5..=10 {
+                    for dz in 5..=10 {
+                        store.set_block(bx + dx, 51, bz + dz, stone_bricks);
+                    }
+                }
+                store.set_block(bx + 5, 52, bz + 5, lantern);
+                let cpos = (bx + 7, 52, bz + 7);
+                store.set_block(cpos.0, cpos.1, cpos.2, chest);
+                out.loot_chests.push((cpos, loot_for_structure(kind)));
+            }
+            StructureKind::BuriedTreasure => {
+                let sand = block_state_hash_nbtx_props("minecraft:sand", &[]);
+                let chest = block_state_hash_nbtx_props("minecraft:chest", &[]);
+                let cpos = (bx + 8, 58, bz + 8);
+                store.set_block(cpos.0, cpos.1, cpos.2, chest);
+                store.set_block(cpos.0, cpos.1 + 1, cpos.2, sand);
+                out.loot_chests.push((cpos, loot_for_structure(kind)));
+            }
             StructureKind::AncientCity => {
                 let sculk = block_state_hash_nbtx_props("minecraft:sculk", &[]);
                 let deepslate = block_state_hash_nbtx_props("minecraft:deepslate_bricks", &[]);
@@ -609,6 +668,9 @@ mod tests {
         for kind in [
             StructureKind::PillagerOutpost,
             StructureKind::OceanMonument,
+            StructureKind::Shipwreck,
+            StructureKind::OceanRuin,
+            StructureKind::BuriedTreasure,
             StructureKind::AncientCity,
             StructureKind::WoodlandMansion,
             StructureKind::TrialChambers,
@@ -632,5 +694,27 @@ mod tests {
         assert!(vault.open_with_key("Steve", false).is_none());
         assert!(vault.open_with_key("Steve", true).is_some());
         assert!(vault.open_with_key("Steve", true).is_none());
+    }
+
+    #[test]
+    fn marine_structures_shipwreck_ruin_and_treasure_locate_and_generate() {
+        for kind in [
+            StructureKind::Shipwreck,
+            StructureKind::OceanRuin,
+            StructureKind::BuriedTreasure,
+            StructureKind::OceanMonument,
+        ] {
+            let p = locate_nearest_structure(999, kind, 0, 0);
+            assert_eq!(p.kind, kind);
+            let mut store = ChunkStore::flat_for_test(0, 1, 2);
+            let gen = generate_structure_for_chunk(
+                999,
+                DimensionId::Overworld,
+                p.chunk_x,
+                p.chunk_z,
+                &mut store,
+            );
+            assert!(!gen.loot_chests.is_empty());
+        }
     }
 }

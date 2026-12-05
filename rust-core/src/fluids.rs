@@ -336,6 +336,119 @@ impl FluidEngine {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BubbleColumnKind {
+    Upward,
+    Whirlpool,
+}
+
+/// Clasifica si `(x, y, z)` pertenece a una columna de burbujas sobre `soul_sand` o `magma`.
+pub fn classify_bubble_column(
+    store: &ChunkStore,
+    pos: (i32, i32, i32),
+    water_id: u32,
+    soul_sand_id: u32,
+    magma_id: u32,
+) -> Option<BubbleColumnKind> {
+    let at_pos_water = store.get_block(pos.0, pos.1, pos.2) == water_id
+        || store.get_liquid_layer1(pos.0, pos.1, pos.2) == Some(water_id);
+    if !at_pos_water {
+        return None;
+    }
+    let mut y = pos.1 - 1;
+    while y >= -64 {
+        let b = store.get_block(pos.0, y, pos.2);
+        if b == soul_sand_id && soul_sand_id != 0 {
+            return Some(BubbleColumnKind::Upward);
+        }
+        if b == magma_id && magma_id != 0 {
+            return Some(BubbleColumnKind::Whirlpool);
+        }
+        if b != water_id && store.get_liquid_layer1(pos.0, y, pos.2) != Some(water_id) {
+            return None;
+        }
+        y -= 1;
+    }
+    None
+}
+
+/// Velocidad vertical inducida por la columna de burbujas (`+` sube, `-` hunde).
+pub fn bubble_column_vertical_velocity(kind: BubbleColumnKind) -> f32 {
+    match kind {
+        BubbleColumnKind::Upward => 0.35,
+        BubbleColumnKind::Whirlpool => -0.28,
+    }
+}
+
+/// Verifica si un bloque es waterloggeable o al romperse restaura líquido de capa 1.
+pub fn break_waterlogged_block(store: &mut ChunkStore, pos: (i32, i32, i32)) -> u32 {
+    let restore_liquid = store.clear_waterlogged(pos.0, pos.1, pos.2);
+    let next_id = restore_liquid.unwrap_or(store.air_id());
+    store.set_block(pos.0, pos.1, pos.2, next_id);
+    next_id
+}
+
+/// Evalúa el marco de prismarina/sea_lantern alrededor de un Conduit en `pos`.
+/// Exige que la caja 3x3x3 inmediata esté sumergida en agua y devuelve la cantidad
+/// de bloques válidos en los 3 anillos 5x5 (mínimo 16 para activar).
+pub fn check_conduit_frame(
+    store: &ChunkStore,
+    pos: (i32, i32, i32),
+    prismarine_ids: &[u32],
+    water_id: u32,
+) -> u8 {
+    let is_submerged = |x: i32, y: i32, z: i32| -> bool {
+        let b = store.get_block(x, y, z);
+        b == water_id || store.get_liquid_layer1(x, y, z) == Some(water_id)
+    };
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for dz in -1..=1 {
+                if dx == 0 && dy == 0 && dz == 0 {
+                    continue;
+                }
+                if !is_submerged(pos.0 + dx, pos.1 + dy, pos.2 + dz) {
+                    return 0;
+                }
+            }
+        }
+    }
+    let mut count = 0u8;
+    for dx in -2..=2i32 {
+        for dy in -2..=2i32 {
+            for dz in -2..=2i32 {
+                let ax = dx.abs();
+                let ay = dy.abs();
+                let az = dz.abs();
+                let on_ring = (ax == 0 && (ay == 2 || az == 2) && !(ay == 2 && az == 2))
+                    || (ay == 0 && (ax == 2 || az == 2) && !(ax == 2 && az == 2))
+                    || (az == 0 && (ax == 2 || ay == 2) && !(ax == 2 && ay == 2));
+                if !on_ring {
+                    continue;
+                }
+                let b = store.get_block(pos.0 + dx, pos.1 + dy, pos.2 + dz);
+                if b != 0 && prismarine_ids.contains(&b) {
+                    count = count.saturating_add(1);
+                }
+            }
+        }
+    }
+    if count >= 16 {
+        count
+    } else {
+        0
+    }
+}
+
+/// Radio efectivo de Conduit Power según los bloques del marco (`0.0` si < 16).
+pub fn conduit_effect_radius(frame_blocks: u8) -> f32 {
+    if frame_blocks < 16 {
+        0.0
+    } else {
+        ((f32::from(frame_blocks) / 7.0).floor() * 16.0).clamp(32.0, 96.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,5 +552,62 @@ mod tests {
                 d
             );
         }
+    }
+
+    #[test]
+    fn bubble_columns_and_conduit_frame_mechanics_work() {
+        let fe = FluidEngine::new();
+        let water = fe.table.state_id(FluidKind::Water, 0);
+        let mut store = ChunkStore::flat_for_test(fe.table.air_id, 1, 2);
+        let soul_sand = 501;
+        let magma = 502;
+        store.set_block(0, 60, 0, soul_sand);
+        store.set_block(0, 61, 0, water);
+        store.set_block(0, 62, 0, water);
+        assert_eq!(
+            classify_bubble_column(&store, (0, 62, 0), water, soul_sand, magma),
+            Some(BubbleColumnKind::Upward)
+        );
+        assert!(bubble_column_vertical_velocity(BubbleColumnKind::Upward) > 0.0);
+
+        store.set_block(4, 60, 4, magma);
+        store.set_block(4, 61, 4, water);
+        assert_eq!(
+            classify_bubble_column(&store, (4, 61, 4), water, soul_sand, magma),
+            Some(BubbleColumnKind::Whirlpool)
+        );
+        assert!(bubble_column_vertical_velocity(BubbleColumnKind::Whirlpool) < 0.0);
+
+        // Conduit en (20, 64, 20) rodeado de agua 3x3x3 y 16 prismarines en anillo 5x5
+        let prismarine = 600;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    store.set_block(20 + dx, 64 + dy, 20 + dz, water);
+                }
+            }
+        }
+        store.set_block(20, 64, 20, 601); // conduit
+        let mut placed = 0;
+        for dx in -2..=2i32 {
+            for dz in -2..=2i32 {
+                if (dx.abs() == 2) ^ (dz.abs() == 2) {
+                    store.set_block(20 + dx, 64, 20 + dz, prismarine);
+                    placed += 1;
+                }
+            }
+        }
+        for dy in -2..=2i32 {
+            if dy.abs() == 2 {
+                for dx in -1..=1i32 {
+                    store.set_block(20 + dx, 64 + dy, 20, prismarine);
+                    placed += 1;
+                }
+            }
+        }
+        assert!(placed >= 16);
+        let frame = check_conduit_frame(&store, (20, 64, 20), &[prismarine], water);
+        assert!(frame >= 16);
+        assert!(conduit_effect_radius(frame) >= 32.0);
     }
 }
