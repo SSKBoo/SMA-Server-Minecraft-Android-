@@ -85,6 +85,7 @@ impl RaidManager {
         }
         if raid.current_wave >= 3 {
             types.push("minecraft:ravager");
+            types.push("minecraft:witch");
         }
         if raid.current_wave == raid.total_waves {
             types.push("minecraft:evoker");
@@ -119,6 +120,19 @@ impl RaidManager {
             }
         }
         out
+    }
+
+    pub fn raid_boss_bar_info(&self) -> Option<(u64, String, f32)> {
+        self.active_raids
+            .iter()
+            .find(|r| r.status == RaidStatus::Ongoing)
+            .map(|r| {
+                let title = format!("Raid - Oleada {}/{}", r.current_wave, r.total_waves);
+                let pct = 1.0
+                    - (f32::from(r.current_wave.saturating_sub(1))
+                        / f32::from(r.total_waves.max(1)));
+                (990_000 + r.id, title, pct.clamp(0.05, 1.0))
+            })
     }
 }
 

@@ -7265,6 +7265,74 @@ pub fn handle_bedrock_session_data(
                         let prev_x = progress.last_position.0;
                         let prev_z = progress.last_position.2;
                         progress.last_position = (input.x, input.y, input.z);
+                        let yaw_r = input.yaw.to_radians();
+                        let pitch_r = input.pitch.to_radians();
+                        let cp = pitch_r.cos();
+                        progress.look_dir = (-yaw_r.sin() * cp, -pitch_r.sin(), yaw_r.cos() * cp);
+                        progress.shield.tick();
+                        if progress.elytra.gliding {
+                            let mut vx = input.x - prev_x;
+                            let mut vy = 0.0f32;
+                            let mut vz = input.z - prev_z;
+                            let kinetic = progress.elytra.step_glide(
+                                &mut progress.inventory,
+                                false,
+                                &mut vx,
+                                &mut vy,
+                                &mut vz,
+                                false,
+                            );
+                            if kinetic > 0.0 {
+                                let _ = apply_player_damage_with_shield_and_totem(
+                                    progress,
+                                    (input.x, input.z),
+                                    kinetic,
+                                    false,
+                                    true,
+                                );
+                            }
+                        }
+                        if let Some(bad_omen) = progress
+                            .survival
+                            .effects
+                            .get(crate::effects::EffectKind::BadOmen)
+                        {
+                            let v = crate::structures::locate_nearest_structure(
+                                12345,
+                                crate::structures::StructureKind::Village,
+                                input.x.floor() as i32,
+                                input.z.floor() as i32,
+                            );
+                            let dx = v.block_x - input.x.floor() as i32;
+                            let dz = v.block_z - input.z.floor() as i32;
+                            if dx * dx + dz * dz <= 64 * 64 {
+                                progress
+                                    .survival
+                                    .effects
+                                    .remove(crate::effects::EffectKind::BadOmen);
+                                if let (Ok(mut rm), Ok(mut ew)) =
+                                    (raid_manager().lock(), entity_world().lock())
+                                {
+                                    if let Some(_rid) = rm.start_raid(
+                                        (v.block_x, v.block_y, v.block_z),
+                                        bad_omen.amplifier.saturating_add(1),
+                                        &mut ew,
+                                    ) {
+                                        if let Some((bar_id, title, pct)) = rm.raid_boss_bar_info()
+                                        {
+                                            publish_broadcast(
+                                                crate::bosses::build_v2225_boss_event_bytes(
+                                                    bar_id as i64,
+                                                    0,
+                                                    &title,
+                                                    pct,
+                                                ),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if let Ok(mut ew) = entity_world().lock() {
                             ew.set_player_look(peer_addr, input.yaw, input.pitch);
                         }
@@ -10195,8 +10263,18 @@ pub fn start_async_engine(
                                 bw.step_dimension(*dim, *pos);
                             }
                             let t = WORLD_TIME.load(std::sync::atomic::Ordering::Relaxed);
-                            if t % 40 == 0 {
+                            if t % 20 == 0 {
                                 if let Some((dim, _)) = active_dims_and_pos.first() {
+                                    if let Some((bid, title, pct)) = bw.boss_bar_snapshot(*dim) {
+                                        publish_broadcast(
+                                            crate::bosses::build_v2225_boss_event_bytes(
+                                                bid as i64,
+                                                0,
+                                                title,
+                                                pct,
+                                            ),
+                                        );
+                                    }
                                     if let Some(status) = bw.boss_bar_status(*dim) {
                                         log::debug!("[BossBar] {}", status);
                                     }
@@ -10206,20 +10284,6 @@ pub fn start_async_engine(
                         if let Ok(dp) = datapack_registry().lock() {
                             if !dp.tick_tag.is_empty() {
                                 let _ = dp.run_tick_tag(&mut |cmd| dispatch_datapack_command(cmd));
-                            }
-                        }
-                        if let (Ok(mut rm), Ok(mut ew)) = (raid_manager().lock(), entity_world().lock()) {
-                            let raid_res = rm.tick(&mut ew);
-                            if let Some(hero_lvl) = raid_res.victory_hero_level {
-                                if let Ok(mut guard) = peers.lock() {
-                                    for p in guard.values_mut() {
-                                        let _ = p.progress.survival.effects.apply(
-                                            crate::effects::EffectKind::HeroOfTheVillage,
-                                            hero_lvl.saturating_sub(1),
-                                            40 * 60 * 20,
-                                        );
-                                    }
-                                }
                             }
                         }
                         let mut bubble_deltas: Vec<(SocketAddr, f32)> = Vec::new();
@@ -10311,7 +10375,36 @@ pub fn start_async_engine(
                             }
                         }
                     }
-                    // Ejecutar hooks WASM / scripts fuera del lock de world_store() para evitar deadlocks
+                    // Ejecutar hooks WASM / scripts / Raids fuera del lock de world_store() para evitar deadlocks
+                    let raid_hero_level = if let (Ok(mut rm), Ok(mut ew)) =
+                        (raid_manager().lock(), entity_world().lock())
+                    {
+                        let res = rm.tick(&mut ew);
+                        if res.wave_spawned.is_some() {
+                            if let Some((bar_id, title, pct)) = rm.raid_boss_bar_info() {
+                                publish_broadcast(crate::bosses::build_v2225_boss_event_bytes(
+                                    bar_id as i64,
+                                    0,
+                                    &title,
+                                    pct,
+                                ));
+                            }
+                        }
+                        res.victory_hero_level
+                    } else {
+                        None
+                    };
+                    if let Some(hero_lvl) = raid_hero_level {
+                        if let Ok(mut guard) = peers.lock() {
+                            for p in guard.values_mut() {
+                                let _ = p.progress.survival.effects.apply(
+                                    crate::effects::EffectKind::HeroOfTheVillage,
+                                    hero_lvl.saturating_sub(1),
+                                    40 * 60 * 20,
+                                );
+                            }
+                        }
+                    }
                     let tick_now_outer = WORLD_TIME.load(std::sync::atomic::Ordering::Relaxed);
                     if let Ok(mut ph) = plugin_host().lock() {
                         if !ph.plugins.is_empty() {
@@ -12329,5 +12422,21 @@ mod tests {
             vm.cured_discount,
         );
         assert_eq!(pkt[0], 0x50);
+    }
+
+    #[test]
+    fn ola34_bosses_raids_species_ai_and_combat_wire_cleanly() {
+        let mut bw = boss_world().lock().expect("bw lock");
+        let w = bw.spawn_wither(0.0, 66.0, 0.0).expect("wither");
+        let pkt =
+            crate::bosses::build_v2225_boss_event_bytes(w.runtime_id as i64, 0, "Wither", 1.0);
+        assert_eq!(pkt[0], 0x4a);
+        drop(bw);
+
+        let mut ew = entity_world().lock().expect("ew lock");
+        let mut rm = raid_manager().lock().expect("rm lock");
+        let rid = rm.start_raid((500, 64, 500), 2, &mut ew).expect("raid");
+        assert!(rid > 0);
+        assert!(rm.raid_boss_bar_info().is_some());
     }
 }

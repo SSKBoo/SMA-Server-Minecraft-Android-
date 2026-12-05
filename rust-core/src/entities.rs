@@ -11,7 +11,7 @@ pub const HOSTILE_ATTACK_COOLDOWN_TICKS: u8 = 20;
 pub const SUNLIGHT_BURN_INTERVAL_TICKS: u8 = 20;
 
 /// Entidad/mob del servidor (P2 + Ola 4 IA hostil).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MobEntity {
     pub runtime_id: u64,
     pub entity_type: String,
@@ -129,10 +129,20 @@ pub struct MobAttackEvent {
     pub damage: f32,
 }
 
+#[derive(Debug, Clone)]
+pub struct MobRangedAttackEvent {
+    pub mob_runtime_id: u64,
+    pub shooter_type: String,
+    pub origin: (f32, f32, f32),
+    pub target_peer: SocketAddr,
+    pub target_pos: (f32, f32, f32),
+}
+
 #[derive(Debug, Default)]
 pub struct MobTickResult {
     pub moved: Vec<MobEntity>,
     pub attacks: Vec<MobAttackEvent>,
+    pub ranged_attacks: Vec<MobRangedAttackEvent>,
     pub hurt_ids: Vec<u64>,
     pub died_mobs: Vec<MobEntity>,
     pub spawned_mobs: Vec<MobEntity>,
@@ -151,6 +161,7 @@ pub struct EntityWorld {
     saddled: HashSet<u64>,
     path_cache: crate::pathfinding::PathCache,
     player_looks: HashMap<SocketAddr, (f32, f32, f32)>,
+    enderman_aggro: HashSet<u64>,
 }
 
 fn shared_fluid_table() -> &'static crate::fluids::FluidTable {
@@ -171,6 +182,7 @@ impl EntityWorld {
             saddled: HashSet::new(),
             path_cache: crate::pathfinding::PathCache::default(),
             player_looks: HashMap::new(),
+            enderman_aggro: HashSet::new(),
         }
     }
 
@@ -742,7 +754,30 @@ impl EntityWorld {
                             res.moved.push(mob.clone());
                         }
                     }
+                    if matches!(
+                        mob.entity_type.as_str(),
+                        "minecraft:skeleton" | "minecraft:blaze" | "minecraft:ghast"
+                    ) && mob.attack_cooldown == 0
+                        && dist <= HOSTILE_CHASE_RANGE
+                    {
+                        mob.attack_cooldown = if mob.entity_type == "minecraft:ghast" {
+                            60
+                        } else {
+                            40
+                        };
+                        res.ranged_attacks.push(MobRangedAttackEvent {
+                            mob_runtime_id: mob.runtime_id,
+                            shooter_type: mob.entity_type.clone(),
+                            origin: (mob.x, mob.y + 1.4, mob.z),
+                            target_peer: taddr,
+                            target_pos: (px, py + 1.0, pz),
+                        });
+                    }
                     if mob.entity_type != "minecraft:creeper"
+                        && !matches!(
+                            mob.entity_type.as_str(),
+                            "minecraft:skeleton" | "minecraft:blaze" | "minecraft:ghast"
+                        )
                         && dist <= HOSTILE_ATTACK_RANGE
                         && (py - mob.y).abs() <= 2.5
                         && mob.attack_cooldown == 0
@@ -757,6 +792,57 @@ impl EntityWorld {
                     }
                 } else if mob.entity_type == "minecraft:creeper" {
                     self.creeper_fuses.remove(&mob_id);
+                }
+            } else if mob.entity_type == "minecraft:enderman" {
+                let mut provoked = self.enderman_aggro.contains(&mob_id);
+                if !provoked {
+                    for &(addr, px, py, pz, dead) in players {
+                        if dead {
+                            continue;
+                        }
+                        if let Some(&(lx, ly, lz)) = self.player_looks.get(&addr) {
+                            let dx = mob.x - px;
+                            let dy = (mob.y + 1.6) - (py + 1.6);
+                            let dz = mob.z - pz;
+                            let d = (dx * dx + dy * dy + dz * dz).sqrt();
+                            if d > 0.1 && d <= 32.0 && ((dx * lx + dy * ly + dz * lz) / d) > 0.85 {
+                                provoked = true;
+                                self.enderman_aggro.insert(mob_id);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if provoked {
+                    if let Some((taddr, px, py, pz, dist)) = players
+                        .iter()
+                        .filter(|p| !p.4)
+                        .map(|&(addr, px, py, pz, _)| {
+                            let d = ((px - mob.x).powi(2) + (pz - mob.z).powi(2)).sqrt();
+                            (addr, px, py, pz, d)
+                        })
+                        .filter(|t| t.4 <= 32.0)
+                        .min_by(|a, b| a.4.total_cmp(&b.4))
+                    {
+                        if dist > HOSTILE_ATTACK_RANGE {
+                            let nx = mob.x + ((px - mob.x) / dist) * 0.35;
+                            let nz = mob.z + ((pz - mob.z) / dist) * 0.35;
+                            if let Some(ny) = Self::resolve_step_y_max(store, nx, mob.y, nz, 1) {
+                                mob.x = nx;
+                                mob.y = ny;
+                                mob.z = nz;
+                                res.moved.push(mob.clone());
+                            }
+                        } else if (py - mob.y).abs() <= 2.5 && mob.attack_cooldown == 0 {
+                            mob.attack_cooldown = HOSTILE_ATTACK_COOLDOWN_TICKS;
+                            res.attacks.push(MobAttackEvent {
+                                mob_runtime_id: mob.runtime_id,
+                                mob_xz: (mob.x, mob.z),
+                                target_peer: taddr,
+                                damage: mob.attack_damage(),
+                            });
+                        }
+                    }
                 }
             } else if (tick + mob.tick_phase).is_multiple_of(20) {
                 if mob.is_aquatic() {
@@ -1342,5 +1428,24 @@ mod tests {
             .step_toward_target(v.runtime_id, (5.5, 64.0, 0.5), 0.25, &store)
             .unwrap();
         assert!(moved.x > 0.5);
+    }
+
+    #[test]
+    fn ranged_skeleton_blaze_ghast_and_enderman_look_aggro_work() {
+        let store = ChunkStore::flat_for_test(0, 1, 2);
+        let mut ew = EntityWorld::new();
+        let skel = ew.spawn_mob("minecraft:skeleton", 0.0, 64.0, 6.0).unwrap();
+        let ender = ew.spawn_mob("minecraft:enderman", 0.0, 64.0, 10.0).unwrap();
+        let addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
+        ew.set_player_look(addr, 0.0, 0.0);
+
+        let res = ew.tick_ai(0, 18000, &store, &[(addr, 0.0, 64.0, 0.0, false)]);
+        assert!(
+            res.ranged_attacks
+                .iter()
+                .any(|r| r.mob_runtime_id == skel.runtime_id
+                    && r.shooter_type == "minecraft:skeleton")
+        );
+        assert!(res.moved.iter().any(|m| m.runtime_id == ender.runtime_id));
     }
 }

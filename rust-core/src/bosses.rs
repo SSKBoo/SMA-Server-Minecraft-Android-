@@ -682,6 +682,80 @@ impl BossWorld {
         }
         None
     }
+
+    pub fn boss_bar_snapshot(&self, dim: DimensionId) -> Option<(u64, &'static str, f32)> {
+        if dim == DimensionId::TheEnd {
+            if let Some(d) = &self.dragon {
+                if d.phase != EnderDragonPhase::Dead {
+                    return Some((
+                        d.runtime_id,
+                        "Ender Dragon",
+                        (d.hp / d.max_hp).clamp(0.0, 1.0),
+                    ));
+                }
+            }
+        }
+        if let Some(w) = self.withers.values().find(|w| w.phase != WitherPhase::Dead) {
+            return Some((w.runtime_id, "Wither", (w.hp / w.max_hp).clamp(0.0, 1.0)));
+        }
+        if let Some(w) = self.wardens.values().find(|w| w.alive) {
+            return Some((w.runtime_id, "Warden", (w.hp / w.max_hp).clamp(0.0, 1.0)));
+        }
+        None
+    }
+}
+
+fn encode_varuint32_boss(mut v: u32, out: &mut Vec<u8>) {
+    loop {
+        let b = (v & 0x7F) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(b);
+            break;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn encode_zigzag64_boss(v: i64, out: &mut Vec<u8>) {
+    let mut u = ((v << 1) ^ (v >> 63)) as u64;
+    loop {
+        let b = (u & 0x7F) as u8;
+        u >>= 7;
+        if u == 0 {
+            out.push(b);
+            break;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+/// Construye el paquete Bedrock `BossEvent (0x4a)` (event_type: 0=Show, 2=Hide, 4=HealthPercent).
+pub fn build_v2225_boss_event_bytes(
+    boss_entity_id: i64,
+    event_type: u32,
+    title: &str,
+    health_percent: f32,
+) -> bytes::Bytes {
+    let mut out = Vec::with_capacity(48);
+    encode_varuint32_boss(0x4a, &mut out);
+    encode_zigzag64_boss(boss_entity_id, &mut out);
+    encode_varuint32_boss(event_type, &mut out);
+    match event_type {
+        0 => {
+            encode_varuint32_boss(title.len() as u32, &mut out);
+            out.extend_from_slice(title.as_bytes());
+            out.extend_from_slice(&health_percent.clamp(0.0, 1.0).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // darken_screen
+            encode_varuint32_boss(5, &mut out); // color = purple
+            encode_varuint32_boss(0, &mut out); // overlay
+        }
+        4 => {
+            out.extend_from_slice(&health_percent.clamp(0.0, 1.0).to_le_bytes());
+        }
+        _ => {}
+    }
+    bytes::Bytes::from(out)
 }
 
 #[cfg(test)]
@@ -816,5 +890,13 @@ mod tests {
         // Paso a media distancia (10 bloques): Sonic Boom (10.0)
         let mid = warden.step((10.0, 64.0, 0.0));
         assert_eq!(mid.sonic_boom_damage, 10.0);
+    }
+
+    #[test]
+    fn boss_event_packet_encodes_show_and_health() {
+        let pkt = build_v2225_boss_event_bytes(95_000, 0, "Ender Dragon", 0.75);
+        assert_eq!(pkt[0], 0x4a);
+        let snap_none = BossWorld::new().boss_bar_snapshot(DimensionId::Overworld);
+        assert!(snap_none.is_none());
     }
 }
