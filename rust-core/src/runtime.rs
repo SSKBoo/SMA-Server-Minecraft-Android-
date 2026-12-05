@@ -1585,6 +1585,12 @@ fn handle_player_survival_command(
             .map(|mut vm| vm.trade(&mut progress.inventory, idx))
             .unwrap_or(crate::trading::TradeResult::InvalidOffer);
         if trade_res == crate::trading::TradeResult::Success {
+            if let Some(msg) = progress.survival.advancements.grant(
+                crate::advancements::AdvancementId::WhatADeal,
+                &progress.player_name,
+            ) {
+                send_server_chat(peer_addr, &msg);
+            }
             publish_to(
                 BroadcastTarget::Only(peer_addr),
                 build_v2225_inventory_content_from_player(&progress.inventory),
@@ -8304,29 +8310,131 @@ pub fn handle_bedrock_session_data(
                                                 || clicked_block == stonecutter_id
                                                 || clicked_block == smithing_id
                                             {
+                                                let shulker_id =
+                                                    block_state_hash_nbtx("minecraft:shulker_box");
+                                                let ender_chest_id =
+                                                    block_state_hash_nbtx("minecraft:ender_chest");
+                                                if clicked_block == shulker_id {
+                                                    let wid =
+                                                        (progress.next_window_id % 100).max(1);
+                                                    progress.next_window_id =
+                                                        wid.wrapping_add(1).max(1);
+                                                    progress.open_container =
+                                                        Some((wid, 13, (pos.x, pos.y, pos.z)));
+                                                    publish_to(
+                                                        BroadcastTarget::Only(peer_addr),
+                                                        crate::containers::build_v2225_container_open_bytes(
+                                                            wid, 0, pos.x, pos.y, pos.z,
+                                                        ),
+                                                    );
+                                                    if let Ok(mut cs) = container_store().lock() {
+                                                        let slots =
+                                                            cs.shulker_mut((pos.x, pos.y, pos.z));
+                                                        publish_to(
+                                                            BroadcastTarget::Only(peer_addr),
+                                                            build_v2225_container_content_bytes(
+                                                                wid, slots, 7,
+                                                            ),
+                                                        );
+                                                    }
+                                                    container_handled = true;
+                                                } else if clicked_block == ender_chest_id {
+                                                    let wid =
+                                                        (progress.next_window_id % 100).max(1);
+                                                    progress.next_window_id =
+                                                        wid.wrapping_add(1).max(1);
+                                                    progress.open_container =
+                                                        Some((wid, 27, (pos.x, pos.y, pos.z)));
+                                                    publish_to(
+                                                        BroadcastTarget::Only(peer_addr),
+                                                        crate::containers::build_v2225_container_open_bytes(
+                                                            wid, 0, pos.x, pos.y, pos.z,
+                                                        ),
+                                                    );
+                                                    publish_to(
+                                                        BroadcastTarget::Only(peer_addr),
+                                                        build_v2225_container_content_bytes(
+                                                            wid,
+                                                            &progress.inventory.ender_chest,
+                                                            7,
+                                                        ),
+                                                    );
+                                                    container_handled = true;
+                                                } else {
+                                                    let wid =
+                                                        (progress.next_window_id % 100).max(1);
+                                                    progress.next_window_id =
+                                                        wid.wrapping_add(1).max(1);
+                                                    let ctype: u8 = if clicked_block == anvil_id {
+                                                        5
+                                                    } else if clicked_block == brewing_id {
+                                                        if let Ok(mut cs) = container_store().lock()
+                                                        {
+                                                            let _ = cs.brewing_stand_mut((
+                                                                pos.x, pos.y, pos.z,
+                                                            ));
+                                                        }
+                                                        4
+                                                    } else if clicked_block == stonecutter_id {
+                                                        26
+                                                    } else {
+                                                        29
+                                                    };
+                                                    progress.open_container =
+                                                        Some((wid, ctype, (pos.x, pos.y, pos.z)));
+                                                    publish_to(
+                                                        BroadcastTarget::Only(peer_addr),
+                                                        crate::containers::build_v2225_container_open_bytes(
+                                                            wid, ctype, pos.x, pos.y, pos.z,
+                                                        ),
+                                                    );
+                                                    container_handled = true;
+                                                }
+                                            } else if clicked_block
+                                                == block_state_hash_nbtx("minecraft:shulker_box")
+                                            {
                                                 let wid = (progress.next_window_id % 100).max(1);
                                                 progress.next_window_id =
                                                     wid.wrapping_add(1).max(1);
-                                                let ctype: u8 = if clicked_block == anvil_id {
-                                                    5
-                                                } else if clicked_block == brewing_id {
-                                                    if let Ok(mut cs) = container_store().lock() {
-                                                        let _ = cs.brewing_stand_mut((
-                                                            pos.x, pos.y, pos.z,
-                                                        ));
-                                                    }
-                                                    4
-                                                } else if clicked_block == stonecutter_id {
-                                                    26
-                                                } else {
-                                                    29
-                                                };
                                                 progress.open_container =
-                                                    Some((wid, ctype, (pos.x, pos.y, pos.z)));
+                                                    Some((wid, 13, (pos.x, pos.y, pos.z)));
                                                 publish_to(
                                                     BroadcastTarget::Only(peer_addr),
                                                     crate::containers::build_v2225_container_open_bytes(
-                                                        wid, ctype, pos.x, pos.y, pos.z,
+                                                        wid, 0, pos.x, pos.y, pos.z,
+                                                    ),
+                                                );
+                                                if let Ok(mut cs) = container_store().lock() {
+                                                    let slots =
+                                                        cs.shulker_mut((pos.x, pos.y, pos.z));
+                                                    publish_to(
+                                                        BroadcastTarget::Only(peer_addr),
+                                                        build_v2225_container_content_bytes(
+                                                            wid, slots, 7,
+                                                        ),
+                                                    );
+                                                }
+                                                container_handled = true;
+                                            } else if clicked_block
+                                                == block_state_hash_nbtx("minecraft:ender_chest")
+                                            {
+                                                let wid = (progress.next_window_id % 100).max(1);
+                                                progress.next_window_id =
+                                                    wid.wrapping_add(1).max(1);
+                                                progress.open_container =
+                                                    Some((wid, 27, (pos.x, pos.y, pos.z)));
+                                                publish_to(
+                                                    BroadcastTarget::Only(peer_addr),
+                                                    crate::containers::build_v2225_container_open_bytes(
+                                                        wid, 0, pos.x, pos.y, pos.z,
+                                                    ),
+                                                );
+                                                publish_to(
+                                                    BroadcastTarget::Only(peer_addr),
+                                                    build_v2225_container_content_bytes(
+                                                        wid,
+                                                        &progress.inventory.ender_chest,
+                                                        7,
                                                     ),
                                                 );
                                                 container_handled = true;
@@ -8679,22 +8787,46 @@ pub fn handle_bedrock_session_data(
                     progress.last_packet_name = "ItemStackRequest".to_string();
                     let req_res = match progress.open_container {
                         Some((_, 0, cpos)) => container_store().lock().ok().and_then(|mut cs| {
-                            crate::inventory::handle_item_stack_request_bytes_with_container(
+                            crate::inventory::handle_item_stack_request_bytes_with_gui(
                                 &mut progress.inventory,
+                                crate::inventory::OpenGuiKind::Chest,
                                 Some(cs.chest_mut(cpos)),
+                                &mut progress.survival.xp_level,
                                 &pkt.body,
                             )
                         }),
                         Some((_, 2, fpos)) => container_store().lock().ok().and_then(|mut cs| {
-                            crate::inventory::handle_item_stack_request_bytes_with_container(
+                            crate::inventory::handle_item_stack_request_bytes_with_gui(
                                 &mut progress.inventory,
+                                crate::inventory::OpenGuiKind::Furnace,
                                 Some(&mut cs.furnace_mut(fpos).slots),
+                                &mut progress.survival.xp_level,
                                 &pkt.body,
                             )
                         }),
-                        _ => crate::inventory::handle_item_stack_request_bytes_with_container(
+                        Some((_, 13, spos)) => container_store().lock().ok().and_then(|mut cs| {
+                            crate::inventory::handle_item_stack_request_bytes_with_gui(
+                                &mut progress.inventory,
+                                crate::inventory::OpenGuiKind::ShulkerBox,
+                                Some(cs.shulker_mut(spos)),
+                                &mut progress.survival.xp_level,
+                                &pkt.body,
+                            )
+                        }),
+                        Some((_, ctype, _)) => {
+                            crate::inventory::handle_item_stack_request_bytes_with_gui(
+                                &mut progress.inventory,
+                                crate::inventory::OpenGuiKind::from_container_type(ctype),
+                                None,
+                                &mut progress.survival.xp_level,
+                                &pkt.body,
+                            )
+                        }
+                        None => crate::inventory::handle_item_stack_request_bytes_with_gui(
                             &mut progress.inventory,
+                            crate::inventory::OpenGuiKind::None,
                             None,
+                            &mut progress.survival.xp_level,
                             &pkt.body,
                         ),
                     };
@@ -8718,6 +8850,22 @@ pub fn handle_bedrock_session_data(
                                 (0.0, 0.18, 0.22),
                                 40,
                             );
+                        }
+                    }
+                }
+
+                // P1: BookEdit (0x61) -> edición acotada y firmado de libros
+                0x61 => {
+                    progress.last_packet_name = "BookEdit".to_string();
+                    if let Some(act) = crate::maps_books::parse_book_edit_payload(&pkt.body) {
+                        let mut book = crate::maps_books::EditableBook::default();
+                        match act {
+                            crate::maps_books::BookEditAction::ReplacePage { page, text } => {
+                                let _ = book.edit_page(page, &text);
+                            }
+                            crate::maps_books::BookEditAction::Sign { title, author } => {
+                                let _ = book.sign_book(&title, &author);
+                            }
                         }
                     }
                 }
@@ -10402,6 +10550,12 @@ pub fn start_async_engine(
                                     hero_lvl.saturating_sub(1),
                                     40 * 60 * 20,
                                 );
+                                if let Some(msg) = p.progress.survival.advancements.grant(
+                                    crate::advancements::AdvancementId::HeroOfTheVillage,
+                                    &p.progress.player_name,
+                                ) {
+                                    log::info!("[Advancement] {}", msg);
+                                }
                             }
                         }
                     }
@@ -12438,5 +12592,31 @@ mod tests {
         let rid = rm.start_raid((500, 64, 500), 2, &mut ew).expect("raid");
         assert!(rid > 0);
         assert!(rm.raid_boss_bar_info().is_some());
+    }
+
+    #[test]
+    fn ola35_guis_redstone_sculk_and_triggers_wire_cleanly() {
+        let mut inv = crate::inventory::PlayerInventory::default();
+        let mut xp = 5u32;
+        let mut req = Vec::new();
+        encode_varuint32(1, &mut req);
+        encode_varuint32(1, &mut req);
+        req.push(0); // Take
+        req.push(1);
+        req.push(0);
+        req.push(0);
+        encode_varuint32(0, &mut req);
+        let res = crate::inventory::handle_item_stack_request_bytes_with_gui(
+            &mut inv,
+            crate::inventory::OpenGuiKind::EnderChest,
+            None,
+            &mut xp,
+            &req,
+        );
+        assert!(res.is_some());
+
+        let mut sw = sculk_world().lock().expect("sw lock");
+        sw.register_shrieker((20, -50, 20));
+        assert!(sw.on_vibration_near_shrieker((21, -50, 21)).is_none());
     }
 }

@@ -9,6 +9,8 @@ pub enum AdvancementId {
     KillDragon,
     HeroOfTheVillage,
     NetheriteArmor,
+    WhatADeal,
+    MonsterHunter,
 }
 
 impl AdvancementId {
@@ -21,6 +23,8 @@ impl AdvancementId {
             Self::KillDragon => "kill_dragon",
             Self::HeroOfTheVillage => "hero_of_the_village",
             Self::NetheriteArmor => "netherite_armor",
+            Self::WhatADeal => "what_a_deal",
+            Self::MonsterHunter => "monster_hunter",
         }
     }
 
@@ -35,6 +39,8 @@ impl AdvancementId {
                 Some(Self::HeroOfTheVillage)
             }
             "netherite_armor" | "minecraft:nether/netherite_armor" => Some(Self::NetheriteArmor),
+            "what_a_deal" | "minecraft:adventure/trade" => Some(Self::WhatADeal),
+            "monster_hunter" | "minecraft:adventure/kill_a_mob" => Some(Self::MonsterHunter),
             _ => None,
         }
     }
@@ -48,6 +54,8 @@ impl AdvancementId {
             Self::KillDragon => "Libera el End",
             Self::HeroOfTheVillage => "Héroe de la Aldea",
             Self::NetheriteArmor => "Cúbreme de escombros",
+            Self::WhatADeal => "¡Qué ganga!",
+            Self::MonsterHunter => "Cazador de monstruos",
         }
     }
 }

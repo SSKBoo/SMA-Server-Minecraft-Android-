@@ -264,8 +264,37 @@ pub fn is_occluded_by_wool(
     false
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ShriekerState {
+    pub warning_level: u8,
+    pub cooldown_ticks: u16,
+    pub shrieking: bool,
+}
+
+impl ShriekerState {
+    pub fn trigger(&mut self, from_sculk_sensor: bool) -> bool {
+        if !from_sculk_sensor || self.cooldown_ticks > 0 {
+            return false;
+        }
+        self.warning_level = self.warning_level.saturating_add(1).min(4);
+        self.cooldown_ticks = 200;
+        self.shrieking = true;
+        self.warning_level >= 4
+    }
+
+    pub fn tick(&mut self) {
+        if self.cooldown_ticks > 0 {
+            self.cooldown_ticks -= 1;
+            if self.cooldown_ticks == 0 {
+                self.shrieking = false;
+            }
+        }
+    }
+}
+
 pub struct SculkWorld {
     pub sensors: HashMap<(i32, i32, i32), SculkSensor>,
+    pub shriekers: HashMap<(i32, i32, i32), ShriekerState>,
     wool_hashes: HashSet<u32>,
 }
 
@@ -279,8 +308,26 @@ impl SculkWorld {
     pub fn new() -> Self {
         Self {
             sensors: HashMap::new(),
+            shriekers: HashMap::new(),
             wool_hashes: wool_block_hashes(),
         }
+    }
+
+    pub fn register_shrieker(&mut self, pos: (i32, i32, i32)) {
+        self.shriekers.entry(pos).or_default();
+    }
+
+    pub fn on_vibration_near_shrieker(&mut self, src: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
+        let mut summon_at = None;
+        for (&pos, shrieker) in &mut self.shriekers {
+            let dx = (pos.0 - src.0).abs();
+            let dy = (pos.1 - src.1).abs();
+            let dz = (pos.2 - src.2).abs();
+            if dx <= 8 && dy <= 8 && dz <= 8 && shrieker.trigger(true) {
+                summon_at = Some(pos);
+            }
+        }
+        summon_at
     }
 
     pub fn register_sensor(&mut self, pos: (i32, i32, i32), calibrated: bool, filter_freq: u8) {
@@ -336,6 +383,9 @@ impl SculkWorld {
                     s.current_power = 0;
                 }
             }
+        }
+        for sh in self.shriekers.values_mut() {
+            sh.tick();
         }
     }
 }
@@ -402,5 +452,22 @@ mod tests {
         store.set_block(2, 64, 0, red_wool);
         let res3 = sw.emit_vibration(&store, (4, 64, 0), VibrationKind::Explosion);
         assert!(!res3.iter().any(|&(p, _)| p == (0, 64, 0)));
+    }
+
+    #[test]
+    fn shrieker_accumulates_warnings_and_summons_warden() {
+        let mut sw = SculkWorld::new();
+        sw.register_shrieker((10, -50, 10));
+        for w in 1..=3 {
+            assert!(sw.on_vibration_near_shrieker((12, -50, 12)).is_none());
+            assert_eq!(sw.shriekers[&(10, -50, 10)].warning_level, w);
+            for _ in 0..200 {
+                sw.tick();
+            }
+        }
+        assert_eq!(
+            sw.on_vibration_near_shrieker((12, -50, 12)),
+            Some((10, -50, 10))
+        );
     }
 }

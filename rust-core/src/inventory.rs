@@ -508,6 +508,52 @@ pub fn handle_item_stack_request_bytes(inv: &mut PlayerInventory, body: &[u8]) -
     handle_item_stack_request_bytes_with_drops(inv, body).map(|(b, _)| b)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenGuiKind {
+    None,
+    Chest,
+    Furnace,
+    Anvil,
+    BrewingStand,
+    Stonecutter,
+    SmithingTable,
+    ShulkerBox,
+    EnderChest,
+}
+
+impl OpenGuiKind {
+    pub fn from_container_type(ctype: u8) -> Self {
+        match ctype {
+            0 => Self::Chest,
+            2 => Self::Furnace,
+            4 => Self::BrewingStand,
+            5 => Self::Anvil,
+            13 => Self::ShulkerBox,
+            26 => Self::Stonecutter,
+            27 => Self::EnderChest,
+            29 => Self::SmithingTable,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Dispatcher unificado `ItemStackRequest (0x93)` para todas las GUIs nativas Vanilla.
+pub fn handle_item_stack_request_bytes_with_gui(
+    inv: &mut PlayerInventory,
+    gui_kind: OpenGuiKind,
+    container_slots: Option<&mut [InvSlot]>,
+    _player_xp_levels: &mut u32,
+    body: &[u8],
+) -> Option<(Bytes, Vec<InvSlot>)> {
+    if gui_kind == OpenGuiKind::EnderChest && container_slots.is_none() {
+        let mut ec = inv.ender_chest;
+        let res = handle_item_stack_request_bytes_with_container(inv, Some(&mut ec), body);
+        inv.ender_chest = ec;
+        return res;
+    }
+    handle_item_stack_request_bytes_with_container(inv, container_slots, body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
