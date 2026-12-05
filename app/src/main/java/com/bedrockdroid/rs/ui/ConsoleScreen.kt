@@ -60,6 +60,9 @@ import com.bedrockdroid.rs.model.LogStream
 import com.bedrockdroid.rs.model.NetworkProbeReport
 import com.bedrockdroid.rs.model.NetworkStateKind
 import com.bedrockdroid.rs.model.ServerRuntimeState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class ConsoleLogFilter(val label: String) {
     ALL("ALL"),
@@ -81,6 +84,7 @@ fun StatusCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val liveHardware by ServerRuntimeState.hardwareReport.collectAsState()
     val liveNetwork by ServerRuntimeState.networkReport.collectAsState()
     val isScanningHardware by ServerRuntimeState.isScanningHardware.collectAsState()
@@ -197,8 +201,12 @@ fun StatusCard(
             // Indicador/botón en vivo expuesto vía callback Rust -> Kotlin al recibir Login
             FilledTonalButton(
                 onClick = {
-                    val statusJson = com.bedrockdroid.rs.nativebridge.RustCoreBridge.pollConnectedPlayerStatusSafe()
-                    Toast.makeText(context, statusJson, Toast.LENGTH_SHORT).show()
+                    coroutineScope.launch {
+                        val statusJson = withContext(Dispatchers.IO) {
+                            com.bedrockdroid.rs.nativebridge.RustCoreBridge.pollConnectedPlayerStatusSafe()
+                        }
+                        Toast.makeText(context, statusJson, Toast.LENGTH_SHORT).show()
+                    }
                 },
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = if (connectedPlayer.connected) Color(0xFFD1FAE5) else Color(0xFFF1F5F9),
@@ -452,6 +460,7 @@ fun ConsoleScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
     val isServerRunning = isRunning
 
@@ -611,7 +620,11 @@ fun ConsoleScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(
-                        onClick = { LogBuffer.exportLogs(context) },
+                        onClick = {
+                            coroutineScope.launch(Dispatchers.IO) {
+                                LogBuffer.exportLogs(context)
+                            }
+                        },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Icon(

@@ -1,5 +1,6 @@
 # Artefactos Android / Gradle
 .gradle/
+.kotlin/
 build/
 app/build/
 local.properties
@@ -18,6 +19,7 @@ app/src/main/jniLibs/
 
 # Logs
 *.log
+*_log.txt
 logs/
 
 # Datos de runtime del servidor de desarrollo (incluye clave privada)

@@ -13,16 +13,37 @@ android {
         applicationId = "com.bedrockdroid.rs"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.19.0"
+        versionCode = 13
+        versionName = "0.20.0"
+    }
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = false
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("BDROID_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("BDROID_KEYSTORE_PASS")
+                keyAlias = System.getenv("BDROID_KEY_ALIAS")
+                keyPassword = System.getenv("BDROID_KEY_PASS")
+            }
         }
     }
 
     buildTypes {
         release {
+            val keystorePath = System.getenv("BDROID_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -32,10 +53,6 @@ android {
         }
         debug {
             isMinifyEnabled = false
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
         }
     }
 
@@ -54,8 +71,7 @@ android {
 
     packaging {
         jniLibs {
-            // Equivalente AGP 8.7 Kotlin DSL de packagingOptions { doNotStrip "**/*.so" }
-            keepDebugSymbols.add("**/*.so")
+            useLegacyPackaging = false
         }
     }
 
@@ -78,4 +94,5 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.biometric:biometric:1.1.0")
 }

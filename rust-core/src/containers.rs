@@ -1,0 +1,917 @@
+use crate::inventory::InvSlot;
+use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+pub const CHEST_SLOTS: usize = 27;
+pub const FURNACE_COOK_TICKS: i32 = 200;
+pub const MAX_CONTAINERS: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SerSlot {
+    pub network_id: i32,
+    pub count: u16,
+    pub block_runtime_id: i32,
+    #[serde(default)]
+    pub damage: u16,
+    #[serde(default)]
+    pub enchants: Vec<(u8, u8)>,
+}
+
+impl From<InvSlot> for SerSlot {
+    fn from(s: InvSlot) -> Self {
+        Self {
+            network_id: s.network_id,
+            count: s.count,
+            block_runtime_id: s.block_runtime_id,
+            damage: s.damage,
+            enchants: s
+                .enchants
+                .iter()
+                .flatten()
+                .map(|e| (e.id as u8, e.level))
+                .collect(),
+        }
+    }
+}
+
+impl From<SerSlot> for InvSlot {
+    fn from(s: SerSlot) -> Self {
+        let mut enchants = [None; 3];
+        for (i, (id_u8, lvl)) in s.enchants.into_iter().take(3).enumerate() {
+            if let Some(id) = crate::enchanting::EnchantId::from_u8(id_u8) {
+                enchants[i] = Some(crate::enchanting::Enchantment { id, level: lvl });
+            }
+        }
+        InvSlot {
+            network_id: s.network_id,
+            count: s.count,
+            block_runtime_id: s.block_runtime_id,
+            stack_network_id: 0,
+            damage: s.damage,
+            enchants,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FurnaceState {
+    pub slots: [InvSlot; 3], // 0 = input, 1 = fuel, 2 = output
+    pub cook_time: i32,
+    pub burn_time: i32,
+    pub burn_duration: i32,
+}
+
+type BlockPos = (i32, i32, i32);
+type FurnaceDiskEntry = (BlockPos, Vec<SerSlot>, i32, i32, i32);
+type BrewingStandDiskEntry = (BlockPos, Vec<SerSlot>, SerSlot, SerSlot, u8, u16);
+pub type FurnaceTickUpdate = (BlockPos, i32, i32, i32);
+
+#[derive(Debug, Serialize, Deserialize, Default)]
+struct ContainersDisk {
+    #[serde(default)]
+    chests: Vec<(BlockPos, Vec<SerSlot>)>,
+    #[serde(default)]
+    furnaces: Vec<FurnaceDiskEntry>,
+    #[serde(default)]
+    hoppers: Vec<(BlockPos, Vec<SerSlot>)>,
+    #[serde(default)]
+    dispensers: Vec<(BlockPos, Vec<SerSlot>)>,
+    #[serde(default)]
+    brewing_stands: Vec<BrewingStandDiskEntry>,
+    #[serde(default)]
+    barrels: Vec<(BlockPos, Vec<SerSlot>)>,
+    #[serde(default)]
+    shulker_boxes: Vec<(BlockPos, Vec<SerSlot>)>,
+    #[serde(default)]
+    shulker_item_payloads: Vec<(i32, Vec<SerSlot>)>,
+    #[serde(default)]
+    next_shulker_payload_id: i32,
+}
+
+pub const ITEM_SHULKER_BOX: i32 = 218;
+
+pub fn is_shulker_box_item(network_id: i32) -> bool {
+    network_id == ITEM_SHULKER_BOX || (205..=220).contains(&network_id)
+}
+
+#[derive(Debug, Default)]
+pub struct ContainerStore {
+    chests: HashMap<(i32, i32, i32), [InvSlot; CHEST_SLOTS]>,
+    furnaces: HashMap<(i32, i32, i32), FurnaceState>,
+    hoppers: HashMap<(i32, i32, i32), [InvSlot; 5]>,
+    dispensers: HashMap<(i32, i32, i32), [InvSlot; 9]>,
+    brewing_stands: HashMap<(i32, i32, i32), crate::brewing::BrewingStandState>,
+    barrels: HashMap<(i32, i32, i32), [InvSlot; CHEST_SLOTS]>,
+    shulker_boxes: HashMap<(i32, i32, i32), [InvSlot; CHEST_SLOTS]>,
+    shulker_item_payloads: HashMap<i32, [InvSlot; CHEST_SLOTS]>,
+    next_shulker_payload_id: i32,
+}
+
+impl ContainerStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn evict_if_full(&mut self) {
+        let total = self.chests.len()
+            + self.furnaces.len()
+            + self.hoppers.len()
+            + self.dispensers.len()
+            + self.brewing_stands.len()
+            + self.barrels.len()
+            + self.shulker_boxes.len();
+        if total < MAX_CONTAINERS {
+            return;
+        }
+        if let Some(&empty_pos) = self
+            .chests
+            .iter()
+            .find(|(_, slots)| slots.iter().all(|s| s.is_empty()))
+            .map(|(p, _)| p)
+        {
+            self.chests.remove(&empty_pos);
+            return;
+        }
+        if let Some(&empty_pos) = self
+            .furnaces
+            .iter()
+            .find(|(_, f)| f.slots.iter().all(|s| s.is_empty()))
+            .map(|(p, _)| p)
+        {
+            self.furnaces.remove(&empty_pos);
+            return;
+        }
+        if let Some(&empty_pos) = self
+            .hoppers
+            .iter()
+            .find(|(_, slots)| slots.iter().all(|s| s.is_empty()))
+            .map(|(p, _)| p)
+        {
+            self.hoppers.remove(&empty_pos);
+            return;
+        }
+        if let Some(&empty_pos) = self
+            .dispensers
+            .iter()
+            .find(|(_, slots)| slots.iter().all(|s| s.is_empty()))
+            .map(|(p, _)| p)
+        {
+            self.dispensers.remove(&empty_pos);
+            return;
+        }
+        if let Some(&any_pos) = self.chests.keys().next() {
+            self.chests.remove(&any_pos);
+        } else if let Some(&any_pos) = self.furnaces.keys().next() {
+            self.furnaces.remove(&any_pos);
+        } else if let Some(&any_pos) = self.hoppers.keys().next() {
+            self.hoppers.remove(&any_pos);
+        } else if let Some(&any_pos) = self.dispensers.keys().next() {
+            self.dispensers.remove(&any_pos);
+        } else if let Some(&any_pos) = self.brewing_stands.keys().next() {
+            self.brewing_stands.remove(&any_pos);
+        }
+    }
+
+    pub fn brewing_stand_mut(
+        &mut self,
+        pos: (i32, i32, i32),
+    ) -> &mut crate::brewing::BrewingStandState {
+        if !self.brewing_stands.contains_key(&pos) {
+            self.evict_if_full();
+        }
+        self.brewing_stands.entry(pos).or_default()
+    }
+
+    pub fn chest_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; CHEST_SLOTS] {
+        if !self.chests.contains_key(&pos) {
+            self.evict_if_full();
+        }
+        self.chests
+            .entry(pos)
+            .or_insert_with(|| [InvSlot::empty(); CHEST_SLOTS])
+    }
+
+    pub fn chest(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; CHEST_SLOTS]> {
+        self.chests.get(&pos)
+    }
+
+    pub fn furnace_mut(&mut self, pos: (i32, i32, i32)) -> &mut FurnaceState {
+        if !self.furnaces.contains_key(&pos) {
+            self.evict_if_full();
+        }
+        self.furnaces.entry(pos).or_default()
+    }
+
+    pub fn furnace(&self, pos: (i32, i32, i32)) -> Option<&FurnaceState> {
+        self.furnaces.get(&pos)
+    }
+
+    pub fn hopper_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; 5] {
+        if !self.hoppers.contains_key(&pos) {
+            self.evict_if_full();
+        }
+        self.hoppers
+            .entry(pos)
+            .or_insert_with(|| [InvSlot::empty(); 5])
+    }
+
+    pub fn hopper(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; 5]> {
+        self.hoppers.get(&pos)
+    }
+
+    pub fn dispenser_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; 9] {
+        if !self.dispensers.contains_key(&pos) {
+            self.evict_if_full();
+        }
+        self.dispensers
+            .entry(pos)
+            .or_insert_with(|| [InvSlot::empty(); 9])
+    }
+
+    pub fn dispenser(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; 9]> {
+        self.dispensers.get(&pos)
+    }
+
+    /// Calcula el ratio de llenado (`0.0..=1.0`) de cualquier contenedor en `pos` para el Comparador.
+    pub fn fill_ratio_at(&self, pos: (i32, i32, i32)) -> Option<f32> {
+        let slots: &[InvSlot] = if let Some(c) = self.chests.get(&pos) {
+            c
+        } else if let Some(f) = self.furnaces.get(&pos) {
+            &f.slots
+        } else if let Some(h) = self.hoppers.get(&pos) {
+            h
+        } else {
+            self.dispensers.get(&pos)?
+        };
+        let total_slots = slots.len().max(1) as f32;
+        let sum: f32 = slots
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| f32::from(s.count) / 64.0)
+            .sum();
+        Some((sum / total_slots).clamp(0.0, 1.0))
+    }
+
+    /// Inserta 1 unidad de `item` en el contenedor en `pos` (chest/hopper/dispenser) si hay espacio.
+    pub fn insert_one_into(&mut self, pos: (i32, i32, i32), item: InvSlot) -> bool {
+        if item.is_empty() {
+            return false;
+        }
+        let slots: &mut [InvSlot] = if let Some(c) = self.chests.get_mut(&pos) {
+            c
+        } else if let Some(h) = self.hoppers.get_mut(&pos) {
+            h
+        } else if let Some(d) = self.dispensers.get_mut(&pos) {
+            d
+        } else {
+            return false;
+        };
+        for s in slots.iter_mut() {
+            if !s.is_empty()
+                && s.network_id == item.network_id
+                && s.block_runtime_id == item.block_runtime_id
+                && s.count < 64
+            {
+                s.count += 1;
+                return true;
+            }
+        }
+        for s in slots.iter_mut() {
+            if s.is_empty() {
+                *s = InvSlot {
+                    network_id: item.network_id,
+                    count: 1,
+                    block_runtime_id: item.block_runtime_id,
+                    stack_network_id: item.stack_network_id,
+                    damage: item.damage,
+                    enchants: item.enchants,
+                };
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Extrae 1 unidad del primer slot no vacío del contenedor en `pos` (hornos desde `slots[2]`).
+    pub fn take_one_from(&mut self, pos: (i32, i32, i32)) -> Option<InvSlot> {
+        let slots: &mut [InvSlot] = if let Some(c) = self.chests.get_mut(&pos) {
+            c
+        } else if let Some(h) = self.hoppers.get_mut(&pos) {
+            h
+        } else if let Some(d) = self.dispensers.get_mut(&pos) {
+            d
+        } else {
+            &mut self.furnaces.get_mut(&pos)?.slots[2..3]
+        };
+        for s in slots.iter_mut() {
+            if !s.is_empty() {
+                let mut taken = *s;
+                taken.count = 1;
+                s.count -= 1;
+                if s.count == 0 {
+                    *s = InvSlot::empty();
+                }
+                return Some(taken);
+            }
+        }
+        None
+    }
+
+    /// Elimina el contenedor en `pos` (p.ej. al romper el bloque) y devuelve todos los ítems no vacíos para dropear.
+    pub fn take_all_items_at(&mut self, pos: (i32, i32, i32)) -> Vec<InvSlot> {
+        let mut out = Vec::new();
+        if let Some(slots) = self.chests.remove(&pos) {
+            for s in slots {
+                if !s.is_empty() {
+                    out.push(s);
+                }
+            }
+        }
+        if let Some(f) = self.furnaces.remove(&pos) {
+            for s in f.slots {
+                if !s.is_empty() {
+                    out.push(s);
+                }
+            }
+        }
+        if let Some(slots) = self.hoppers.remove(&pos) {
+            for s in slots {
+                if !s.is_empty() {
+                    out.push(s);
+                }
+            }
+        }
+        if let Some(slots) = self.dispensers.remove(&pos) {
+            for s in slots {
+                if !s.is_empty() {
+                    out.push(s);
+                }
+            }
+        }
+        if let Some(bs) = self.brewing_stands.remove(&pos) {
+            for s in bs.bottles {
+                if !s.is_empty() {
+                    out.push(s);
+                }
+            }
+            if !bs.ingredient.is_empty() {
+                out.push(bs.ingredient);
+            }
+            if !bs.fuel.is_empty() {
+                out.push(bs.fuel);
+            }
+        }
+        out
+    }
+
+    /// Avanza 1 tick todos los soportes de pociones activos. Devuelve las posiciones que completaron destilación.
+    pub fn tick_brewing_stands(&mut self) -> Vec<BlockPos> {
+        let mut completed = Vec::new();
+        for (&pos, stand) in self.brewing_stands.iter_mut() {
+            if stand.tick() {
+                completed.push(pos);
+            }
+        }
+        completed
+    }
+
+    /// Avanza 1 tick (20 TPS) todos los hornos activos. Devuelve actualizaciones `(pos, cook_time, burn_time, burn_duration)`.
+    pub fn tick_furnaces(&mut self) -> Vec<FurnaceTickUpdate> {
+        let mut updates = Vec::new();
+        for (&pos, f) in self.furnaces.iter_mut() {
+            let mut changed = false;
+            if f.burn_time > 0 {
+                f.burn_time -= 1;
+                changed = true;
+            }
+            let smelt_out = furnace_recipe_output(f.slots[0].network_id);
+            let can_smelt = smelt_out.is_some_and(|(out_id, _)| {
+                !f.slots[0].is_empty()
+                    && (f.slots[2].is_empty()
+                        || (f.slots[2].network_id == out_id && f.slots[2].count < 64))
+            });
+
+            if can_smelt && f.burn_time <= 0 {
+                if let Some(fuel_ticks) = furnace_fuel_ticks(f.slots[1].network_id) {
+                    if !f.slots[1].is_empty() {
+                        f.slots[1].count -= 1;
+                        if f.slots[1].count == 0 {
+                            f.slots[1] = InvSlot::empty();
+                        }
+                        f.burn_time = fuel_ticks;
+                        f.burn_duration = fuel_ticks;
+                        changed = true;
+                    }
+                }
+            }
+
+            if f.burn_time > 0 && can_smelt {
+                f.cook_time += 1;
+                changed = true;
+                if f.cook_time >= FURNACE_COOK_TICKS {
+                    f.cook_time = 0;
+                    if let Some((out_id, out_block_rid)) = smelt_out {
+                        f.slots[0].count -= 1;
+                        if f.slots[0].count == 0 {
+                            f.slots[0] = InvSlot::empty();
+                        }
+                        if f.slots[2].is_empty() {
+                            f.slots[2] = InvSlot {
+                                network_id: out_id,
+                                count: 1,
+                                block_runtime_id: out_block_rid,
+                                stack_network_id: 0,
+                                damage: 0,
+                                enchants: [None; 3],
+                            };
+                        } else {
+                            f.slots[2].count += 1;
+                        }
+                    }
+                }
+            } else if f.cook_time > 0 {
+                f.cook_time = 0;
+                changed = true;
+            }
+
+            if changed {
+                updates.push((pos, f.cook_time, f.burn_time, f.burn_duration));
+            }
+        }
+        updates
+    }
+
+    pub fn save_to_world_dir(&self, world_dir: &Path) -> std::io::Result<()> {
+        let path = world_dir.join("containers.json");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let disk = ContainersDisk {
+            chests: self
+                .chests
+                .iter()
+                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .collect(),
+            furnaces: self
+                .furnaces
+                .iter()
+                .map(|(&pos, f)| {
+                    (
+                        pos,
+                        f.slots.iter().copied().map(SerSlot::from).collect(),
+                        f.cook_time,
+                        f.burn_time,
+                        f.burn_duration,
+                    )
+                })
+                .collect(),
+            hoppers: self
+                .hoppers
+                .iter()
+                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .collect(),
+            dispensers: self
+                .dispensers
+                .iter()
+                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .collect(),
+            brewing_stands: self
+                .brewing_stands
+                .iter()
+                .map(|(&pos, bs)| {
+                    (
+                        pos,
+                        bs.bottles.iter().copied().map(SerSlot::from).collect(),
+                        SerSlot::from(bs.ingredient),
+                        SerSlot::from(bs.fuel),
+                        bs.fuel_charges,
+                        bs.brew_time,
+                    )
+                })
+                .collect(),
+            barrels: self
+                .barrels
+                .iter()
+                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .collect(),
+            shulker_boxes: self
+                .shulker_boxes
+                .iter()
+                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .collect(),
+            shulker_item_payloads: self
+                .shulker_item_payloads
+                .iter()
+                .map(|(&id, slots)| (id, slots.iter().copied().map(SerSlot::from).collect()))
+                .collect(),
+            next_shulker_payload_id: self.next_shulker_payload_id,
+        };
+        let json = serde_json::to_string(&disk).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(json.as_bytes())?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    pub fn save_to_dir(&self, world_base: &str) -> std::io::Result<()> {
+        if world_base.trim().is_empty() {
+            return Ok(());
+        }
+        self.save_to_world_dir(&PathBuf::from(world_base).join("world"))
+    }
+
+    pub fn load_from_world_dir(&mut self, world_dir: &Path) {
+        let path = world_dir.join("containers.json");
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(disk) = serde_json::from_str::<ContainersDisk>(&raw) else {
+            return;
+        };
+        self.chests.clear();
+        for (pos, vec) in disk.chests {
+            let mut arr = [InvSlot::empty(); CHEST_SLOTS];
+            for (i, s) in vec.into_iter().take(CHEST_SLOTS).enumerate() {
+                arr[i] = InvSlot::from(s);
+            }
+            self.chests.insert(pos, arr);
+        }
+        self.furnaces.clear();
+        for (pos, vec, cook_time, burn_time, burn_duration) in disk.furnaces {
+            let mut f = FurnaceState {
+                slots: [InvSlot::empty(); 3],
+                cook_time,
+                burn_time,
+                burn_duration,
+            };
+            for (i, s) in vec.into_iter().take(3).enumerate() {
+                f.slots[i] = InvSlot::from(s);
+            }
+            self.furnaces.insert(pos, f);
+        }
+        self.hoppers.clear();
+        for (pos, vec) in disk.hoppers {
+            let mut arr = [InvSlot::empty(); 5];
+            for (i, s) in vec.into_iter().take(5).enumerate() {
+                arr[i] = InvSlot::from(s);
+            }
+            self.hoppers.insert(pos, arr);
+        }
+        self.barrels.clear();
+        for (pos, vec) in disk.barrels {
+            let mut arr = [InvSlot::empty(); CHEST_SLOTS];
+            for (i, s) in vec.into_iter().take(CHEST_SLOTS).enumerate() {
+                arr[i] = InvSlot::from(s);
+            }
+            self.barrels.insert(pos, arr);
+        }
+        self.shulker_boxes.clear();
+        for (pos, vec) in disk.shulker_boxes {
+            let mut arr = [InvSlot::empty(); CHEST_SLOTS];
+            for (i, s) in vec.into_iter().take(CHEST_SLOTS).enumerate() {
+                arr[i] = InvSlot::from(s);
+            }
+            self.shulker_boxes.insert(pos, arr);
+        }
+        self.shulker_item_payloads.clear();
+        for (id, vec) in disk.shulker_item_payloads {
+            let mut arr = [InvSlot::empty(); CHEST_SLOTS];
+            for (i, s) in vec.into_iter().take(CHEST_SLOTS).enumerate() {
+                arr[i] = InvSlot::from(s);
+            }
+            self.shulker_item_payloads.insert(id, arr);
+        }
+        self.next_shulker_payload_id = disk.next_shulker_payload_id;
+        self.dispensers.clear();
+        for (pos, vec) in disk.dispensers {
+            let mut arr = [InvSlot::empty(); 9];
+            for (i, s) in vec.into_iter().take(9).enumerate() {
+                arr[i] = InvSlot::from(s);
+            }
+            self.dispensers.insert(pos, arr);
+        }
+        self.brewing_stands.clear();
+        for (pos, bottles_vec, ing, fuel, fuel_charges, brew_time) in disk.brewing_stands {
+            let mut bs = crate::brewing::BrewingStandState {
+                bottles: [InvSlot::empty(); 3],
+                ingredient: InvSlot::from(ing),
+                fuel: InvSlot::from(fuel),
+                fuel_charges,
+                brew_time,
+            };
+            for (i, s) in bottles_vec.into_iter().take(3).enumerate() {
+                bs.bottles[i] = InvSlot::from(s);
+            }
+            self.brewing_stands.insert(pos, bs);
+        }
+    }
+
+    pub fn load_from_dir(&mut self, world_base: &str) {
+        if world_base.trim().is_empty() {
+            return;
+        }
+        self.load_from_world_dir(&PathBuf::from(world_base).join("world"));
+    }
+}
+
+/// Recetas básicas de horno: `cobblestone(4)->stone(1)`, `raw_iron(504)->iron_ingot(305)`,
+/// `beef(363)->cooked_beef(364)`, `porkchop(319)->cooked_porkchop(320)`,
+/// `mutton(423)->cooked_mutton(424)`, `chicken(365)->cooked_chicken(366)`, `oak_log(17)->charcoal(304)`.
+pub fn furnace_recipe_output(input_network_id: i32) -> Option<(i32, i32)> {
+    match input_network_id {
+        4 => Some((1, 0)),     // cobblestone -> stone
+        504 => Some((305, 0)), // raw_iron -> iron_ingot
+        363 => Some((364, 0)), // beef -> cooked_beef
+        319 => Some((320, 0)), // porkchop -> cooked_porkchop
+        423 => Some((424, 0)), // mutton -> cooked_mutton
+        365 => Some((366, 0)), // chicken -> cooked_chicken
+        17 => Some((304, 0)),  // oak_log -> charcoal
+        _ => None,
+    }
+}
+
+pub fn furnace_fuel_ticks(fuel_network_id: i32) -> Option<i32> {
+    match fuel_network_id {
+        303 | 304 => Some(1600), // coal / charcoal
+        5 | 17 => Some(300),     // oak_planks / oak_log
+        323 => Some(100),        // stick
+        _ => None,
+    }
+}
+
+fn encode_varuint32(mut v: u32, out: &mut Vec<u8>) {
+    loop {
+        let mut b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+#[inline]
+fn zigzag32(v: i32) -> u32 {
+    ((v << 1) ^ (v >> 31)) as u32
+}
+
+/// Construye `ContainerOpenPacket` (0x2e / 46) para cofre (`type = 0`), mesa (`1`) u horno (`2`).
+pub fn build_v2225_container_open_bytes(
+    window_id: u8,
+    container_type: u8,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Bytes {
+    let mut raw = Vec::with_capacity(20);
+    encode_varuint32(0x2e, &mut raw);
+    raw.push(window_id);
+    raw.push(container_type);
+    encode_varuint32(zigzag32(x), &mut raw);
+    encode_varuint32(zigzag32(y), &mut raw);
+    encode_varuint32(zigzag32(z), &mut raw);
+    raw.push(0x01); // target_actor_id = -1 (zigzag64(-1) = 1)
+    Bytes::from(raw)
+}
+
+/// Construye `ContainerSetDataPacket` (0x33 / 51) para barra de progreso del horno.
+pub fn build_v2225_container_set_data_bytes(window_id: u8, property_id: i32, value: i32) -> Bytes {
+    let mut raw = Vec::with_capacity(12);
+    encode_varuint32(0x33, &mut raw);
+    raw.push(window_id);
+    encode_varuint32(zigzag32(property_id), &mut raw);
+    encode_varuint32(zigzag32(value), &mut raw);
+    Bytes::from(raw)
+}
+
+impl ContainerStore {
+    pub fn barrel_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; CHEST_SLOTS] {
+        self.evict_if_full();
+        self.barrels
+            .entry(pos)
+            .or_insert([InvSlot::empty(); CHEST_SLOTS])
+    }
+
+    pub fn barrel(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; CHEST_SLOTS]> {
+        self.barrels.get(&pos)
+    }
+
+    pub fn barrel_comparator_signal(&self, pos: (i32, i32, i32)) -> u8 {
+        let Some(slots) = self.barrels.get(&pos) else {
+            return 0;
+        };
+        let non_empty: u32 = slots
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| u32::from(s.count))
+            .sum();
+        if non_empty == 0 {
+            0
+        } else {
+            ((non_empty * 14) / (27 * 64) + 1).min(15) as u8
+        }
+    }
+
+    pub fn shulker_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; CHEST_SLOTS] {
+        self.evict_if_full();
+        self.shulker_boxes
+            .entry(pos)
+            .or_insert([InvSlot::empty(); CHEST_SLOTS])
+    }
+
+    pub fn shulker(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; CHEST_SLOTS]> {
+        self.shulker_boxes.get(&pos)
+    }
+
+    pub fn put_shulker_item(
+        &mut self,
+        pos: (i32, i32, i32),
+        slot_idx: usize,
+        item: InvSlot,
+    ) -> bool {
+        if slot_idx >= CHEST_SLOTS || is_shulker_box_item(item.network_id) {
+            return false;
+        }
+        self.shulker_mut(pos)[slot_idx] = item;
+        true
+    }
+
+    pub fn break_shulker_box_into_item(&mut self, pos: (i32, i32, i32)) -> InvSlot {
+        let mut payload_id = self.next_shulker_payload_id.max(50_000);
+        while self.shulker_item_payloads.contains_key(&payload_id) {
+            payload_id = if payload_id == i32::MAX {
+                50_000
+            } else {
+                payload_id + 1
+            };
+        }
+        self.next_shulker_payload_id = if payload_id == i32::MAX {
+            50_000
+        } else {
+            payload_id + 1
+        };
+        if let Some(contents) = self.shulker_boxes.remove(&pos) {
+            self.shulker_item_payloads.insert(payload_id, contents);
+        }
+        InvSlot {
+            network_id: ITEM_SHULKER_BOX,
+            count: 1,
+            stack_network_id: payload_id,
+            ..Default::default()
+        }
+    }
+
+    pub fn place_shulker_box_from_item(&mut self, pos: (i32, i32, i32), item: &InvSlot) -> bool {
+        if !is_shulker_box_item(item.network_id) {
+            return false;
+        }
+        let contents = self
+            .shulker_item_payloads
+            .remove(&item.stack_network_id)
+            .unwrap_or([InvSlot::empty(); CHEST_SLOTS]);
+        self.evict_if_full();
+        self.shulker_boxes.insert(pos, contents);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chest_put_take_and_break_drops_items() {
+        let mut store = ContainerStore::new();
+        let pos = (4, 64, 4);
+        store.chest_mut(pos)[0] = InvSlot {
+            network_id: 3,
+            count: 16,
+            block_runtime_id: 0,
+            stack_network_id: 1,
+            damage: 0,
+            enchants: [None; 3],
+        };
+        store.chest_mut(pos)[5] = InvSlot {
+            network_id: 4,
+            count: 8,
+            block_runtime_id: 0,
+            stack_network_id: 2,
+            damage: 0,
+            enchants: [None; 3],
+        };
+        assert_eq!(store.chest(pos).unwrap()[0].count, 16);
+        let dropped = store.take_all_items_at(pos);
+        assert_eq!(dropped.len(), 2);
+        assert!(store.chest(pos).is_none());
+    }
+
+    #[test]
+    fn furnace_smelts_cobblestone_into_stone() {
+        let mut store = ContainerStore::new();
+        let pos = (2, 64, 2);
+        {
+            let f = store.furnace_mut(pos);
+            f.slots[0] = InvSlot {
+                network_id: 4, // cobblestone
+                count: 1,
+                block_runtime_id: 0,
+                stack_network_id: 1,
+                damage: 0,
+                enchants: [None; 3],
+            };
+            f.slots[1] = InvSlot {
+                network_id: 303, // coal
+                count: 1,
+                block_runtime_id: 0,
+                stack_network_id: 2,
+                damage: 0,
+                enchants: [None; 3],
+            };
+        }
+        for _ in 0..FURNACE_COOK_TICKS {
+            store.tick_furnaces();
+        }
+        let f = store.furnace(pos).unwrap();
+        assert!(f.slots[0].is_empty());
+        assert_eq!(f.slots[2].network_id, 1); // stone
+        assert_eq!(f.slots[2].count, 1);
+    }
+
+    #[test]
+    fn container_store_enforces_max_containers_cap() {
+        let mut store = ContainerStore::new();
+        for i in 0..(MAX_CONTAINERS as i32 + 5) {
+            let _ = store.chest_mut((i, 64, 0));
+        }
+        assert!(store.chests.len() + store.furnaces.len() <= MAX_CONTAINERS);
+    }
+
+    #[test]
+    fn shulker_box_barrel_and_ender_chest_work() {
+        let mut store = ContainerStore::new();
+        let spos = (4, 64, 4);
+        let diamond = InvSlot {
+            network_id: 306,
+            count: 5,
+            ..Default::default()
+        };
+        let nested_shulker = InvSlot {
+            network_id: ITEM_SHULKER_BOX,
+            count: 1,
+            ..Default::default()
+        };
+
+        // Bloquear Shulker dentro de Shulker
+        assert!(!store.put_shulker_item(spos, 0, nested_shulker));
+        assert!(store.put_shulker_item(spos, 0, diamond));
+
+        // Romper conserva contenido dentro del ítem; colocar lo restaura
+        let item = store.break_shulker_box_into_item(spos);
+        assert!(store.shulker(spos).is_none());
+        let new_pos = (10, 64, 10);
+        assert!(store.place_shulker_box_from_item(new_pos, &item));
+        assert_eq!(store.shulker(new_pos).unwrap()[0].count, 5);
+
+        // Barrel con 27 slots + señal de comparador
+        let bpos = (6, 64, 6);
+        store.barrel_mut(bpos)[0] = diamond;
+        assert!(store.barrel_comparator_signal(bpos) >= 1);
+    }
+
+    #[test]
+    fn shulker_payloads_survive_containers_disk_roundtrip() {
+        let tmp = std::env::temp_dir().join("bedrockdroid_test_shulker_disk_ola30");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let item = {
+            let mut store = ContainerStore::new();
+            let pos = (1, 64, 1);
+            assert!(store.put_shulker_item(
+                pos,
+                0,
+                InvSlot {
+                    network_id: 306,
+                    count: 7,
+                    ..Default::default()
+                }
+            ));
+            let it = store.break_shulker_box_into_item(pos);
+            store.save_to_world_dir(&tmp).expect("save containers");
+            it
+        };
+        let mut store2 = ContainerStore::new();
+        store2.load_from_world_dir(&tmp);
+        assert!(store2.place_shulker_box_from_item((2, 64, 2), &item));
+        assert_eq!(store2.shulker((2, 64, 2)).unwrap()[0].count, 7);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

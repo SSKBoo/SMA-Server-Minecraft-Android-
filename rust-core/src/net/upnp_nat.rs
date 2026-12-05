@@ -13,10 +13,16 @@ pub fn is_cgnat_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 fn probe_kernel_ipv6_v6only() -> (bool, bool) {
+    #[cfg(not(target_os = "windows"))]
     let Ok(sock) = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)) else {
         return (false, false);
     };
+    #[cfg(not(target_os = "windows"))]
     let v6_only = sock.only_v6().unwrap_or(true);
+    #[cfg(target_os = "windows")]
+    let v6_only = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))
+        .map(|_| true)
+        .unwrap_or(false);
     (true, v6_only)
 }
 
@@ -70,22 +76,17 @@ pub fn probe_local_and_wan_with_bind(
         }
     };
 
-    let igd_wan_json = match igd_wan_ip {
-        Some(ref ip) => format!(r#""{}""#, ip),
-        None => "null".to_string(),
-    };
-
-    format!(
-        r#"{{"bedrock_port":{},"java_port":{},"dual_stack_v6":{},"ipv6_v6only":{},"bind_v4":"{}","bind_v6":"{}","upnp":"{}","igd_wan_ip":{}}}"#,
-        bedrock_port,
-        java_port,
-        real_dual_stack,
-        real_v6_only,
-        bind_v4,
-        bind_v6,
-        ssdp_status,
-        igd_wan_json
-    )
+    serde_json::json!({
+        "bedrock_port": bedrock_port,
+        "java_port": java_port,
+        "dual_stack_v6": real_dual_stack,
+        "ipv6_v6only": real_v6_only,
+        "bind_v4": bind_v4,
+        "bind_v6": bind_v6,
+        "upnp": ssdp_status,
+        "igd_wan_ip": igd_wan_ip,
+    })
+    .to_string()
 }
 
 fn now_epoch_ms() -> u64 {
@@ -114,9 +115,10 @@ fn send_ssdp_msearch(force: bool) -> (String, Option<String>) {
     }
     let mut buf = [0u8; 2048];
     match sock.recv_from(&mut buf) {
-        Ok((n, _)) if n > 0 => {
+        Ok((n, src)) if n > 0 => {
             let text = String::from_utf8_lossy(&buf[..n]);
-            let wan_ip = parse_ssdp_location(&text).and_then(|loc| query_igd_external_ip(&loc));
+            let wan_ip =
+                parse_ssdp_location(&text).and_then(|loc| query_igd_external_ip(&loc, src.ip()));
             ("igd_gateway_found".to_string(), wan_ip)
         }
         _ => ("no_igd_or_cgnat".to_string(), None),
@@ -133,12 +135,22 @@ fn parse_ssdp_location(response: &str) -> Option<String> {
     None
 }
 
-fn query_igd_external_ip(location_url: &str) -> Option<String> {
+fn is_rfc1918(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_private(),
+        std::net::IpAddr::V6(_) => false,
+    }
+}
+
+fn query_igd_external_ip(location_url: &str, expected_ip: std::net::IpAddr) -> Option<String> {
     let without_scheme = location_url.strip_prefix("http://")?;
     let (host_port, _) = without_scheme
         .split_once('/')
         .unwrap_or((without_scheme, ""));
     let addr: SocketAddr = host_port.parse().ok()?;
+    if addr.ip() != expected_ip || !is_rfc1918(addr.ip()) {
+        return None;
+    }
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let soap_body = "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:GetExternalIPAddress xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\"/></s:Body></s:Envelope>";
@@ -150,7 +162,7 @@ fn query_igd_external_ip(location_url: &str) -> Option<String> {
     );
     stream.write_all(req.as_bytes()).ok()?;
     let mut resp = String::new();
-    let _ = stream.read_to_string(&mut resp);
+    let _ = stream.take(64 * 1024).read_to_string(&mut resp);
     let start_tag = "<NewExternalIPAddress>";
     let end_tag = "</NewExternalIPAddress>";
     let start = resp.find(start_tag)? + start_tag.len();

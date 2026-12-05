@@ -1,23 +1,28 @@
 package com.bedrockdroid.rs
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -29,13 +34,19 @@ import com.bedrockdroid.rs.model.LogBuffer
 import com.bedrockdroid.rs.model.LogLevel
 import com.bedrockdroid.rs.model.NetworkProbeReport
 import com.bedrockdroid.rs.model.ServerRuntimeState
+import com.bedrockdroid.rs.nativebridge.RustCoreBridge
+import com.bedrockdroid.rs.security.BiometricAuthManager
+import com.bedrockdroid.rs.security.SecureKeyStore
 import com.bedrockdroid.rs.service.ServerForegroundService
 import com.bedrockdroid.rs.ui.BedrockDroidTheme
 import com.bedrockdroid.rs.ui.ConsoleScreen
 import com.bedrockdroid.rs.ui.CrashScreen
 import com.bedrockdroid.rs.ui.EnginesScreen
+import com.bedrockdroid.rs.ui.PanelScreen
 import com.bedrockdroid.rs.ui.SettingsScreen
 import com.bedrockdroid.rs.ui.SurvivalNetworkScreen
+import com.bedrockdroid.rs.ui.theme.MinecraftThemeKind
+import com.bedrockdroid.rs.ui.theme.MinecraftThemePrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,13 +54,36 @@ import java.io.File
 
 private enum class AppTab(val label: String) {
     CONSOLE("Consola"),
+    PANEL("Panel"),
     ENGINES("Motores"),
     SURVIVAL("24/7 y Red"),
     SETTINGS("Ajustes"),
     CRASH("Crash")
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+    private var lastBackgroundAtMs: Long = 0L
+    private var appUnlockedState = mutableStateOf(false)
+
+    override fun onStop() {
+        super.onStop()
+        lastBackgroundAtMs = System.currentTimeMillis()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (lastBackgroundAtMs > 0L && (System.currentTimeMillis() - lastBackgroundAtMs) > 60_000L) {
+            appUnlockedState.value = false
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            LogBuffer.clear()
+        }
+    }
+
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         try {
@@ -57,13 +91,83 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 WindowCompat.setDecorFitsSystemWindows(window, false)
                 WindowInsetsControllerCompat(window, window.decorView).apply {
-                    isAppearanceLightStatusBars = true
-                    isAppearanceLightNavigationBars = true
+                    isAppearanceLightStatusBars = false
+                    isAppearanceLightNavigationBars = false
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        1001
+                    )
                 }
             }
 
             setContent {
-                BedrockDroidTheme {
+                var selectedTheme by remember {
+                    mutableStateOf(MinecraftThemePrefs.load(this@MainActivity))
+                }
+                BedrockDroidTheme(themeKind = selectedTheme) {
+                    var unlocked by appUnlockedState
+                    var lockMessage by remember { mutableStateOf("") }
+                    val onAuthSuccess: () -> Unit = {
+                        try {
+                            val meshSecret = SecureKeyStore.loadOrCreateSecretKey(this@MainActivity)
+                            RustCoreBridge.setMeshSecretKeySafe(meshSecret)
+                            unlocked = true
+                            lockMessage = ""
+                        } catch (t: Throwable) {
+                            unlocked = false
+                            lockMessage = "Error cargando llave segura: ${t.message ?: t.javaClass.simpleName}"
+                        }
+                    }
+                    LaunchedEffect(unlocked) {
+                        if (!unlocked) {
+                            BiometricAuthManager.requireAuth(
+                                activity = this@MainActivity,
+                                title = "BedrockDroid bloqueado",
+                                subtitle = "Usa huella, rostro o PIN del dispositivo",
+                                onSuccess = onAuthSuccess,
+                                onError = { msg -> lockMessage = msg }
+                            )
+                        }
+                    }
+                    if (!unlocked) {
+                        Surface(modifier = Modifier.fillMaxSize()) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().padding(24.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+                            ) {
+                                Text("BedrockDroid protegido", fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.height(12.dp))
+                                if (lockMessage.isNotEmpty()) {
+                                    Text(lockMessage, color = MaterialTheme.colorScheme.error)
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                }
+                                Button(onClick = {
+                                    BiometricAuthManager.requireAuth(
+                                        activity = this@MainActivity,
+                                        title = "BedrockDroid bloqueado",
+                                        subtitle = "Usa huella, rostro o PIN del dispositivo",
+                                        onSuccess = onAuthSuccess,
+                                        onError = { msg -> lockMessage = msg }
+                                    )
+                                }) { Text("Desbloquear") }
+                                if (!BiometricAuthManager.isDeviceSecured(this@MainActivity)) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    OutlinedButton(onClick = {
+                                        runCatching { startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+                                    }) { Text("Configurar bloqueo del sistema") }
+                                }
+                            }
+                        }
+                        return@BedrockDroidTheme
+                    }
                     val scope = rememberCoroutineScope()
                     var currentTab by remember { mutableStateOf(AppTab.CONSOLE) }
                     var config by remember {
@@ -143,7 +247,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     Scaffold(
-                        containerColor = Color(0xFFF8FAFC),
+                        containerColor = MaterialTheme.colorScheme.background,
                         topBar = {
                             TopAppBar(
                                 title = {
@@ -153,18 +257,24 @@ class MainActivity : ComponentActivity() {
                                     )
                                 },
                                 colors = TopAppBarDefaults.topAppBarColors(
-                                    containerColor = Color.White,
-                                    titleContentColor = Color(0xFF0F172A)
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    titleContentColor = MaterialTheme.colorScheme.onSurface
                                 )
                             )
                         },
                         bottomBar = {
-                            NavigationBar(containerColor = Color.White) {
+                            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.CONSOLE,
                                     onClick = { currentTab = AppTab.CONSOLE },
                                     icon = { Icon(Icons.Default.Home, contentDescription = null) },
                                     label = { Text("Consola") }
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == AppTab.PANEL,
+                                    onClick = { currentTab = AppTab.PANEL },
+                                    icon = { Icon(Icons.Default.Info, contentDescription = null) },
+                                    label = { Text("Panel") }
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.ENGINES,
@@ -217,6 +327,14 @@ class MainActivity : ComponentActivity() {
                             .consumeWindowInsets(innerPadding)
                             .imePadding()
                         when (currentTab) {
+                            AppTab.PANEL -> PanelScreen(
+                                selectedTheme = selectedTheme,
+                                onSelectTheme = { k ->
+                                    selectedTheme = k
+                                    MinecraftThemePrefs.save(this@MainActivity, k)
+                                },
+                                modifier = contentModifier
+                            )
                             AppTab.CONSOLE -> ConsoleScreen(
                                 config = config,
                                 isRunning = isRunning,

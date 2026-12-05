@@ -1,4 +1,4 @@
-# Configura el AVD como servidor LAN: UDP/TCP 19132 en el host -> emulador.
+﻿# Configura el AVD como servidor LAN: UDP/TCP 19132 en el host -> emulador.
 # Requiere PowerShell elevado (administrador) y un AVD con la app corriendo.
 param(
     [string]$Device = "emulator-5554",
@@ -44,7 +44,7 @@ foreach ($proto in @("UDP", "TCP")) {
     $name = "BedrockDroid LAN $proto 19132"
     if (-not (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
         New-NetFirewallRule -DisplayName $name -Direction Inbound -Protocol $proto `
-            -LocalPort 19132 -Action Allow -Profile Any | Out-Null
+            -LocalPort 19132 -Action Allow -Profile Private | Out-Null
     }
 }
 Write-Host "Firewall UDP/TCP 19132 permitido."
@@ -71,7 +71,7 @@ foreach ($ip in $lan) { Write-Host "  $ip`:19132" }
 Write-Host "Requiere: emulador encendido, app con el servidor ACTIVO y adb conectado."
 
 if (-not $NoPing) {
-    $ping = "D:\Repoandroid\tools\raknet-ping.ps1"
+    $ping = Join-Path $PSScriptRoot "raknet-ping.ps1"
     if (Test-Path $ping) {
         foreach ($ip in $lan) {
             Write-Host ""

@@ -1,0 +1,265 @@
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+fn atomic_write(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(content)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+fn sanitize_prop_value(s: &str) -> String {
+    s.chars()
+        .filter(|&c| c != '\r' && c != '\n' && !c.is_control())
+        .collect()
+}
+
+/// Configuración del servidor compatible con `server.properties` de BDS.
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub server_name: String,
+    pub gamemode: String,
+    pub difficulty: i32,
+    pub max_players: usize,
+    pub level_seed: i64,
+    pub generator: String,
+    pub online_mode: bool,
+    pub allow_list: bool,
+    pub view_distance: u8,
+    pub java_port: u16,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            server_name: "BedrockDroid Survival ARM64".to_string(),
+            gamemode: "survival".to_string(),
+            difficulty: 1,
+            max_players: 10,
+            level_seed: 12345,
+            generator: "flat".to_string(),
+            online_mode: false,
+            allow_list: false,
+            view_distance: 4,
+            java_port: 25565,
+        }
+    }
+}
+
+impl ServerConfig {
+    pub fn properties_path(base: &str) -> PathBuf {
+        Path::new(base).join("server.properties")
+    }
+
+    pub fn allowlist_path(base: &str) -> PathBuf {
+        Path::new(base).join("allowlist.json")
+    }
+
+    pub fn load_or_create(base: &str) -> Self {
+        let mut cfg = Self::default();
+        if base.trim().is_empty() {
+            return cfg;
+        }
+        let path = Self::properties_path(base);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                for line in text.lines() {
+                    let line = line.trim();
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    if let Some((k, v)) = line.split_once('=') {
+                        let key = k.trim();
+                        let val = v.trim();
+                        match key {
+                            "server-name" if !val.is_empty() => {
+                                cfg.server_name = sanitize_prop_value(val);
+                            }
+                            "gamemode" => {
+                                let gm = val.to_ascii_lowercase();
+                                if matches!(
+                                    gm.as_str(),
+                                    "survival" | "creative" | "adventure" | "spectator"
+                                ) {
+                                    cfg.gamemode = gm;
+                                }
+                            }
+                            "difficulty" => {
+                                cfg.difficulty = match val.to_ascii_lowercase().as_str() {
+                                    "peaceful" | "0" => 0,
+                                    "easy" | "1" => 1,
+                                    "normal" | "2" => 2,
+                                    "hard" | "3" => 3,
+                                    _ => cfg.difficulty,
+                                };
+                            }
+                            "max-players" => {
+                                if let Ok(n) = val.parse::<usize>() {
+                                    cfg.max_players = n.clamp(1, 100);
+                                }
+                            }
+                            "level-seed" => {
+                                if let Ok(s) = val.parse::<i64>() {
+                                    cfg.level_seed = s;
+                                }
+                            }
+                            "generator" | "level-type" => {
+                                let gen_val = val.to_ascii_lowercase();
+                                if matches!(gen_val.as_str(), "flat" | "overworld") {
+                                    cfg.generator = gen_val;
+                                }
+                            }
+                            "online-mode" => cfg.online_mode = val.eq_ignore_ascii_case("true"),
+                            "allow-list" | "white-list" => {
+                                cfg.allow_list = val.eq_ignore_ascii_case("true");
+                            }
+                            "view-distance" => {
+                                if let Ok(vd) = val.parse::<u8>() {
+                                    cfg.view_distance = vd.clamp(2, 12);
+                                }
+                            }
+                            "java-port" => {
+                                if let Ok(jp) = val.parse::<u16>() {
+                                    if jp >= 1024 {
+                                        cfg.java_port = jp;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let _ = cfg.save(base);
+            }
+            Err(e) => {
+                log::warn!(
+                    "[Config] No se pudo leer {:?} ({}); se conservan defaults en memoria sin sobrescribir disco",
+                    path,
+                    e
+                );
+            }
+        }
+        cfg
+    }
+
+    pub fn save(&self, base: &str) -> std::io::Result<()> {
+        if base.trim().is_empty() {
+            return Ok(());
+        }
+        let path = Self::properties_path(base);
+        let content = format!(
+            "# BedrockDroid RS server.properties\n\
+             server-name={}\n\
+             gamemode={}\n\
+             difficulty={}\n\
+             max-players={}\n\
+             level-seed={}\n\
+             generator={}\n\
+             online-mode={}\n\
+             allow-list={}\n\
+             view-distance={}\n\
+             java-port={}\n",
+            sanitize_prop_value(&self.server_name),
+            sanitize_prop_value(&self.gamemode),
+            self.difficulty,
+            self.max_players,
+            self.level_seed,
+            sanitize_prop_value(&self.generator),
+            self.online_mode,
+            self.allow_list,
+            self.view_distance,
+            self.java_port.max(1024)
+        );
+        atomic_write(&path, content.as_bytes())
+    }
+}
+
+/// Lista de jugadores permitidos (`allowlist.json` fail-closed).
+#[derive(Debug, Clone, Default)]
+pub struct AllowList {
+    names: HashSet<String>,
+}
+
+impl AllowList {
+    pub fn load(base: &str) -> Self {
+        let mut out = Self::default();
+        if base.trim().is_empty() {
+            return out;
+        }
+        let path = ServerConfig::allowlist_path(base);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return out;
+        };
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(arr) = val.as_array() {
+                for entry in arr {
+                    if let Some(name) = entry.get("name").and_then(|v| v.as_str()) {
+                        out.add(name);
+                    } else if let Some(name) = entry.as_str() {
+                        out.add(name);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Fail-closed: cuando `allow-list=true`, solo pasan usuarios presentes en `names`.
+    pub fn is_allowed(&self, username: &str) -> bool {
+        let norm = username.trim().to_ascii_lowercase();
+        !norm.is_empty() && self.names.contains(&norm)
+    }
+
+    pub fn add(&mut self, username: &str) {
+        let norm = username.trim().to_ascii_lowercase();
+        if !norm.is_empty() {
+            self.names.insert(norm);
+        }
+    }
+
+    pub fn remove(&mut self, username: &str) -> bool {
+        self.names.remove(&username.trim().to_ascii_lowercase())
+    }
+
+    pub fn save(&self, base: &str) -> std::io::Result<()> {
+        if base.trim().is_empty() {
+            return Ok(());
+        }
+        let mut sorted: Vec<&String> = self.names.iter().collect();
+        sorted.sort();
+        let entries: Vec<serde_json::Value> = sorted
+            .into_iter()
+            .map(|n| serde_json::json!({ "name": n }))
+            .collect();
+        let json = serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_string());
+        atomic_write(&ServerConfig::allowlist_path(base), json.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowlist_permits_added_users_case_insensitively() {
+        let mut list = AllowList::default();
+        assert!(
+            !list.is_allowed("Anyone"),
+            "allowlist vacía debe ser fail-closed"
+        );
+        list.add("Kenry97");
+        assert!(list.is_allowed("kenry97"));
+        assert!(!list.is_allowed("Intruder"));
+        assert!(list.remove("KENRY97"));
+        assert!(!list.is_allowed("Kenry97"));
+    }
+}

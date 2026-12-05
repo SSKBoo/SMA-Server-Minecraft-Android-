@@ -27,37 +27,47 @@ full-server = ["protocol-core", "auth-xbl", "world-level", "transport-nethernet"
 # Protocolo y tipos core de Minecraft Bedrock (rev fijado para reproducibilidad CI)
 bedrock = { git = "https://github.com/bedrock-crustaceans/bedrock-rs.git", rev = "a730b6bbf28c80dee37ff82d2275f1db9078c03e", default-features = false, optional = true }
 
-# Transporte NetherNet (WebRTC ICE/DTLS/SCTP + señalización HTTP /v1/join) y capa de sesión Bedrock 26.60+
-# Nota P3: crates.io publica acacia-nethernet 0.1.0 (depende de str0m ^0.24.0; Cargo.lock regenerado en CI toma el parche 0.24.x más reciente)
+# Transporte NetherNet (WebRTC ICE/DTLS/SCTP + seÃƒÂ±alizaciÃƒÂ³n HTTP /v1/join) y capa de sesiÃƒÂ³n Bedrock 26.60+
+# Nota P3: crates.io publica acacia-nethernet 0.1.0 (depende de str0m ^0.24.0; Cargo.lock regenerado en CI toma el parche 0.24.x mÃƒÂ¡s reciente)
 acacia-nethernet = "0.1.0"
 acacia-session = "0.1.0"
 p384 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+sha1 = "0.10"
+sha2 = "0.10"
+aes = "0.8"
+ctr = "0.9"
+crc32fast = "1.5"
 
-# UUID v2225 (nbtx y facet se resuelven exclusivamente de forma unificada vía [patch.crates-io] para evitar ^4.0 en crates.io y duplicidad de facet-core)
+# UUID v2225 (nbtx y facet se resuelven exclusivamente de forma unificada vÃƒÂ­a [patch.crates-io] para evitar ^4.0 en crates.io y duplicidad de facet-core)
 uuid = { version = "1.11.0", features = ["v4", "serde"] }
 
-# Runtime asíncrono multi-hilo para NetherNet, señalización HTTP y Game Loop
-tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+# Runtime asÃƒÂ­ncrono multi-hilo para NetherNet, seÃƒÂ±alizaciÃƒÂ³n HTTP y Game Loop
+tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 bytes = "1.8"
 
-# Puente JNI, red nativa, serialización y logging Android
+# Puente JNI, red nativa, serializaciÃƒÂ³n y logging Android
 jni = "0.21"
-socket2 = { version = "0.5", features = ["all"] }
+socket2 = "0.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-libc = "0.2"
 log = "0.4"
-signal-hook = "0.3"
-signal-hook-registry = "1.4"
 backtrace = "0.3"
 flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
+
+# Túnel Mesh cifrado autocontenido (Noise IKpsk2 + X25519 + ChaCha20-Poly1305 + BLAKE2s)
+snow = { version = "0.10", default-features = false, features = ["default-resolver", "default-resolver-crypto", "std"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+base64 = "0.22"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
 
-# Optimización de criptografía P-384 / AES en modo debug para que cargo test ejecute WebRTC/DTLS sin demoras
+# OptimizaciÃƒÂ³n de criptografÃƒÂ­a P-384 / AES en modo debug para que cargo test ejecute WebRTC/DTLS sin demoras
 [profile.dev.package]
 p384 = { opt-level = 3 }
 primeorder = { opt-level = 3 }
@@ -70,14 +80,14 @@ ctr = { opt-level = 3 }
 
 [profile.release]
 panic = "unwind"
-debug = 1
-strip = false
-opt-level = 3
-lto = "thin"
+debug = false
+strip = "symbols"
+opt-level = "s"
+lto = true
 codegen-units = 1
 
 [patch.crates-io]
-# Unificación total de nbtx y todo el workspace de facet hacia los forks SSKBoo (evita facet_core duplicado y búsqueda de nbtx ^4.0 en crates.io)
+# UnificaciÃƒÂ³n total de nbtx y todo el workspace de facet hacia los forks SSKBoo (evita facet_core duplicado y bÃƒÂºsqueda de nbtx ^4.0 en crates.io)
 nbtx = { git = "https://github.com/SSKBoo/nbtx-SD.git", branch = "main" }
 facet = { git = "https://github.com/SSKBoo/facet-SD.git", branch = "main" }
 facet-core = { git = "https://github.com/SSKBoo/facet-SD.git", branch = "main" }

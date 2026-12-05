@@ -16,9 +16,11 @@ MODE = (sys.argv[1] if len(sys.argv) > 1 else "be4").lower()
 UDP_ADDR = ("0.0.0.0", 19132)
 TCP_ADDR = ("127.0.0.1", 19133)
 
-clients = set()
+clients = {}
+CLIENT_TTL_SEC = 60.0
 clients_lock = threading.Lock()
 tcp_lock = threading.Lock()
+tcp_proxy_sem = threading.Semaphore(32)
 tcp_sock = None
 running = True
 
@@ -63,7 +65,11 @@ def udp_to_tcp(udp):
             log(f"UDP recv fallo: {e}; continuando")
             continue
         with clients_lock:
-            clients.add(addr)
+            now = time.monotonic()
+            clients[addr] = now
+            expired = [a for a, ts in clients.items() if now - ts > CLIENT_TTL_SEC]
+            for a in expired:
+                del clients[a]
         log(f"UDP {addr[0]}:{addr[1]} -> TCP ({len(data)} B) head={data[:8].hex()}")
         try:
             with tcp_lock:
@@ -118,7 +124,8 @@ def tcp_to_udp(udp):
         for data, _ in frames:
             log(f"TCP -> UDP ({len(data)} B) head={data[:8].hex()}")
             with clients_lock:
-                dests = list(clients)
+                now = time.monotonic()
+                dests = [a for a, ts in clients.items() if now - ts <= CLIENT_TTL_SEC]
             for addr in dests:
                 try:
                     udp.sendto(data, addr)
@@ -128,35 +135,38 @@ def tcp_to_udp(udp):
 
 def handle_tcp_client(client):
     try:
-        upstream = socket.create_connection(("127.0.0.1", 19132), timeout=5)
-    except OSError as e:
-        log(f"TCP 19132 proxy: no pudo conectar con adb forward: {e}")
+        try:
+            upstream = socket.create_connection(("127.0.0.1", 19132), timeout=5)
+        except OSError as e:
+            log(f"TCP 19132 proxy: no pudo conectar con adb forward: {e}")
+            client.close()
+            return
+        log("TCP 19132 proxy: cliente conectado")
+
+        def pump(src, dst):
+            try:
+                while running:
+                    data = src.recv(65535)
+                    if not data:
+                        break
+                    dst.sendall(data)
+            except OSError:
+                pass
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+        t1 = threading.Thread(target=pump, args=(client, upstream), daemon=True)
+        t2 = threading.Thread(target=pump, args=(upstream, client), daemon=True)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
         client.close()
-        return
-    log("TCP 19132 proxy: cliente conectado")
-
-    def pump(src, dst):
-        try:
-            while running:
-                data = src.recv(65535)
-                if not data:
-                    break
-                dst.sendall(data)
-        except OSError:
-            pass
-        try:
-            dst.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
-
-    t1 = threading.Thread(target=pump, args=(client, upstream), daemon=True)
-    t2 = threading.Thread(target=pump, args=(upstream, client), daemon=True)
-    t1.start()
-    t2.start()
-    t1.join()
-    t2.join()
-    client.close()
-    upstream.close()
+        upstream.close()
+    finally:
+        tcp_proxy_sem.release()
 
 
 def tcp_proxy():
@@ -170,6 +180,9 @@ def tcp_proxy():
             client, _ = srv.accept()
         except OSError:
             break
+        if not tcp_proxy_sem.acquire(blocking=False):
+            client.close()
+            continue
         threading.Thread(target=handle_tcp_client, args=(client,), daemon=True).start()
 
 

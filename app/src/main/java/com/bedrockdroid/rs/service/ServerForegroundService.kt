@@ -26,9 +26,13 @@ import com.bedrockdroid.rs.net.LanDiscoveryManager
 import com.bedrockdroid.rs.net.NetworkMonitor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class ServerForegroundService : Service() {
 
@@ -38,6 +42,7 @@ class ServerForegroundService : Service() {
     private var lanDiscovery: LanDiscoveryManager? = null
     private var networkMonitor: NetworkMonitor? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var runtimeJob: Job? = null
     @Volatile
     private var rustRuntimeStarted: Boolean = false
     @Volatile
@@ -54,15 +59,25 @@ class ServerForegroundService : Service() {
             "Carril ${cfg.activeLane.label} activo · 127.0.0.1:$activePort"
         )
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this,
-                NOTIF_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else {
-            startForeground(NOTIF_ID, notification)
+            0
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(this, NOTIF_ID, notification, fgsType)
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+        } catch (t: Throwable) {
+            ServerRuntimeState.appendLog(
+                LogStream.ERR,
+                "[Servicio 24/7] No se pudo iniciar ForegroundService: ${t.message}"
+            )
+            ServerRuntimeState.setRunning(false)
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         ServerRuntimeState.setRunning(true)
@@ -89,19 +104,24 @@ class ServerForegroundService : Service() {
         }
 
         val laneDir = EngineLaunchPlanner.laneDirectory(filesDir, cfg.activeLane)
-        EngineLaunchPlanner.ensureEula(laneDir, cfg.eulaAccepted)
 
         // Reiniciar monitores previos antes de levantar el carril seleccionado
+        runCatching { runtimeJob?.cancel() }
+        runtimeJob = null
         runCatching { lanDiscovery?.unregister() }
         lanDiscovery = null
         runCatching { networkMonitor?.stopObserving() }
         networkMonitor = null
-        rustRuntimeStarted = false
 
         when (cfg.activeLane) {
             EngineLane.BEDROCK -> {
                 // Carril Bedrock: SOLO motor nativo Rust + NetherNet/mDNS en Dispatchers.IO para no bloquear UI (<16ms)
-                serviceScope.launch(Dispatchers.IO) {
+                runtimeJob = serviceScope.launch(Dispatchers.IO) {
+                    EngineLaunchPlanner.ensureEula(laneDir, cfg.eulaAccepted)
+                    if (rustRuntimeStarted) {
+                        RustCoreBridge.shutdownRuntimeSafe()
+                        rustRuntimeStarted = false
+                    }
                     if (cfg.enableMdns) {
                         lanDiscovery = LanDiscoveryManager(this@ServerForegroundService).apply {
                             runCatching { registerLanService(cfg.serverName, cfg.bedrockPort) }
@@ -222,7 +242,7 @@ class ServerForegroundService : Service() {
                     "[JVM ARM64] $jvmArgs"
                 )
 
-                serviceScope.launch(Dispatchers.IO) {
+                runtimeJob = serviceScope.launch(Dispatchers.IO) {
                     if (cfg.enableMdns) {
                         lanDiscovery = LanDiscoveryManager(this@ServerForegroundService).apply {
                             runCatching { registerLanService(cfg.serverName, cfg.bedrockPort) }
@@ -327,6 +347,7 @@ class ServerForegroundService : Service() {
     }
 
     private fun acquireSurvivalLocks(cfg: AndroidLauncherConfig): Boolean {
+        releaseSurvivalLocks()
         if (cfg.partialWakeLockEnabled) {
             runCatching {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -362,10 +383,10 @@ class ServerForegroundService : Service() {
             }
         }
 
-        // Solo PASS cuando los tres locks (WakeLock, WifiLock y MulticastLock) están activamente adquiridos
-        val wakeOk = wakeLock?.isHeld == true
-        val wifiOk = wifiLock?.isHeld == true
-        val multiOk = multicastLock?.isHeld == true
+        // PASS cuando cada lock habilitado en configuración está activamente adquirido
+        val wakeOk = !cfg.partialWakeLockEnabled || (wakeLock?.isHeld == true)
+        val wifiOk = !cfg.wifiLowLatencyLock || (wifiLock?.isHeld == true)
+        val multiOk = !cfg.multicastLockEnabled || (multicastLock?.isHeld == true)
         val allAcquired = wakeOk && wifiOk && multiOk
         ServerRuntimeState.appendLog(
             if (allAcquired) LogStream.STDOUT else LogStream.WARN,
@@ -395,22 +416,58 @@ class ServerForegroundService : Service() {
             .build()
     }
 
-    override fun onDestroy() {
-        runCatching { serviceScope.cancel() }
-        runCatching { lanDiscovery?.unregister() }
-        lanDiscovery = null
-        runCatching { networkMonitor?.stopObserving() }
-        networkMonitor = null
+    private fun releaseSurvivalLocks() {
         runCatching { if (multicastLock?.isHeld == true) multicastLock?.release() }
         multicastLock = null
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
         wifiLock = null
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null
+    }
+
+    private fun shutdownRustBounded() {
         if (rustRuntimeStarted) {
-            RustCoreBridge.shutdownRuntimeSafe()
             rustRuntimeStarted = false
+            runBlocking {
+                withTimeoutOrNull(3_000L) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { RustCoreBridge.shutdownRuntimeSafe() }
+                    }
+                }
+            }
         }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        ServerRuntimeState.appendLog(
+            LogStream.WARN,
+            "[Servicio 24/7] onTimeout(startId=$startId, fgsType=$fgsType); liberando locks y deteniendo servicio."
+        )
+        runCatching { runtimeJob?.cancel() }
+        runtimeJob = null
+        releaseSurvivalLocks()
+        shutdownRustBounded()
+        stopSelf(startId)
+        super.onTimeout(startId, fgsType)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_BACKGROUND) {
+            LogBuffer.clear()
+        }
+    }
+
+    override fun onDestroy() {
+        runCatching { runtimeJob?.cancel() }
+        runtimeJob = null
+        runCatching { serviceScope.cancel() }
+        runCatching { lanDiscovery?.unregister() }
+        lanDiscovery = null
+        runCatching { networkMonitor?.stopObserving() }
+        networkMonitor = null
+        releaseSurvivalLocks()
+        shutdownRustBounded()
         ServerRuntimeState.setPlayerConnected(false, 0, "")
         ServerRuntimeState.setLocksAcquired(false)
         ServerRuntimeState.setRunning(false)

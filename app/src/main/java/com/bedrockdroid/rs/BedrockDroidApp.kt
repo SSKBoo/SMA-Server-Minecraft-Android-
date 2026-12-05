@@ -12,6 +12,7 @@ import java.util.Locale
 
 class BedrockDroidApp : Application() {
     override fun onCreate() {
+        super.onCreate()
         LogBuffer.initContext(this)
         CrashHandler.init(this)
         RustCoreBridge.registerCrashCallbackSafe(
@@ -21,7 +22,6 @@ class BedrockDroidApp : Application() {
             CrashHandler.logCrash(error)
         }
         installCrashHandler()
-        super.onCreate()
     }
 
     private fun installCrashHandler() {

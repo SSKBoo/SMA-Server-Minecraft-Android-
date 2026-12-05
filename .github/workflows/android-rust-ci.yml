@@ -7,6 +7,13 @@ on:
     branches: [ "main", "master" ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # Job 1: formatting, lints and unit tests (host, sin Android SDK)
   checks:
@@ -58,6 +65,7 @@ jobs:
           for v in ANDROID_NDK_HOME ANDROID_NDK ANDROID_NDK_ROOT NDK_HOME; do
             echo "${v}=${NDK_PATH}" >> $GITHUB_ENV
           done
+          echo "CMAKE_TOOLCHAIN_FILE=${NDK_PATH}/build/cmake/android.toolchain.cmake" >> $GITHUB_ENV
 
       - name: Configurar Rust toolchain con targets Android
         uses: dtolnay/rust-toolchain@stable
@@ -73,14 +81,12 @@ jobs:
       - name: Instalar cargo-ndk
         run: cargo install cargo-ndk
 
-      - name: Compilar .so con SSE2 para x86_64
+      - name: Compilar .so Android (arm64 / armv7 / x86_64)
         working-directory: rust-core
-        env:
-          RUSTFLAGS: '-C target-feature=+sse2 -C link-arg=-Wl,-z,max-page-size=16384'
-          CARGO_NDK_NO_STRIP: 1
         run: |
           mkdir -p ../app/src/main/jniLibs
-          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release --locked
+          ls -lh ../app/src/main/jniLibs/*/*.so
 
       - name: Publicar librerías nativas
         uses: actions/upload-artifact@v4
@@ -93,7 +99,7 @@ jobs:
   build-apk:
     name: build APK (assembleDebug)
     runs-on: ubuntu-latest
-    needs: build-rust
+    needs: [checks, build-rust]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -123,9 +129,14 @@ jobs:
       - name: Compilar APK (assembleDebug)
         run: gradle assembleDebug --no-daemon --stacktrace
 
+      - name: Compilar APK Release (assembleRelease)
+        run: gradle assembleRelease --no-daemon --stacktrace
+
       - name: Publicar APK
         uses: actions/upload-artifact@v4
         with:
           name: bedrockdroid-rs-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
           if-no-files-found: error

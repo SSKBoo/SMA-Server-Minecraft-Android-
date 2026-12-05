@@ -30,6 +30,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bedrockdroid.rs.crash.CrashHandler
 import com.bedrockdroid.rs.crash.CrashLogFileManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun CrashScreen(
@@ -37,6 +40,7 @@ fun CrashScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val protectionEnabled by CrashHandler.protectionEnabled.collectAsState()
     val crashLogText by CrashHandler.crashLogContent.collectAsState()
     val hasPendingCrash by CrashHandler.hasPendingCrash.collectAsState()
@@ -51,21 +55,26 @@ fun CrashScreen(
         try {
             if (result.resultCode == Activity.RESULT_OK) {
                 val uri = result.data?.data ?: return@rememberLauncherForActivityResult
-                CrashLogFileManager.exportCrashLogToUri(context, uri)
-                    .onSuccess { bytes ->
-                        Toast.makeText(
-                            context,
-                            "Log de error exportado ($bytes bytes)",
-                            Toast.LENGTH_LONG
-                        ).show()
+                coroutineScope.launch {
+                    val exportResult = withContext(Dispatchers.IO) {
+                        CrashLogFileManager.exportCrashLogToUri(context, uri)
                     }
-                    .onFailure { err ->
-                        Toast.makeText(
-                            context,
-                            "Error al exportar: ${err.message}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
+                    exportResult
+                        .onSuccess { bytes ->
+                            Toast.makeText(
+                                context,
+                                "Log de error exportado ($bytes bytes)",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                        .onFailure { err ->
+                            Toast.makeText(
+                                context,
+                                "Error al exportar: ${err.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                }
             }
         } catch (oom: OutOfMemoryError) {
             CrashHandler.logCriticalThrowable(context, "CrashScreen.export", oom)
@@ -76,7 +85,9 @@ fun CrashScreen(
 
     LaunchedEffect(Unit) {
         try {
-            CrashHandler.refreshState(context)
+            withContext(Dispatchers.IO) {
+                CrashHandler.refreshState(context)
+            }
         } catch (oom: OutOfMemoryError) {
             CrashHandler.logCriticalThrowable(context, "CrashScreen.LaunchedEffect", oom)
         } catch (t: Throwable) {
@@ -200,14 +211,18 @@ fun CrashScreen(
 
                     OutlinedButton(
                         onClick = {
-                            try {
-                                CrashHandler.clearLogs(context)
-                                onCrashCleared()
-                                Toast.makeText(context, "Archivos crash_log.txt y logcat_pipe.log limpiados", Toast.LENGTH_SHORT).show()
-                            } catch (oom: OutOfMemoryError) {
-                                CrashHandler.logCriticalThrowable(context, "CrashScreen.clearLogs", oom)
-                            } catch (t: Throwable) {
-                                CrashHandler.logCriticalThrowable(context, "CrashScreen.clearLogs", t)
+                            coroutineScope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        CrashHandler.clearLogs(context)
+                                    }
+                                    onCrashCleared()
+                                    Toast.makeText(context, "Archivos crash_log.txt y logcat_pipe.log limpiados", Toast.LENGTH_SHORT).show()
+                                } catch (oom: OutOfMemoryError) {
+                                    CrashHandler.logCriticalThrowable(context, "CrashScreen.clearLogs", oom)
+                                } catch (t: Throwable) {
+                                    CrashHandler.logCriticalThrowable(context, "CrashScreen.clearLogs", t)
+                                }
                             }
                         },
                         enabled = true

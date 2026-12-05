@@ -1,8 +1,57 @@
 #![allow(unused_crate_dependencies)]
 
+pub mod addons;
+pub mod advancements;
+pub mod anvil;
+pub mod auth_online;
+pub mod backup;
+pub mod block_catalog;
+pub mod bosses;
+pub mod brewing;
+pub mod bridge;
+pub mod combat_mobility;
+pub mod command_blocks;
+pub mod config;
+pub mod containers;
+pub mod copper_sculk;
+pub mod crafting;
+pub mod datapacks;
+pub mod dimensions;
+pub mod drops;
+pub mod effects;
+pub mod enchanting;
+pub mod entities;
+pub mod falling_blocks;
+pub mod fishing;
+pub mod fluids;
+pub mod inventory;
+pub mod java_proto;
+pub mod leveldb_store;
+pub mod lighting;
+pub mod maps_books;
+pub mod mesh_tunnel;
+pub mod metrics;
 pub mod net;
+pub mod packs;
+pub mod pathfinding;
 pub mod perf;
+pub mod physics;
+pub mod plugins_wasm;
+pub mod portals;
+pub mod projectiles;
+pub mod raids;
+pub mod redstone;
 pub mod runtime;
+pub mod scheduler;
+pub mod scoreboard;
+pub mod script_engine;
+pub mod storage;
+pub mod structures;
+pub mod survival;
+pub mod tools;
+pub mod trading;
+pub mod vehicles;
+pub mod world;
 
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jstring, JNI_FALSE, JNI_TRUE, JNI_VERSION_1_6};
@@ -15,8 +64,10 @@ pub extern "system" fn JNI_OnLoad(
     _vm: *mut jni::sys::JavaVM,
     _reserved: *mut std::ffi::c_void,
 ) -> jint {
-    runtime::init_android_logging();
-    runtime::init_native_signal_handlers();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::init_android_logging();
+        runtime::init_native_signal_handlers();
+    }));
     JNI_VERSION_1_6
 }
 
@@ -24,6 +75,13 @@ fn into_jstring_or_null(env: &JNIEnv, text: String) -> jstring {
     env.new_string(text)
         .map(JString::into_raw)
         .unwrap_or(std::ptr::null_mut())
+}
+
+fn get_jstring_safe(env: &mut JNIEnv, s: &JString) -> Option<String> {
+    if s.is_null() {
+        return None;
+    }
+    env.get_string(s).ok().map(Into::into)
 }
 
 /// Copia segura de `JByteArray` desde ART a `Vec<u8>` mediante `get_byte_array_region`.
@@ -52,10 +110,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_regi
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         runtime::init_android_logging();
-        let path_str: String = env
-            .get_string(&crash_log_path)
-            .map(|s| s.into())
-            .unwrap_or_default();
+        let path_str = get_jstring_safe(&mut env, &crash_log_path).unwrap_or_default();
         if !path_str.trim().is_empty() {
             runtime::set_crash_log_path(Some(PathBuf::from(path_str)));
         }
@@ -86,24 +141,27 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_regi
         };
         runtime::set_crash_event_hook(Some(Arc::new(move |error_msg: &str| {
             if let Ok(mut attach_env) = vm.attach_current_thread() {
-                if let Ok(jerr) = attach_env.new_string(error_msg) {
-                    let jerr_obj: JObject = jerr.into();
-                    let call_res = attach_env.call_method(
-                        global_listener.as_obj(),
-                        "onRustCrash",
-                        "(Ljava/lang/String;)V",
-                        &[JValue::Object(&jerr_obj)],
-                    );
-                    if let Err(err) = call_res {
-                        log::warn!(
-                            "[RustJNI] Fallo invocando CrashHandler.onRustCrash: {}",
-                            err
+                let _ = attach_env.with_local_frame(8, |frame_env| -> jni::errors::Result<()> {
+                    if let Ok(jerr) = frame_env.new_string(error_msg) {
+                        let jerr_obj: JObject = jerr.into();
+                        let call_res = frame_env.call_method(
+                            global_listener.as_obj(),
+                            "onRustCrash",
+                            "(Ljava/lang/String;)V",
+                            &[JValue::Object(&jerr_obj)],
                         );
+                        if let Err(err) = call_res {
+                            log::warn!(
+                                "[RustJNI] Fallo invocando CrashHandler.onRustCrash: {}",
+                                err
+                            );
+                        }
+                        if frame_env.exception_check().unwrap_or(false) {
+                            let _ = frame_env.exception_clear();
+                        }
                     }
-                    if attach_env.exception_check().unwrap_or(false) {
-                        let _ = attach_env.exception_clear();
-                    }
-                }
+                    Ok(())
+                });
             }
         })));
     }));
@@ -115,7 +173,9 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setC
     _class: JClass,
     enabled: jboolean,
 ) {
-    runtime::set_crash_protection_enabled(enabled == JNI_TRUE);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::set_crash_protection_enabled(enabled == JNI_TRUE);
+    }));
 }
 
 #[no_mangle]
@@ -152,30 +212,35 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_regi
         runtime::set_player_event_hook(Some(Arc::new(
             move |player_name: &str, connected_count: usize, connected: bool| {
                 if let Ok(mut attach_env) = vm.attach_current_thread() {
-                    if let Ok(jname) = attach_env.new_string(player_name) {
-                        let jname_obj: JObject = jname.into();
-                        let count_arg = connected_count.min(i32::MAX as usize) as jint;
-                        let connected_arg: jboolean = if connected { JNI_TRUE } else { JNI_FALSE };
-                        let call_res = attach_env.call_method(
-                            global_listener.as_obj(),
-                            "onPlayerLoginStateChanged",
-                            "(Ljava/lang/String;IZ)V",
-                            &[
-                                JValue::Object(&jname_obj),
-                                JValue::Int(count_arg),
-                                JValue::Bool(connected_arg),
-                            ],
-                        );
-                        if let Err(err) = call_res {
-                            log::warn!(
-                                "[RustJNI] Fallo invocando onPlayerLoginStateChanged: {}",
-                                err
-                            );
-                        }
-                        if attach_env.exception_check().unwrap_or(false) {
-                            let _ = attach_env.exception_clear();
-                        }
-                    }
+                    let _ =
+                        attach_env.with_local_frame(8, |frame_env| -> jni::errors::Result<()> {
+                            if let Ok(jname) = frame_env.new_string(player_name) {
+                                let jname_obj: JObject = jname.into();
+                                let count_arg = connected_count.min(i32::MAX as usize) as jint;
+                                let connected_arg: jboolean =
+                                    if connected { JNI_TRUE } else { JNI_FALSE };
+                                let call_res = frame_env.call_method(
+                                    global_listener.as_obj(),
+                                    "onPlayerLoginStateChanged",
+                                    "(Ljava/lang/String;IZ)V",
+                                    &[
+                                        JValue::Object(&jname_obj),
+                                        JValue::Int(count_arg),
+                                        JValue::Bool(connected_arg),
+                                    ],
+                                );
+                                if let Err(err) = call_res {
+                                    log::warn!(
+                                        "[RustJNI] Fallo invocando onPlayerLoginStateChanged: {}",
+                                        err
+                                    );
+                                }
+                                if frame_env.exception_check().unwrap_or(false) {
+                                    let _ = frame_env.exception_clear();
+                                }
+                            }
+                            Ok(())
+                        });
                 }
             },
         )));
@@ -226,20 +291,13 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_init
     runtime::init_android_logging();
 
     let result_msg = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let dir: String = env
-            .get_string(&engine_dir)
-            .map(|s| s.into())
-            .unwrap_or_else(|_| "/data/local/tmp".to_string());
+        let dir = get_jstring_safe(&mut env, &engine_dir)
+            .unwrap_or_else(|| "/data/local/tmp".to_string());
 
-        let motd_name: String = env
-            .get_string(&server_name)
-            .map(|s| s.into())
-            .unwrap_or_else(|_| "BedrockDroid RS".to_string());
+        let motd_name = get_jstring_safe(&mut env, &server_name)
+            .unwrap_or_else(|| "BedrockDroid RS".to_string());
 
-        let lane: String = env
-            .get_string(&lane_name)
-            .map(|s| s.into())
-            .unwrap_or_else(|_| "BEDROCK".to_string());
+        let lane = get_jstring_safe(&mut env, &lane_name).unwrap_or_else(|| "BEDROCK".to_string());
 
         let udp_port = if bedrock_port <= 0 || bedrock_port > 65535 {
             19132
@@ -317,11 +375,21 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_prob
     dual_stack_ipv6: jboolean,
 ) -> jstring {
     let report = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let b_port = if (1..=65535).contains(&bedrock_port) {
+            bedrock_port as u16
+        } else {
+            19132
+        };
+        let j_port = if (1..=65535).contains(&java_port) {
+            java_port as u16
+        } else {
+            25565
+        };
         let active_bind =
             runtime::current_bind_report().map(|b| (b.bind_v4, b.bind_v6, b.ipv6_v6only));
         net::upnp_nat::probe_local_and_wan_with_bind(
-            bedrock_port as u16,
-            java_port as u16,
+            b_port,
+            j_port,
             enable_upnp == JNI_TRUE,
             dual_stack_ipv6 == JNI_TRUE,
             active_bind,
@@ -403,5 +471,216 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_shut
             runtime::panic_payload_to_string(payload)
         );
         runtime::report_rust_crash(&panic_msg);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_pollServerMetricsJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        runtime::poll_server_metrics_json,
+    ))
+    .unwrap_or_else(|_| "{}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_executeServerConsoleCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    cmd: JString,
+) -> jstring {
+    let cmd_str = get_jstring_safe(&mut env, &cmd).unwrap_or_default();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::execute_console_command(&cmd_str)
+    }))
+    .unwrap_or_else(|_| "Error ejecutando comando".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_createWorldBackup(
+    mut env: JNIEnv,
+    _class: JClass,
+    label: JString,
+) -> jstring {
+    let lbl = get_jstring_safe(&mut env, &label).unwrap_or_else(|| "manual".to_string());
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::create_world_backup(&lbl)
+    }))
+    .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listWorldBackupsJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        runtime::list_world_backups_json,
+    ))
+    .unwrap_or_else(|_| "[]".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_restoreWorldBackup(
+    mut env: JNIEnv,
+    _class: JClass,
+    filename: JString,
+) -> jstring {
+    let fname = get_jstring_safe(&mut env, &filename).unwrap_or_default();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::restore_world_backup(&fname)
+    }))
+    .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listScheduledTasksJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        runtime::list_scheduled_tasks_json,
+    ))
+    .unwrap_or_else(|_| "[]".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_addScheduledTask(
+    mut env: JNIEnv,
+    _class: JClass,
+    name: JString,
+    interval_secs: jni::sys::jlong,
+    action_kind: JString,
+    arg: JString,
+) -> jstring {
+    let n = get_jstring_safe(&mut env, &name).unwrap_or_else(|| "Task".to_string());
+    let k = get_jstring_safe(&mut env, &action_kind).unwrap_or_else(|| "say".to_string());
+    let a = get_jstring_safe(&mut env, &arg).unwrap_or_default();
+    let secs = if interval_secs < 5 {
+        5
+    } else {
+        interval_secs as u64
+    };
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::add_scheduled_task(&n, secs, &k, &a)
+    }))
+    .unwrap_or_else(|_| "{\"id\":0}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_toggleScheduledTask(
+    _env: JNIEnv,
+    _class: JClass,
+    id: jni::sys::jlong,
+    enabled: jboolean,
+) -> jboolean {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::toggle_scheduled_task(id.max(0) as u64, enabled == JNI_TRUE)
+    }))
+    .unwrap_or(false);
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_deleteScheduledTask(
+    _env: JNIEnv,
+    _class: JClass,
+    id: jni::sys::jlong,
+) -> jboolean {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::delete_scheduled_task(id.max(0) as u64)
+    }))
+    .unwrap_or(false);
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setMeshRoleJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    config_json: JString,
+) -> jstring {
+    let cfg = get_jstring_safe(&mut env, &config_json).unwrap_or_default();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::set_mesh_role_json(&cfg)
+    }))
+    .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getMeshStatusJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(runtime::get_mesh_status_json))
+        .unwrap_or_else(|_| "{}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_createMeshInvite(
+    mut env: JNIEnv,
+    _class: JClass,
+    direct_addr: JString,
+    relay_url: JString,
+    room_id: JString,
+) -> jstring {
+    let d = get_jstring_safe(&mut env, &direct_addr).unwrap_or_default();
+    let r = get_jstring_safe(&mut env, &relay_url).unwrap_or_default();
+    let room = get_jstring_safe(&mut env, &room_id).unwrap_or_default();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::create_mesh_invite(&d, &r, &room)
+    }))
+    .unwrap_or_else(|_| "ERR:panic".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_rotateMeshKeypair(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(runtime::rotate_mesh_keypair))
+        .unwrap_or_default();
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setMeshSecretKey(
+    env: JNIEnv,
+    _class: JClass,
+    secret: JByteArray,
+) -> jboolean {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Ok(bytes) = copy_jbyte_array_safe(&env, &secret) {
+            if let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice()) {
+                return runtime::set_mesh_secret_key(arr);
+            }
+        }
+        false
+    }))
+    .unwrap_or(false);
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
     }
 }

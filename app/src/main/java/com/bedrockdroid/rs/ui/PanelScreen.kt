@@ -1,0 +1,494 @@
+package com.bedrockdroid.rs.ui
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
+import com.bedrockdroid.rs.model.ServerRuntimeState
+import com.bedrockdroid.rs.nativebridge.RustCoreBridge
+import com.bedrockdroid.rs.security.BiometricAuthManager
+import com.bedrockdroid.rs.security.SecureKeyStore
+import com.bedrockdroid.rs.ui.theme.MinecraftThemeKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+private data class PanelMetricsUi(
+    val tps: Double = 20.0,
+    val mspt: Double = 0.0,
+    val onlinePlayers: Int = 0,
+    val entityCount: Int = 0,
+    val dropCount: Int = 0,
+    val worldTime: Int = 6000,
+    val rssMb: Double = 0.0,
+    val uptimeSecs: Long = 0L
+)
+
+private data class BackupItemUi(
+    val filename: String,
+    val sizeBytes: Long
+)
+
+private data class ScheduledTaskUi(
+    val id: Long,
+    val name: String,
+    val intervalSecs: Long,
+    val enabled: Boolean,
+    val actionLabel: String
+)
+
+private fun parseMetrics(raw: String): PanelMetricsUi = runCatching {
+    val o = JSONObject(raw)
+    PanelMetricsUi(
+        tps = o.optDouble("tps", 20.0),
+        mspt = o.optDouble("mspt", 0.0),
+        onlinePlayers = o.optInt("online_players", 0),
+        entityCount = o.optInt("entity_count", 0),
+        dropCount = o.optInt("drop_count", 0),
+        worldTime = o.optInt("world_time", 6000),
+        rssMb = o.optDouble("rss_mb", 0.0),
+        uptimeSecs = o.optLong("uptime_secs", 0L)
+    )
+}.getOrDefault(PanelMetricsUi())
+
+private fun parseBackups(raw: String): List<BackupItemUi> = runCatching {
+    val arr = JSONArray(raw)
+    List(arr.length()) { i ->
+        val o = arr.getJSONObject(i)
+        BackupItemUi(
+            filename = o.optString("filename"),
+            sizeBytes = o.optLong("size_bytes", 0L)
+        )
+    }
+}.getOrDefault(emptyList())
+
+private fun parseTasks(raw: String): List<ScheduledTaskUi> = runCatching {
+    val arr = JSONArray(raw)
+    List(arr.length()) { i ->
+        val o = arr.getJSONObject(i)
+        ScheduledTaskUi(
+            id = o.optLong("id", 0L),
+            name = o.optString("name", "Tarea"),
+            intervalSecs = o.optLong("interval_secs", 60L),
+            enabled = o.optBoolean("enabled", true),
+            actionLabel = o.opt("action")?.toString() ?: ""
+        )
+    }
+}.getOrDefault(emptyList())
+
+@Composable
+fun PanelScreen(
+    selectedTheme: MinecraftThemeKind = MinecraftThemeKind.OVERWORLD,
+    onSelectTheme: (MinecraftThemeKind) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var metrics by remember { mutableStateOf(PanelMetricsUi()) }
+    var backups by remember { mutableStateOf<List<BackupItemUi>>(emptyList()) }
+    var tasks by remember { mutableStateOf<List<ScheduledTaskUi>>(emptyList()) }
+    var cmdInput by remember { mutableStateOf("") }
+    var cmdOutput by remember { mutableStateOf("") }
+    var statusMsg by remember { mutableStateOf("") }
+    var meshStatusRaw by remember { mutableStateOf("{}") }
+    var meshInviteInput by remember { mutableStateOf("") }
+    var revealedInvite by remember { mutableStateOf("") }
+
+    fun withStepUpAuth(reason: String, action: () -> Unit) {
+        if (activity == null) {
+            statusMsg = "Error: FragmentActivity requerida para autenticación."
+            return
+        }
+        BiometricAuthManager.requireAuth(
+            activity = activity,
+            title = "Confirmar acción crítica",
+            subtitle = reason,
+            onSuccess = action,
+            onError = { err -> statusMsg = "Auth cancelada/fallida: $err" }
+        )
+    }
+
+    suspend fun refreshLists() {
+        val (bRaw, tRaw) = withContext(Dispatchers.IO) {
+            RustCoreBridge.listWorldBackupsJsonSafe() to RustCoreBridge.listScheduledTasksJsonSafe()
+        }
+        backups = parseBackups(bRaw)
+        tasks = parseTasks(tRaw)
+    }
+
+    LaunchedEffect(Unit) {
+        refreshLists()
+        while (true) {
+            val (mRaw, meshRaw) = withContext(Dispatchers.IO) {
+                RustCoreBridge.pollServerMetricsJsonSafe() to RustCoreBridge.getMeshStatusJsonSafe()
+            }
+            metrics = parseMetrics(mRaw)
+            meshStatusRaw = meshRaw
+            delay(1000L)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Panel Crafty — Servidor", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+
+        // Selector compacto de 5 temas Minecraft
+        Card(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Tema: ${selectedTheme.label}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MinecraftThemeKind.entries.forEach { kind ->
+                        val isSel = kind == selectedTheme
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(kind.accent)
+                                .border(
+                                    width = if (isSel) 2.dp else 1.dp,
+                                    color = if (isSel) Color.White else MaterialTheme.colorScheme.outline,
+                                    shape = CircleShape
+                                )
+                                .clickable { onSelectTheme(kind) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Estado de batería 24/7
+        val isBatteryIgnored = remember(metrics.uptimeSecs) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            } else {
+                true
+            }
+        }
+        Card(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (isBatteryIgnored) "Batería 24/7: Exención activa" else "Batería: Optimizada (riesgo de cierre)",
+                    fontSize = 12.sp,
+                    color = if (isBatteryIgnored) MaterialTheme.colorScheme.primary else Color(0xFFF59E0B),
+                    modifier = Modifier.weight(1f)
+                )
+                if (!isBatteryIgnored) {
+                    OutlinedButton(onClick = { solicitarExencionBateria(context) }) {
+                        Text("Eximir", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // Tarjetas de métricas en tiempo real
+        Card(shape = RoundedCornerShape(12.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Métricas en vivo", fontWeight = FontWeight.SemiBold)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(String.format("TPS: %.1f", metrics.tps), fontFamily = FontFamily.Monospace)
+                    Text(String.format("MSPT: %.2f ms", metrics.mspt), fontFamily = FontFamily.Monospace)
+                    Text(String.format("RAM: %.1f MB", metrics.rssMb), fontFamily = FontFamily.Monospace)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Jugadores: ${metrics.onlinePlayers}", fontFamily = FontFamily.Monospace)
+                    Text("Mobs: ${metrics.entityCount}", fontFamily = FontFamily.Monospace)
+                    Text("Drops: ${metrics.dropCount}", fontFamily = FontFamily.Monospace)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Hora mundo: ${metrics.worldTime}", fontFamily = FontFamily.Monospace)
+                    Text("Uptime: ${metrics.uptimeSecs}s", fontFamily = FontFamily.Monospace)
+                }
+            }
+        }
+
+        // Consola rápida
+        Card(shape = RoundedCornerShape(12.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Comandos rápidos", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("/save" to "Guardar", "/time set day" to "Día", "/time set night" to "Noche", "/list" to "Lista").forEach { (cmd, lbl) ->
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                cmdOutput = withContext(Dispatchers.IO) {
+                                    RustCoreBridge.executeServerConsoleCommandSafe(cmd)
+                                }
+                            }
+                        }) { Text(lbl, fontSize = 12.sp) }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = cmdInput,
+                        onValueChange = { cmdInput = it },
+                        placeholder = { Text("/say Hola jugadores") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = {
+                        val c = cmdInput.trim()
+                        if (c.isNotEmpty()) {
+                            scope.launch {
+                                cmdOutput = withContext(Dispatchers.IO) {
+                                    RustCoreBridge.executeServerConsoleCommandSafe(c)
+                                }
+                            }
+                        }
+                    }) { Text("Enviar") }
+                }
+                if (cmdOutput.isNotEmpty()) {
+                    Text(cmdOutput, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        }
+
+        // Backups (.tar.gz)
+        Card(shape = RoundedCornerShape(12.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Backups (.tar.gz)", fontWeight = FontWeight.SemiBold)
+                    Button(onClick = {
+                        scope.launch {
+                            statusMsg = withContext(Dispatchers.IO) {
+                                RustCoreBridge.createWorldBackupSafe("manual")
+                            }
+                            refreshLists()
+                        }
+                    }) { Text("Crear Backup") }
+                }
+                if (backups.isEmpty()) {
+                    Text("Sin respaldos aún.", fontSize = 13.sp, color = Color.Gray)
+                } else {
+                    backups.take(5).forEach { bak ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("${bak.filename} (${bak.sizeBytes / 1024} KB)", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                withStepUpAuth("Restaurar backup ${bak.filename}") {
+                                    scope.launch {
+                                        statusMsg = withContext(Dispatchers.IO) {
+                                            RustCoreBridge.restoreWorldBackupSafe(bak.filename)
+                                        }
+                                    }
+                                }
+                            }) { Text("Restaurar") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Programador de Tareas
+        Card(shape = RoundedCornerShape(12.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Tareas programadas", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    RustCoreBridge.addScheduledTaskSafe("AutoBackup 5m", 300, "backup", "")
+                                }
+                                refreshLists()
+                            }
+                        }) { Text("+Backup 5m", fontSize = 12.sp) }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    RustCoreBridge.addScheduledTaskSafe("AutoSave 1m", 60, "save", "")
+                                }
+                                refreshLists()
+                            }
+                        }) { Text("+Save 1m", fontSize = 12.sp) }
+                    }
+                }
+                if (tasks.isEmpty()) {
+                    Text("Sin tareas programadas.", fontSize = 13.sp, color = Color.Gray)
+                } else {
+                    tasks.forEach { t ->
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${t.name} (c/${t.intervalSecs}s)", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(t.actionLabel, fontSize = 11.sp, color = Color.Gray)
+                            }
+                            Switch(checked = t.enabled, onCheckedChange = { en ->
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { RustCoreBridge.toggleScheduledTaskSafe(t.id, en) }
+                                    refreshLists()
+                                }
+                            })
+                            TextButton(onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { RustCoreBridge.deleteScheduledTaskSafe(t.id) }
+                                    refreshLists()
+                                }
+                            }) { Text("Borrar", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Túnel Mesh (Noise IKpsk2)
+        val meshObj = runCatching { JSONObject(meshStatusRaw) }.getOrNull()
+        val meshRole = meshObj?.optString("role", "off") ?: "off"
+        val meshRoute = meshObj?.optString("route", "direct_p2p") ?: "direct_p2p"
+        val meshRtt = meshObj?.optInt("rtt_ms", 0) ?: 0
+        val meshPeers = meshObj?.optInt("connected_peers", 0) ?: 0
+        val meshPub = meshObj?.optString("public_key_b64", "") ?: ""
+
+        Card(shape = RoundedCornerShape(12.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Túnel Mesh (Noise IKpsk2)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Rol: $meshRole | Ruta: $meshRoute | RTT: ${meshRtt}ms | Peers: $meshPeers",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp
+                )
+                if (meshPub.isNotEmpty()) {
+                    Text("PubKey: ${meshPub.take(20)}...", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Color.Gray)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        withStepUpAuth("Cambiar túnel Mesh a Local (Off)") {
+                            scope.launch {
+                                meshStatusRaw = withContext(Dispatchers.IO) {
+                                    RustCoreBridge.setMeshRoleJsonSafe("{\"role\":\"off\"}")
+                                }
+                            }
+                        }
+                    }) { Text("Local", fontSize = 12.sp) }
+                    Button(onClick = {
+                        withStepUpAuth("Activar Host Mesh cifrado") {
+                            scope.launch {
+                                meshStatusRaw = withContext(Dispatchers.IO) {
+                                    RustCoreBridge.setMeshRoleJsonSafe("{\"role\":\"host\",\"mesh_port\":19150,\"local_bedrock_port\":19132,\"local_java_port\":25565}")
+                                }
+                            }
+                        }
+                    }) { Text("Host Mesh", fontSize = 12.sp) }
+                    OutlinedButton(onClick = {
+                        val inv = meshInviteInput.trim()
+                        if (inv.isEmpty()) {
+                            statusMsg = "Pega un MeshInvite Base64 primero."
+                        } else {
+                            withStepUpAuth("Conectar como Cliente Mesh") {
+                                scope.launch {
+                                    val cfg = JSONObject().apply {
+                                        put("role", "client")
+                                        put("local_bedrock_port", 19132)
+                                        put("local_java_port", 25565)
+                                        put("invite_b64", inv)
+                                    }.toString()
+                                    meshStatusRaw = withContext(Dispatchers.IO) {
+                                        RustCoreBridge.setMeshRoleJsonSafe(cfg)
+                                    }
+                                }
+                            }
+                        }
+                    }) { Text("Cliente Mesh", fontSize = 12.sp) }
+                }
+                OutlinedTextField(
+                    value = meshInviteInput,
+                    onValueChange = { meshInviteInput = it },
+                    placeholder = { Text("Pega aquí MeshInvite Base64 para modo Cliente") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        withStepUpAuth("Mostrar y copiar MeshInvite (incluye PSK)") {
+                            scope.launch {
+                                val net = ServerRuntimeState.networkReport.value
+                                val realIp = net?.publicIp?.takeIf { it.isNotBlank() }
+                                    ?: net?.igdWanIp?.takeIf { it.isNotBlank() }
+                                    ?: net?.lanIp?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
+                                    ?: "127.0.0.1"
+                                val inv = withContext(Dispatchers.IO) {
+                                    RustCoreBridge.createMeshInviteSafe("$realIp:19150")
+                                }
+                                revealedInvite = inv
+                                clipboard.setClipEntry(
+                                    ClipEntry(ClipData.newPlainText("MeshInvite", inv))
+                                )
+                                statusMsg = "MeshInvite copiado al portapapeles."
+                            }
+                        }
+                    }) { Text("Copiar Invite", fontSize = 12.sp) }
+                    Button(onClick = {
+                        val playPort = com.bedrockdroid.rs.model.LauncherPrefs.load(context).bedrockPort
+                        val encodedArg = Uri.encode("BedrockDroid Mesh|127.0.0.1:$playPort")
+                        val uri = Uri.parse("minecraft://?addExternalServer=$encodedArg")
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        }.onFailure {
+                            statusMsg = "No se encontró Minecraft Bedrock instalado."
+                        }
+                    }) { Text("Jugar ahora", fontSize = 12.sp) }
+                    OutlinedButton(onClick = {
+                        withStepUpAuth("Rotar llave privada X25519 del túnel Mesh") {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    val newSec = SecureKeyStore.rotateAndSave(context)
+                                    RustCoreBridge.setMeshSecretKeySafe(newSec)
+                                }
+                                meshStatusRaw = withContext(Dispatchers.IO) { RustCoreBridge.getMeshStatusJsonSafe() }
+                                statusMsg = "Llave X25519 rotada en AndroidKeyStore."
+                            }
+                        }
+                    }) { Text("Rotar X25519", fontSize = 12.sp) }
+                }
+                if (revealedInvite.isNotEmpty()) {
+                    Text(revealedInvite, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        if (statusMsg.isNotEmpty()) {
+            Text(statusMsg, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
