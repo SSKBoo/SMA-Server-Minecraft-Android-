@@ -555,4 +555,223 @@ mod tests {
         assert_eq!(resp[3], 0x01); // Status Error
         assert_eq!(resp[4], 0x01); // request_id -1
     }
+
+    #[test]
+    fn item_stack_request_gui_anvil_smithing_and_stonecutter_work() {
+        use crate::item_catalog::*;
+        let mut inv = PlayerInventory::default();
+        inv.give_item(1, 2, 0); // 2 stone
+        let mut gui = [InvSlot::empty(); 4];
+        let mut xp = 20u32;
+        // Stonecutter (ctype=26): count=1, req_id=-1, actions=1, action=14 (workstation_craft), sub=1, index=0 (stone_slab), times=2
+        let req_sc = [0x01u8, 0x01, 0x01, 14, 1, 0, 2];
+        let (resp, _) = handle_item_stack_request_bytes_with_gui(
+            &mut inv,
+            None,
+            Some(&mut gui),
+            26,
+            Some(&mut xp),
+            &req_sc,
+        )
+        .expect("stonecutter");
+        assert_eq!(resp[3], 0x00);
+        assert_eq!(inv.slots[0].network_id, 44);
+        assert_eq!(inv.slots[0].count, 4);
+
+        // Anvil (ctype=5): left=diamond sword (damage=400), right=1 diamond -> repair
+        gui[0] = InvSlot {
+            network_id: ITEM_DIAMOND_SWORD,
+            count: 1,
+            damage: 400,
+            ..Default::default()
+        };
+        gui[1] = InvSlot {
+            network_id: ITEM_DIAMOND,
+            count: 1,
+            ..Default::default()
+        };
+        let req_anvil = [0x01u8, 0x01, 0x01, 15, 0]; // execute anvil/smithing op, rename len 0
+        let (resp2, _) = handle_item_stack_request_bytes_with_gui(
+            &mut inv,
+            None,
+            Some(&mut gui),
+            5,
+            Some(&mut xp),
+            &req_anvil,
+        )
+        .expect("anvil");
+        assert_eq!(resp2[3], 0x00);
+        assert!(gui[2].damage < 400);
+        assert!(xp < 20);
+    }
+}
+
+/// Versión extendida de `ItemStackRequest (0x93)` para GUIs nativas (Yunque ctype=5, Destilador ctype=4,
+/// Cortapiedras ctype=26, Herrería ctype=29, Shulker/EnderChest/Cofre ctype=0).
+pub fn handle_item_stack_request_bytes_with_gui(
+    inv: &mut PlayerInventory,
+    mut container_slots: Option<&mut [InvSlot]>,
+    mut workstation_slots: Option<&mut [InvSlot]>,
+    container_type: u8,
+    mut xp_level: Option<&mut u32>,
+    body: &[u8],
+) -> Option<(Bytes, Vec<InvSlot>)> {
+    let mut pos = 0usize;
+    let count = read_varuint32(body, &mut pos)?.min(32) as usize;
+    if count == 0 {
+        return None;
+    }
+    let first_id = read_varint32(body, &mut pos)?;
+    let inv_backup = inv.clone();
+    let container_backup = container_slots.as_ref().map(|s| s.to_vec());
+    let ws_backup = workstation_slots.as_ref().map(|s| s.to_vec());
+    let mut dropped = Vec::new();
+
+    let ok = if body.get(pos + 1).is_some_and(|&act| act == 14 || act == 15) {
+        let act_count = read_varuint32(body, &mut pos).unwrap_or(0).min(16);
+        let mut all_ok = act_count > 0;
+        for _ in 0..act_count {
+            let Some(&act) = body.get(pos) else {
+                all_ok = false;
+                break;
+            };
+            pos += 1;
+            match act {
+                14 => {
+                    // Workstation craft (Stonecutter ctype=26)
+                    let _sub = body.get(pos).copied().unwrap_or(0);
+                    pos += usize::from(pos < body.len());
+                    let idx = usize::from(body.get(pos).copied().unwrap_or(0));
+                    pos += usize::from(pos < body.len());
+                    let times = u16::from(body.get(pos).copied().unwrap_or(1).max(1));
+                    pos += usize::from(pos < body.len());
+                    if container_type == 26 {
+                        if let Some(rec) = crate::crafting::STONECUTTER_RECIPES.get(idx) {
+                            all_ok &=
+                                crate::crafting::execute_stonecutter(inv, rec.recipe_id, times);
+                        } else {
+                            all_ok = false;
+                        }
+                    } else {
+                        all_ok = false;
+                    }
+                }
+                15 => {
+                    // Anvil (ctype=5) o Smithing (ctype=29)
+                    let rlen = usize::from(body.get(pos).copied().unwrap_or(0));
+                    pos += usize::from(pos < body.len());
+                    let rename_opt = if rlen > 0 && pos + rlen <= body.len() {
+                        let s = String::from_utf8_lossy(&body[pos..pos + rlen]).to_string();
+                        pos += rlen;
+                        Some(s)
+                    } else {
+                        None
+                    };
+                    match container_type {
+                        5 => {
+                            if let (Some(ws), Some(xp_ref)) =
+                                (workstation_slots.as_deref_mut(), xp_level.as_deref_mut())
+                            {
+                                if ws.len() >= 3 {
+                                    let mut left = ws[0];
+                                    let mut right = ws[1];
+                                    let r_arg = if right.is_empty() {
+                                        None
+                                    } else {
+                                        Some(&mut right)
+                                    };
+                                    if crate::anvil::execute_anvil(
+                                        &mut left,
+                                        r_arg,
+                                        rename_opt.as_deref(),
+                                        0,
+                                        0,
+                                        xp_ref,
+                                        true,
+                                    )
+                                    .is_ok()
+                                    {
+                                        ws[0] = InvSlot::empty();
+                                        ws[1] = right;
+                                        ws[2] = left;
+                                        inv.give_item(
+                                            left.network_id,
+                                            left.count,
+                                            left.block_runtime_id,
+                                        );
+                                    } else {
+                                        all_ok = false;
+                                    }
+                                } else {
+                                    all_ok = false;
+                                }
+                            } else {
+                                all_ok = false;
+                            }
+                        }
+                        29 => {
+                            if let Some(ws) = workstation_slots.as_deref_mut() {
+                                if ws.len() >= 4 {
+                                    let (mut gear, mut tmpl, mut ingot) = (ws[0], ws[1], ws[2]);
+                                    if let Ok(upgraded) = crate::crafting::execute_smithing(
+                                        &mut gear, &mut tmpl, &mut ingot,
+                                    ) {
+                                        ws[0] = InvSlot::empty();
+                                        ws[1] = tmpl;
+                                        ws[2] = ingot;
+                                        ws[3] = upgraded;
+                                        inv.give_item(
+                                            upgraded.network_id,
+                                            upgraded.count,
+                                            upgraded.block_runtime_id,
+                                        );
+                                    } else {
+                                        all_ok = false;
+                                    }
+                                } else {
+                                    all_ok = false;
+                                }
+                            } else {
+                                all_ok = false;
+                            }
+                        }
+                        _ => all_ok = false,
+                    }
+                }
+                _ => all_ok = false,
+            }
+        }
+        all_ok
+    } else {
+        let slice_for_std = if container_slots.is_some() {
+            container_slots.as_deref_mut()
+        } else {
+            workstation_slots.as_deref_mut()
+        };
+        try_apply_stack_actions(inv, slice_for_std, body, &mut pos, &mut dropped)
+    };
+
+    if !ok {
+        *inv = inv_backup;
+        if let (Some(dst), Some(src)) = (container_slots, container_backup) {
+            dst.copy_from_slice(&src);
+        }
+        if let (Some(dst), Some(src)) = (workstation_slots, ws_backup) {
+            dst.copy_from_slice(&src);
+        }
+    }
+
+    let mut out = Vec::with_capacity(16);
+    encode_varuint32(0x94, &mut out);
+    encode_varuint32(1, &mut out);
+    out.push(if ok { 0x00 } else { 0x01 });
+    encode_varuint32(zigzag32(first_id), &mut out);
+    if ok {
+        out.push(0x01);
+        encode_varuint32(0, &mut out);
+    } else {
+        out.push(0x00);
+        dropped.clear();
+    }
+    Some((Bytes::from(out), dropped))
 }

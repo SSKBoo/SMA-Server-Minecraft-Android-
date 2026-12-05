@@ -288,6 +288,78 @@ object RustCoreBridge {
         }
     }
 
+    fun setExperimentalLabModeSafe(enabled: Boolean): Boolean {
+        if (!nativeLoaded) return false
+        return try {
+            setExperimentalLabMode(enabled)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun toggleExperimentalFeatureSafe(featureName: String): String {
+        if (!nativeLoaded) return "{\"ok\":false}"
+        return try {
+            toggleExperimentalFeature(featureName)
+        } catch (_: Throwable) {
+            "{\"ok\":false}"
+        }
+    }
+
+    fun getExperimentalLabStatusJsonSafe(): String {
+        if (!nativeLoaded) return "{}"
+        return try {
+            getExperimentalLabStatusJson()
+        } catch (_: Throwable) {
+            "{}"
+        }
+    }
+
+    fun pushSensorTelemetrySafe(ax: Float, ay: Float, az: Float, timestampMs: Long): String {
+        if (!nativeLoaded) return "{\"triggered\":false}"
+        return try {
+            pushSensorTelemetry(ax, ay, az, timestampMs)
+        } catch (_: Throwable) {
+            "{\"triggered\":false}"
+        }
+    }
+
+    fun createCasBackupSafe(label: String = "cas"): String {
+        if (!nativeLoaded) return "{\"error\":\"JNI no disponible\"}"
+        return try {
+            createCasBackup(label)
+        } catch (t: Throwable) {
+            "{\"error\":\"${t.message}\"}"
+        }
+    }
+
+    fun surgicalRollbackSafe(snapshotId: String, prefix: String = ""): String {
+        if (!nativeLoaded) return "{\"error\":\"JNI no disponible\"}"
+        return try {
+            surgicalRollback(snapshotId, prefix)
+        } catch (t: Throwable) {
+            "{\"error\":\"${t.message}\"}"
+        }
+    }
+
+    fun getRetroForgePolicyJsonSafe(): String {
+        if (!nativeLoaded) return "{}"
+        return try {
+            getRetroForgePolicyJson()
+        } catch (_: Throwable) {
+            "{}"
+        }
+    }
+
+    fun setRetroForgePolicyJsonSafe(policyJson: String): Boolean {
+        if (!nativeLoaded) return false
+        return try {
+            setRetroForgePolicyJson(policyJson)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     @JvmStatic
     external fun registerCrashCallback(crashLogPath: String, listener: CrashCallbackListener)
 
@@ -376,4 +448,28 @@ object RustCoreBridge {
 
     @JvmStatic
     external fun setMeshSecretKey(secret: ByteArray): Boolean
+
+    @JvmStatic
+    external fun setExperimentalLabMode(enabled: Boolean): Boolean
+
+    @JvmStatic
+    external fun toggleExperimentalFeature(featureName: String): String
+
+    @JvmStatic
+    external fun getExperimentalLabStatusJson(): String
+
+    @JvmStatic
+    external fun pushSensorTelemetry(ax: Float, ay: Float, az: Float, timestampMs: Long): String
+
+    @JvmStatic
+    external fun createCasBackup(label: String): String
+
+    @JvmStatic
+    external fun surgicalRollback(snapshotId: String, prefix: String): String
+
+    @JvmStatic
+    external fun getRetroForgePolicyJson(): String
+
+    @JvmStatic
+    external fun setRetroForgePolicyJson(policyJson: String): Boolean
 }

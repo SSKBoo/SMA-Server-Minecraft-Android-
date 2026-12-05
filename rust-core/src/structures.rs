@@ -1,5 +1,6 @@
 use crate::dimensions::DimensionId;
 use crate::inventory::InvSlot;
+use crate::item_catalog::*;
 use crate::redstone::block_state_hash_nbtx_props;
 use crate::world::ChunkStore;
 use std::collections::HashSet;
@@ -17,6 +18,9 @@ pub enum StructureKind {
     AncientCity,
     WoodlandMansion,
     TrialChambers,
+    Shipwreck,
+    OceanRuins,
+    BuriedTreasure,
 }
 
 impl StructureKind {
@@ -33,6 +37,9 @@ impl StructureKind {
             "ancient_city" => Some(Self::AncientCity),
             "woodland_mansion" | "mansion" => Some(Self::WoodlandMansion),
             "trial_chambers" => Some(Self::TrialChambers),
+            "shipwreck" | "barco" => Some(Self::Shipwreck),
+            "ocean_ruins" | "ocean_ruin" | "ruinas" => Some(Self::OceanRuins),
+            "buried_treasure" | "treasure" | "tesoro" => Some(Self::BuriedTreasure),
             _ => None,
         }
     }
@@ -47,7 +54,10 @@ impl StructureKind {
             | Self::OceanMonument
             | Self::AncientCity
             | Self::WoodlandMansion
-            | Self::TrialChambers => DimensionId::Overworld,
+            | Self::TrialChambers
+            | Self::Shipwreck
+            | Self::OceanRuins
+            | Self::BuriedTreasure => DimensionId::Overworld,
             Self::Fortress | Self::Bastion => DimensionId::Nether,
         }
     }
@@ -55,6 +65,7 @@ impl StructureKind {
     pub fn region_size_chunks(self) -> i32 {
         match self {
             Self::Dungeon => 8,
+            Self::BuriedTreasure => 12,
             Self::Stronghold | Self::WoodlandMansion | Self::AncientCity => 32,
             _ => 16,
         }
@@ -73,6 +84,9 @@ impl StructureKind {
             Self::AncientCity => 0x414e_4349_454e_5409,
             Self::WoodlandMansion => 0x4d41_4e53_494f_4e0a,
             Self::TrialChambers => 0x5452_4941_4c43_480b,
+            Self::Shipwreck => 0x5348_4950_5752_450c,
+            Self::OceanRuins => 0x4f43_4541_4e52_550d,
+            Self::BuriedTreasure => 0x4255_5249_4544_540e,
         }
     }
 }
@@ -115,7 +129,8 @@ pub fn structure_in_region(seed: i64, kind: StructureKind, rx: i32, rz: i32) -> 
         StructureKind::Stronghold => 40,
         StructureKind::AncientCity => -50,
         StructureKind::TrialChambers => -20,
-        StructureKind::OceanMonument => 48,
+        StructureKind::OceanMonument | StructureKind::Shipwreck | StructureKind::OceanRuins => 48,
+        StructureKind::BuriedTreasure => 58,
         StructureKind::Fortress | StructureKind::Bastion => 64,
         _ => 64,
     };
@@ -163,8 +178,23 @@ pub fn locate_nearest_structure(
 pub struct GeneratedStructureChunk {
     pub loot_chests: Vec<((i32, i32, i32), Vec<InvSlot>)>,
     pub villager_spawns: Vec<(f32, f32, f32)>,
+    pub villager_roles: Vec<((f32, f32, f32), (i32, i32, i32), &'static str)>,
+    pub iron_golem_spawns: Vec<(f32, f32, f32)>,
+    pub cat_spawns: Vec<(f32, f32, f32)>,
+    pub village_bell: Option<(i32, i32, i32)>,
     pub blaze_spawners: Vec<(i32, i32, i32)>,
     pub portal_frames: Vec<(i32, i32, i32)>,
+}
+
+fn terrain_ground_y(store: &ChunkStore, x: i32, z: i32, fallback: i32) -> i32 {
+    let air = store.air_id();
+    for y in (40..=110).rev() {
+        let b = store.get_block(x, y, z);
+        if b != 0 && b != air && store.is_solid(x, y, z) {
+            return y;
+        }
+    }
+    fallback
 }
 
 fn slot(network_id: i32, count: u16) -> InvSlot {
@@ -180,17 +210,81 @@ fn slot(network_id: i32, count: u16) -> InvSlot {
 
 pub fn loot_for_structure(kind: StructureKind) -> Vec<InvSlot> {
     match kind {
-        StructureKind::Village => vec![slot(297, 4), slot(388, 2), slot(305, 3)], // bread, emerald, iron_ingot
-        StructureKind::Temple => vec![slot(306, 2), slot(266, 6), slot(388, 3)], // diamond, gold_ingot, emerald
-        StructureKind::Dungeon => vec![slot(305, 5), slot(297, 3), slot(331, 6)], // iron, bread, redstone
-        StructureKind::Stronghold => vec![slot(381, 2), slot(306, 2), slot(368, 3)], // eye_of_ender, diamond, ender_pearl
-        StructureKind::Fortress => vec![slot(369, 2), slot(266, 5), slot(372, 6)], // blaze_rod, gold, nether_wart
-        StructureKind::Bastion => vec![slot(741, 1), slot(742, 1), slot(266, 8)], // netherite_upgrade_template, netherite_ingot, gold
-        StructureKind::PillagerOutpost => vec![slot(471, 1), slot(388, 3), slot(305, 4)], // crossbow, emerald, iron
-        StructureKind::OceanMonument => vec![slot(409, 8), slot(410, 4), slot(266, 8)], // prismarine, crystals, gold
-        StructureKind::AncientCity => vec![slot(306, 3), slot(403, 1), slot(388, 5)], // diamond, enchanted_book, emerald
-        StructureKind::WoodlandMansion => vec![slot(449, 1), slot(306, 2), slot(388, 6)], // totem, diamond, emerald
-        StructureKind::TrialChambers => vec![slot(760, 2), slot(306, 2), slot(388, 4)], // breeze_rod, diamond, emerald
+        StructureKind::Village => vec![
+            slot(ITEM_BREAD, 4),
+            slot(ITEM_EMERALD, 2),
+            slot(ITEM_IRON_INGOT, 3),
+        ],
+        StructureKind::Temple => vec![
+            slot(ITEM_DIAMOND, 2),
+            slot(ITEM_GOLD_INGOT, 6),
+            slot(ITEM_EMERALD, 3),
+        ],
+        StructureKind::Dungeon => vec![
+            slot(ITEM_IRON_INGOT, 5),
+            slot(ITEM_BREAD, 3),
+            slot(ITEM_REDSTONE, 6),
+        ],
+        StructureKind::Stronghold => vec![
+            slot(ITEM_ENDER_EYE, 2),
+            slot(ITEM_DIAMOND, 2),
+            slot(ITEM_ENDER_PEARL, 3),
+        ],
+        StructureKind::Fortress => vec![
+            slot(ITEM_BLAZE_ROD, 2),
+            slot(ITEM_GOLD_INGOT, 5),
+            slot(ITEM_NETHER_WART, 6),
+        ],
+        StructureKind::Bastion => vec![
+            slot(ITEM_NETHERITE_UPGRADE_TEMPLATE, 1),
+            slot(ITEM_NETHERITE_INGOT, 1),
+            slot(ITEM_GOLD_INGOT, 8),
+        ],
+        StructureKind::PillagerOutpost => vec![
+            slot(ITEM_CROSSBOW, 1),
+            slot(ITEM_EMERALD, 3),
+            slot(ITEM_IRON_INGOT, 4),
+        ],
+        StructureKind::OceanMonument => vec![
+            slot(ITEM_PRISMARINE_SHARD, 8),
+            slot(ITEM_PRISMARINE_CRYSTALS, 4),
+            slot(ITEM_GOLD_INGOT, 8),
+        ],
+        StructureKind::AncientCity => vec![
+            slot(ITEM_DIAMOND, 3),
+            slot(ITEM_ENCHANTED_BOOK, 1),
+            slot(ITEM_EMERALD, 5),
+            slot(ITEM_ECHO_SHARD, 2),
+        ],
+        StructureKind::WoodlandMansion => vec![
+            slot(ITEM_TOTEM_OF_UNDYING, 1),
+            slot(ITEM_DIAMOND, 2),
+            slot(ITEM_EMERALD, 6),
+        ],
+        StructureKind::TrialChambers => vec![
+            slot(ITEM_BREEZE_ROD, 2),
+            slot(ITEM_DIAMOND, 2),
+            slot(ITEM_EMERALD, 4),
+            slot(ITEM_TRIAL_KEY, 1),
+        ],
+        StructureKind::Shipwreck => vec![
+            slot(ITEM_IRON_INGOT, 6),
+            slot(ITEM_GOLD_INGOT, 3),
+            slot(ITEM_EMERALD, 2),
+            slot(ITEM_EMPTY_MAP, 1),
+        ],
+        StructureKind::OceanRuins => vec![
+            slot(ITEM_COAL, 6),
+            slot(ITEM_FISHING_ROD, 1),
+            slot(ITEM_GOLD_NUGGET, 5),
+            slot(ITEM_PRISMARINE_CRYSTALS, 4),
+        ],
+        StructureKind::BuriedTreasure => vec![
+            slot(ITEM_HEART_OF_THE_SEA, 1),
+            slot(ITEM_DIAMOND, 2),
+            slot(ITEM_IRON_INGOT, 8),
+            slot(ITEM_GOLD_INGOT, 5),
+        ],
     }
 }
 
@@ -214,6 +308,9 @@ pub fn generate_structure_for_chunk(
             StructureKind::AncientCity,
             StructureKind::WoodlandMansion,
             StructureKind::TrialChambers,
+            StructureKind::Shipwreck,
+            StructureKind::OceanRuins,
+            StructureKind::BuriedTreasure,
         ],
         DimensionId::Nether => &[StructureKind::Fortress, StructureKind::Bastion],
         DimensionId::TheEnd => &[],
@@ -233,25 +330,81 @@ pub fn generate_structure_for_chunk(
         let air = store.air_id();
         match kind {
             StructureKind::Village => {
-                let cobble = block_state_hash_nbtx_props("minecraft:cobblestone", &[]);
-                let planks = block_state_hash_nbtx_props("minecraft:oak_planks", &[]);
-                let log = block_state_hash_nbtx_props("minecraft:oak_log", &[]);
+                let biome = store.biome_at(bx + 8, bz + 8);
+                let (wall_name, trim_name, base_name, path_name) = match biome {
+                    crate::world::Biome::Desert => (
+                        "minecraft:smooth_sandstone",
+                        "minecraft:sandstone",
+                        "minecraft:sandstone",
+                        "minecraft:sand",
+                    ),
+                    crate::world::Biome::Taiga | crate::world::Biome::SnowyPlains => (
+                        "minecraft:spruce_planks",
+                        "minecraft:spruce_log",
+                        "minecraft:cobblestone",
+                        "minecraft:dirt_path",
+                    ),
+                    crate::world::Biome::Savanna => (
+                        "minecraft:acacia_planks",
+                        "minecraft:acacia_log",
+                        "minecraft:cobblestone",
+                        "minecraft:dirt_path",
+                    ),
+                    crate::world::Biome::CherryGrove => (
+                        "minecraft:cherry_planks",
+                        "minecraft:cherry_log",
+                        "minecraft:cobblestone",
+                        "minecraft:dirt_path",
+                    ),
+                    _ => (
+                        "minecraft:oak_planks",
+                        "minecraft:oak_log",
+                        "minecraft:cobblestone",
+                        "minecraft:dirt_path",
+                    ),
+                };
+                let cobble = block_state_hash_nbtx_props(base_name, &[]);
+                let planks = block_state_hash_nbtx_props(wall_name, &[]);
+                let log = block_state_hash_nbtx_props(trim_name, &[]);
+                let path_blk = block_state_hash_nbtx_props(path_name, &[]);
                 let glass = block_state_hash_nbtx_props("minecraft:glass", &[]);
                 let farmland = block_state_hash_nbtx_props("minecraft:farmland", &[]);
                 let wheat = block_state_hash_nbtx_props("minecraft:wheat", &[]);
                 let chest = block_state_hash_nbtx_props("minecraft:chest", &[]);
+                let bell = block_state_hash_nbtx_props("minecraft:bell", &[]);
+                let composter = block_state_hash_nbtx_props("minecraft:composter", &[]);
+                let lectern = block_state_hash_nbtx_props("minecraft:lectern", &[]);
+                let blast_furnace = block_state_hash_nbtx_props("minecraft:blast_furnace", &[]);
+                let anvil = block_state_hash_nbtx_props("minecraft:anvil", &[]);
+                let base_y = terrain_ground_y(store, bx + 8, bz + 8, 63).clamp(58, 96);
 
-                // Casa 5x5 en (bx+2..=bx+6, bz+2..=bz+6, y=63..=67)
-                for dx in 2..=6 {
-                    for dz in 2..=6 {
-                        store.set_block(bx + dx, 63, bz + dz, cobble);
-                        for dy in 64..=66 {
-                            let is_wall = dx == 2 || dx == 6 || dz == 2 || dz == 6;
+                // Caminos de aldea y plaza central con campana
+                for dz in 1..=14 {
+                    store.set_block(bx + 7, base_y, bz + dz, path_blk);
+                    store.set_block(bx + 8, base_y, bz + dz, path_blk);
+                    store.set_block(bx + 7, base_y + 1, bz + dz, air);
+                    store.set_block(bx + 8, base_y + 1, bz + dz, air);
+                }
+                for dx in 1..=14 {
+                    store.set_block(bx + dx, base_y, bz + 7, path_blk);
+                    store.set_block(bx + dx, base_y + 1, bz + 7, air);
+                }
+                let bell_pos = (bx + 8, base_y + 1, bz + 8);
+                store.set_block(bell_pos.0, base_y, bell_pos.2, cobble);
+                store.set_block(bell_pos.0, bell_pos.1, bell_pos.2, bell);
+                out.village_bell = Some(bell_pos);
+
+                // Casa 1 (Granjero): (bx+1..=bx+5, bz+1..=bz+5)
+                for dx in 1..=5 {
+                    for dz in 1..=5 {
+                        store.set_block(bx + dx, base_y, bz + dz, cobble);
+                        for dy in (base_y + 1)..=(base_y + 3) {
+                            let is_wall = dx == 1 || dx == 5 || dz == 1 || dz == 5;
                             if is_wall {
-                                let is_corner = (dx == 2 || dx == 6) && (dz == 2 || dz == 6);
+                                let is_corner = (dx == 1 || dx == 5) && (dz == 1 || dz == 5);
                                 let b = if is_corner {
                                     log
-                                } else if dy == 65 && (dx == 4 || dz == 4) {
+                                } else if dy == base_y + 2 && (dx == 3 || dz == 3) {
                                     glass
                                 } else {
                                     planks
@@ -261,25 +414,97 @@ pub fn generate_structure_for_chunk(
                                 store.set_block(bx + dx, dy, bz + dz, air);
                             }
                         }
-                        store.set_block(bx + dx, 67, bz + dz, planks);
+                        store.set_block(bx + dx, base_y + 4, bz + dz, planks);
                     }
                 }
-                // Puerta abierta en (bx+4, 64..=65, bz+2)
-                store.set_block(bx + 4, 64, bz + 2, air);
-                store.set_block(bx + 4, 65, bz + 2, air);
-                // Cofre de aldea
-                let cpos = (bx + 5, 64, bz + 5);
-                store.set_block(cpos.0, cpos.1, cpos.2, chest);
-                out.loot_chests.push((cpos, loot_for_structure(kind)));
-                // Parcela de cultivo
-                for dx in 9..=12 {
-                    for dz in 3..=6 {
-                        store.set_block(bx + dx, 63, bz + dz, farmland);
-                        store.set_block(bx + dx, 64, bz + dz, wheat);
+                store.set_block(bx + 3, base_y + 1, bz + 5, air);
+                store.set_block(bx + 3, base_y + 2, bz + 5, air);
+                let cpos1 = (bx + 2, base_y + 1, bz + 2);
+                store.set_block(cpos1.0, cpos1.1, cpos1.2, chest);
+                out.loot_chests.push((cpos1, loot_for_structure(kind)));
+
+                // Parcela de cultivo + composter junto a Casa 1
+                for dx in 10..=14 {
+                    for dz in 1..=5 {
+                        store.set_block(bx + dx, base_y, bz + dz, farmland);
+                        store.set_block(bx + dx, base_y + 1, bz + dz, wheat);
                     }
                 }
-                out.villager_spawns
-                    .push((bx as f32 + 4.5, 64.0, bz as f32 + 8.5));
+                let farm_ws = (bx + 9, base_y + 1, bz + 3);
+                store.set_block(farm_ws.0, base_y, farm_ws.2, cobble);
+                store.set_block(farm_ws.0, farm_ws.1, farm_ws.2, composter);
+
+                // Casa 2 (Bibliotecario con lectern): (bx+1..=bx+5, bz+10..=bz+14)
+                for dx in 1..=5 {
+                    for dz in 10..=14 {
+                        store.set_block(bx + dx, base_y, bz + dz, cobble);
+                        for dy in (base_y + 1)..=(base_y + 3) {
+                            let is_wall = dx == 1 || dx == 5 || dz == 10 || dz == 14;
+                            if is_wall {
+                                let is_corner = (dx == 1 || dx == 5) && (dz == 10 || dz == 14);
+                                let b = if is_corner {
+                                    log
+                                } else if dy == base_y + 2 && (dx == 3 || dz == 12) {
+                                    glass
+                                } else {
+                                    planks
+                                };
+                                store.set_block(bx + dx, dy, bz + dz, b);
+                            } else {
+                                store.set_block(bx + dx, dy, bz + dz, air);
+                            }
+                        }
+                        store.set_block(bx + dx, base_y + 4, bz + dz, planks);
+                    }
+                }
+                store.set_block(bx + 5, base_y + 1, bz + 12, air);
+                store.set_block(bx + 5, base_y + 2, bz + 12, air);
+                let lib_ws = (bx + 2, base_y + 1, bz + 12);
+                store.set_block(lib_ws.0, lib_ws.1, lib_ws.2, lectern);
+
+                // Herrería (Armero / Herrero con alto horno, yunque y cofre de herrería)
+                for dx in 10..=14 {
+                    for dz in 9..=14 {
+                        store.set_block(bx + dx, base_y, bz + dz, cobble);
+                        for dy in (base_y + 1)..=(base_y + 3) {
+                            let is_wall = (dx == 14 || dz == 14) || (dx == 10 && dz >= 12);
+                            store.set_block(
+                                bx + dx,
+                                dy,
+                                bz + dz,
+                                if is_wall { cobble } else { air },
+                            );
+                        }
+                        store.set_block(bx + dx, base_y + 4, bz + dz, cobble);
+                    }
+                }
+                let smith_ws = (bx + 13, base_y + 1, bz + 10);
+                store.set_block(smith_ws.0, smith_ws.1, smith_ws.2, blast_furnace);
+                store.set_block(bx + 13, base_y + 1, bz + 12, anvil);
+                let cpos2 = (bx + 11, base_y + 1, bz + 13);
+                store.set_block(cpos2.0, cpos2.1, cpos2.2, chest);
+                out.loot_chests.push((
+                    cpos2,
+                    vec![
+                        slot(ITEM_IRON_INGOT, 4),
+                        slot(ITEM_IRON_PICKAXE, 1),
+                        slot(ITEM_BREAD, 3),
+                        slot(ITEM_EMERALD, 2),
+                    ],
+                ));
+
+                // Aldeanos con profesión, Iron Golem guardián y gato de aldea
+                let v1 = (bx as f32 + 9.5, (base_y + 1) as f32, bz as f32 + 6.5);
+                let v2 = (bx as f32 + 6.5, (base_y + 1) as f32, bz as f32 + 12.5);
+                let v3 = (bx as f32 + 9.5, (base_y + 1) as f32, bz as f32 + 10.5);
+                out.villager_spawns.extend([v1, v2, v3]);
+                out.villager_roles.push((v1, farm_ws, "farmer"));
+                out.villager_roles.push((v2, lib_ws, "librarian"));
+                out.villager_roles.push((v3, smith_ws, "armorer"));
+                out.iron_golem_spawns
+                    .push((bx as f32 + 7.5, (base_y + 1) as f32, bz as f32 + 8.5));
+                out.cat_spawns
+                    .push((bx as f32 + 4.5, (base_y + 1) as f32, bz as f32 + 8.5));
             }
             StructureKind::Temple => {
                 let sandstone = block_state_hash_nbtx_props("minecraft:sandstone", &[]);
@@ -465,6 +690,46 @@ pub fn generate_structure_for_chunk(
                 store.set_block(cpos.0, cpos.1, cpos.2, chest);
                 out.loot_chests.push((cpos, loot_for_structure(kind)));
             }
+            StructureKind::Shipwreck => {
+                let planks = block_state_hash_nbtx_props("minecraft:oak_planks", &[]);
+                let log = block_state_hash_nbtx_props("minecraft:oak_log", &[]);
+                let chest = block_state_hash_nbtx_props("minecraft:chest", &[]);
+                for dx in 3..=11 {
+                    for dz in 5..=9 {
+                        store.set_block(bx + dx, 48, bz + dz, planks);
+                    }
+                }
+                for dy in 49..=55 {
+                    store.set_block(bx + 7, dy, bz + 7, log);
+                }
+                let cpos = (bx + 5, 49, bz + 7);
+                store.set_block(cpos.0, cpos.1, cpos.2, chest);
+                out.loot_chests.push((cpos, loot_for_structure(kind)));
+            }
+            StructureKind::OceanRuins => {
+                let bricks = block_state_hash_nbtx_props("minecraft:stone_bricks", &[]);
+                let lantern = block_state_hash_nbtx_props("minecraft:sea_lantern", &[]);
+                let magma = block_state_hash_nbtx_props("minecraft:magma", &[]);
+                let chest = block_state_hash_nbtx_props("minecraft:chest", &[]);
+                for dx in 5..=10 {
+                    for dz in 5..=10 {
+                        store.set_block(bx + dx, 48, bz + dz, bricks);
+                    }
+                }
+                store.set_block(bx + 6, 49, bz + 6, magma);
+                store.set_block(bx + 9, 49, bz + 9, lantern);
+                let cpos = (bx + 7, 49, bz + 7);
+                store.set_block(cpos.0, cpos.1, cpos.2, chest);
+                out.loot_chests.push((cpos, loot_for_structure(kind)));
+            }
+            StructureKind::BuriedTreasure => {
+                let sand = block_state_hash_nbtx_props("minecraft:sand", &[]);
+                let chest = block_state_hash_nbtx_props("minecraft:chest", &[]);
+                let cpos = (bx + 9, 58, bz + 9);
+                store.set_block(cpos.0, cpos.1, cpos.2, chest);
+                store.set_block(cpos.0, 59, cpos.2, sand);
+                out.loot_chests.push((cpos, loot_for_structure(kind)));
+            }
         }
     }
     out
@@ -564,7 +829,11 @@ mod tests {
             &mut ow,
         );
         assert!(!v_gen.loot_chests.is_empty());
-        assert_eq!(v_gen.villager_spawns.len(), 1);
+        assert!(v_gen.villager_spawns.len() >= 3);
+        assert_eq!(v_gen.villager_roles.len(), 3);
+        assert!(!v_gen.iron_golem_spawns.is_empty());
+        assert!(!v_gen.cat_spawns.is_empty());
+        assert!(v_gen.village_bell.is_some());
 
         // Generación de Stronghold + activación de Portal al End con 12 ojos
         let s_gen = generate_structure_for_chunk(
@@ -585,7 +854,7 @@ mod tests {
         let lit = try_activate_end_portal(&mut ow, last.0, last.1, last.2, &eyes);
         assert_eq!(lit.len(), 9);
 
-        // Bastión en Nether con Netherite Upgrade Template (741)
+        // Bastión en Nether con Netherite Upgrade Template
         let mut ne = ChunkStore::flat_for_test(0, 1, 2);
         let b_gen = generate_structure_for_chunk(
             seed,
@@ -595,10 +864,9 @@ mod tests {
             &mut ne,
         );
         assert!(!b_gen.loot_chests.is_empty());
-        assert!(b_gen
-            .loot_chests
+        assert!(b_gen.loot_chests.iter().any(|(_, items)| items
             .iter()
-            .any(|(_, items)| items.iter().any(|s| s.network_id == 741)));
+            .any(|s| s.network_id == ITEM_NETHERITE_UPGRADE_TEMPLATE)));
     }
 
     #[test]
@@ -612,6 +880,9 @@ mod tests {
             StructureKind::AncientCity,
             StructureKind::WoodlandMansion,
             StructureKind::TrialChambers,
+            StructureKind::Shipwreck,
+            StructureKind::OceanRuins,
+            StructureKind::BuriedTreasure,
         ] {
             let p = locate_nearest_structure(seed, kind, 0, 0);
             let gen = generate_structure_for_chunk(
@@ -623,6 +894,19 @@ mod tests {
             );
             assert!(!gen.loot_chests.is_empty(), "falta botín en {:?}", kind);
         }
+
+        let treasure = locate_nearest_structure(seed, StructureKind::BuriedTreasure, 0, 0);
+        let tgen = generate_structure_for_chunk(
+            seed,
+            DimensionId::Overworld,
+            treasure.chunk_x,
+            treasure.chunk_z,
+            &mut ow,
+        );
+        assert!(tgen.loot_chests[0]
+            .1
+            .iter()
+            .any(|s| s.network_id == ITEM_HEART_OF_THE_SEA));
 
         assert_eq!(trial_spawner_mob_count(1), 4);
         assert_eq!(trial_spawner_mob_count(3), 8);

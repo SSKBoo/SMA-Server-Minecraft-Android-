@@ -264,8 +264,17 @@ pub fn is_occluded_by_wool(
     false
 }
 
+#[derive(Clone, Debug)]
+pub struct ShriekerState {
+    pub pos: (i32, i32, i32),
+    pub cooldown_ticks: u16,
+}
+
 pub struct SculkWorld {
     pub sensors: HashMap<(i32, i32, i32), SculkSensor>,
+    pub shriekers: HashMap<(i32, i32, i32), ShriekerState>,
+    pub warning_level: u8,
+    pub warning_decay_ticks: u32,
     wool_hashes: HashSet<u32>,
 }
 
@@ -279,8 +288,39 @@ impl SculkWorld {
     pub fn new() -> Self {
         Self {
             sensors: HashMap::new(),
+            shriekers: HashMap::new(),
+            warning_level: 0,
+            warning_decay_ticks: 0,
             wool_hashes: wool_block_hashes(),
         }
+    }
+
+    pub fn register_shrieker(&mut self, pos: (i32, i32, i32)) {
+        if self.shriekers.len() >= MAX_SCULK_SENSORS && !self.shriekers.contains_key(&pos) {
+            return;
+        }
+        self.shriekers.entry(pos).or_insert(ShriekerState {
+            pos,
+            cooldown_ticks: 0,
+        });
+    }
+
+    /// Si hay un `sculk_shrieker` a <= 8 bloques sin cooldown, incrementa el nivel de aviso (1..=4).
+    /// Devuelve `Some(warning_level)` (cuando es 4, invocar al Warden).
+    pub fn trigger_shrieker_near(&mut self, src: (i32, i32, i32)) -> Option<u8> {
+        let found = self
+            .shriekers
+            .iter_mut()
+            .find(|(&(sx, sy, sz), st)| {
+                st.cooldown_ticks == 0
+                    && ((sx - src.0).pow(2) + (sy - src.1).pow(2) + (sz - src.2).pow(2)) <= 64
+            })
+            .map(|(_, st)| st);
+        let st = found?;
+        st.cooldown_ticks = 200;
+        self.warning_level = (self.warning_level + 1).min(4);
+        self.warning_decay_ticks = 12_000;
+        Some(self.warning_level)
     }
 
     pub fn register_sensor(&mut self, pos: (i32, i32, i32), calibrated: bool, filter_freq: u8) {
@@ -334,6 +374,18 @@ impl SculkWorld {
                 s.active_ticks -= 1;
                 if s.active_ticks == 0 {
                     s.current_power = 0;
+                }
+            }
+        }
+        for sh in self.shriekers.values_mut() {
+            sh.cooldown_ticks = sh.cooldown_ticks.saturating_sub(1);
+        }
+        if self.warning_decay_ticks > 0 {
+            self.warning_decay_ticks -= 1;
+            if self.warning_decay_ticks == 0 && self.warning_level > 0 {
+                self.warning_level -= 1;
+                if self.warning_level > 0 {
+                    self.warning_decay_ticks = 12_000;
                 }
             }
         }

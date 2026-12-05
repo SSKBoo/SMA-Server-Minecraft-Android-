@@ -7,10 +7,12 @@ pub enum RaidStatus {
     Defeat,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RaidTickOutcome {
     pub wave_spawned: Option<u8>,
     pub victory_hero_level: Option<u8>,
+    pub spawned_mobs: Vec<crate::entities::MobEntity>,
+    pub raid_progress: Option<(u64, String, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -96,26 +98,68 @@ impl RaidManager {
         }
     }
 
+    pub fn active_near(&self, x: i32, z: i32) -> bool {
+        self.active_raids.iter().any(|r| {
+            r.status == RaidStatus::Ongoing
+                && (r.village_center.0 - x).abs() <= 96
+                && (r.village_center.2 - z).abs() <= 96
+        })
+    }
+
+    pub fn start_raid_with_mobs(
+        &mut self,
+        village_center: (i32, i32, i32),
+        bad_omen_level: u8,
+        entities: &mut EntityWorld,
+    ) -> Option<(u64, Vec<crate::entities::MobEntity>)> {
+        let rid = self.start_raid(village_center, bad_omen_level, entities)?;
+        let spawned = self
+            .active_raids
+            .iter()
+            .find(|r| r.id == rid)
+            .map(|r| {
+                r.raider_ids
+                    .iter()
+                    .filter_map(|&id| entities.get(id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some((rid, spawned))
+    }
+
     pub fn tick(&mut self, entities: &mut EntityWorld) -> RaidTickOutcome {
         let mut out = RaidTickOutcome::default();
         for raid in &mut self.active_raids {
             if raid.status != RaidStatus::Ongoing {
                 continue;
             }
-            let alive = raid
+            let alive_count = raid
                 .raider_ids
                 .iter()
-                .any(|&rid| entities.get(rid).is_some());
-            if alive {
+                .filter(|&&rid| entities.get(rid).is_some())
+                .count();
+            if alive_count > 0 {
+                let total = raid.raider_ids.len().max(1) as f32;
+                out.raid_progress = Some((
+                    88_000 + raid.id,
+                    format!("Asalto ({}/{})", raid.current_wave, raid.total_waves),
+                    (alive_count as f32 / total).clamp(0.05, 1.0),
+                ));
                 continue;
             }
             if raid.current_wave < raid.total_waves {
                 raid.current_wave += 1;
                 Self::spawn_wave_mobs(raid, entities);
                 out.wave_spawned = Some(raid.current_wave);
+                for &id in &raid.raider_ids {
+                    if let Some(m) = entities.get(id) {
+                        out.spawned_mobs.push(m);
+                    }
+                }
             } else {
                 raid.status = RaidStatus::Victory;
                 out.victory_hero_level = Some(raid.bad_omen_level);
+                out.raid_progress = Some((88_000 + raid.id, "Victoria".to_string(), 0.0));
             }
         }
         out
@@ -163,12 +207,12 @@ mod tests {
 
         // Descuento Hero of the Village en trading.rs
         let mut inv = PlayerInventory::default();
-        inv.give_item(406, 10, 0);
+        inv.give_item(crate::item_catalog::ITEM_EMERALD, 10, 0);
         let mut vm = VillagerMerchant::new();
         vm.offers = vec![TradeOffer {
-            buy_id: 406,
+            buy_id: crate::item_catalog::ITEM_EMERALD,
             buy_count: 10,
-            sell_id: 261,
+            sell_id: crate::item_catalog::ITEM_BREAD,
             sell_count: 1,
             max_uses: 5,
             uses: 0,

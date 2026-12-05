@@ -361,3 +361,252 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CasFileRecord {
+    pub rel_path: String,
+    pub blake3_hex: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CasManifest {
+    pub snapshot_id: String,
+    pub label: String,
+    pub created_epoch_secs: u64,
+    pub files: Vec<CasFileRecord>,
+    pub total_raw_bytes: u64,
+    pub new_blobs_written: usize,
+    pub reused_blobs: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SurgicalRollbackReport {
+    pub snapshot_id: String,
+    pub restored_files: Vec<String>,
+    pub skipped_files: usize,
+    pub verified_blake3: usize,
+}
+
+fn cas_objects_dir(cas_root: &Path) -> PathBuf {
+    cas_root.join("objects")
+}
+
+fn cas_manifests_dir(cas_root: &Path) -> PathBuf {
+    cas_root.join("manifests")
+}
+
+/// Crea un respaldo incremental CAS deduplicado por BLAKE3: cada archivo idéntico entre backups se almacena una sola vez.
+pub fn create_cas_backup(
+    world_dir: &Path,
+    cas_root: &Path,
+    label: &str,
+) -> Result<CasManifest, String> {
+    let obj_dir = cas_objects_dir(cas_root);
+    let man_dir = cas_manifests_dir(cas_root);
+    std::fs::create_dir_all(&obj_dir)
+        .map_err(|e| format!("no se pudo crear cas/objects: {}", e))?;
+    std::fs::create_dir_all(&man_dir)
+        .map_err(|e| format!("no se pudo crear cas/manifests: {}", e))?;
+
+    let mut files = Vec::new();
+    collect_relative_files(world_dir, world_dir, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut records = Vec::with_capacity(files.len());
+    let mut total_raw_bytes = 0u64;
+    let mut new_blobs_written = 0usize;
+    let mut reused_blobs = 0usize;
+
+    for (rel_path, full_path) in files {
+        let raw = std::fs::read(&full_path)
+            .map_err(|e| format!("CAS leyendo {}: {}", full_path.display(), e))?;
+        let digest = blake3::hash(&raw);
+        let hex = digest.to_hex().to_string();
+        let blob_path = obj_dir.join(format!("{}.gz", hex));
+        total_raw_bytes = total_raw_bytes.saturating_add(raw.len() as u64);
+
+        if blob_path.exists() {
+            reused_blobs += 1;
+        } else {
+            let tmp = obj_dir.join(format!("{}.tmp", hex));
+            {
+                let f =
+                    std::fs::File::create(&tmp).map_err(|e| format!("CAS creando blob: {}", e))?;
+                let mut gz = GzEncoder::new(f, Compression::fast());
+                gz.write_all(&raw)
+                    .map_err(|e| format!("CAS comprimiendo blob: {}", e))?;
+                let f = gz.finish().map_err(|e| format!("CAS finish gzip: {}", e))?;
+                f.sync_all().map_err(|e| format!("CAS sync blob: {}", e))?;
+            }
+            std::fs::rename(&tmp, &blob_path).map_err(|e| format!("CAS rename blob: {}", e))?;
+            new_blobs_written += 1;
+        }
+
+        records.push(CasFileRecord {
+            rel_path,
+            blake3_hex: hex,
+            size_bytes: raw.len() as u64,
+        });
+    }
+
+    let ts = now_epoch_secs();
+    let snapshot_id = format!("cas_{}_{}", ts, sanitize_label(label));
+    let manifest = CasManifest {
+        snapshot_id: snapshot_id.clone(),
+        label: sanitize_label(label),
+        created_epoch_secs: ts,
+        files: records,
+        total_raw_bytes,
+        new_blobs_written,
+        reused_blobs,
+    };
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|e| format!("CAS serializando manifest: {}", e))?;
+    let man_path = man_dir.join(format!("{}.json", snapshot_id));
+    let man_tmp = man_dir.join(format!("{}.json.tmp", snapshot_id));
+    std::fs::write(&man_tmp, &manifest_bytes)
+        .map_err(|e| format!("CAS escribiendo manifest: {}", e))?;
+    std::fs::rename(&man_tmp, &man_path).map_err(|e| format!("CAS activando manifest: {}", e))?;
+
+    Ok(manifest)
+}
+
+pub fn list_cas_snapshots(cas_root: &Path) -> Vec<CasManifest> {
+    let man_dir = cas_manifests_dir(cas_root);
+    let Ok(entries) = std::fs::read_dir(&man_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(raw) = std::fs::read(&p) {
+            if let Ok(m) = serde_json::from_slice::<CasManifest>(&raw) {
+                out.push(m);
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        b.created_epoch_secs
+            .cmp(&a.created_epoch_secs)
+            .then_with(|| b.snapshot_id.cmp(&a.snapshot_id))
+    });
+    out
+}
+
+/// Rollback quirúrgico por prefijos de ruta (`["players/", "db/"]` o `[]` para todo), verificando integridad BLAKE3 de cada objeto restaurado.
+pub fn surgical_rollback(
+    cas_root: &Path,
+    snapshot_id: &str,
+    world_dir: &Path,
+    path_prefixes: &[&str],
+) -> Result<SurgicalRollbackReport, String> {
+    let clean_id = Path::new(snapshot_id)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "snapshot_id inválido".to_string())?;
+    let man_path = cas_manifests_dir(cas_root).join(format!("{}.json", clean_id));
+    let raw_man = std::fs::read(&man_path)
+        .map_err(|e| format!("no se encontró manifest {}: {}", man_path.display(), e))?;
+    let manifest: CasManifest =
+        serde_json::from_slice(&raw_man).map_err(|e| format!("manifest corrupto: {}", e))?;
+
+    let obj_dir = cas_objects_dir(cas_root);
+    let mut restored_files = Vec::new();
+    let mut skipped_files = 0usize;
+    let mut verified_blake3 = 0usize;
+
+    for rec in &manifest.files {
+        let matches_filter = path_prefixes.is_empty()
+            || path_prefixes
+                .iter()
+                .any(|pref| rec.rel_path.starts_with(pref));
+        if !matches_filter {
+            skipped_files += 1;
+            continue;
+        }
+        let safe_rel = is_safe_relative_path(&rec.rel_path)
+            .ok_or_else(|| format!("ruta insegura en manifest CAS: {}", rec.rel_path))?;
+        let blob_path = obj_dir.join(format!("{}.gz", rec.blake3_hex));
+        let blob_file = std::fs::File::open(&blob_path)
+            .map_err(|e| format!("blob CAS faltante {}: {}", rec.blake3_hex, e))?;
+        let mut gz = GzDecoder::new(blob_file);
+        let mut decoded = Vec::new();
+        gz.take(MAX_BACKUP_DECOMPRESS_BYTES)
+            .read_to_end(&mut decoded)
+            .map_err(|e| format!("error descomprimiendo blob CAS: {}", e))?;
+        let actual_hex = blake3::hash(&decoded).to_hex().to_string();
+        if actual_hex != rec.blake3_hex {
+            return Err(format!(
+                "corrupción BLAKE3 en {}: esperado {}, actual {}",
+                rec.rel_path, rec.blake3_hex, actual_hex
+            ));
+        }
+        verified_blake3 += 1;
+
+        let dest = world_dir.join(safe_rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("CAS creando directorio destino: {}", e))?;
+        }
+        let tmp_dest = dest.with_extension("cas_tmp");
+        std::fs::write(&tmp_dest, &decoded)
+            .map_err(|e| format!("CAS escribiendo archivo restaurado: {}", e))?;
+        std::fs::rename(&tmp_dest, &dest)
+            .map_err(|e| format!("CAS renombrando archivo restaurado: {}", e))?;
+        restored_files.push(rec.rel_path.clone());
+    }
+
+    Ok(SurgicalRollbackReport {
+        snapshot_id: manifest.snapshot_id,
+        restored_files,
+        skipped_files,
+        verified_blake3,
+    })
+}
+
+#[cfg(test)]
+mod cas_tests {
+    use super::*;
+
+    #[test]
+    fn blake3_cas_deduplicates_and_performs_surgical_rollback() {
+        let base = std::env::temp_dir().join(format!("bdr_cas_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let wdir = base.join("world");
+        let cas = base.join("cas");
+        std::fs::create_dir_all(wdir.join("players")).unwrap();
+        std::fs::write(wdir.join("level.dat"), b"ORIG_LEVEL").unwrap();
+        std::fs::write(wdir.join("players").join("Alex.json"), b"{\"hp\":20}").unwrap();
+
+        let m1 = create_cas_backup(&wdir, &cas, "snap1").unwrap();
+        assert_eq!(m1.new_blobs_written, 2);
+        assert_eq!(m1.reused_blobs, 0);
+
+        // Cambiar solo Alex.json; level.dat se deduplica
+        std::fs::write(wdir.join("players").join("Alex.json"), b"{\"hp\":2}").unwrap();
+        std::fs::write(wdir.join("level.dat"), b"MOD_LEVEL").unwrap();
+        let m2 = create_cas_backup(&wdir, &cas, "snap2").unwrap();
+        assert_eq!(m2.new_blobs_written, 2);
+
+        // Otro backup sin cambios -> 100% deduplicado
+        let m3 = create_cas_backup(&wdir, &cas, "snap3").unwrap();
+        assert_eq!(m3.new_blobs_written, 0);
+        assert_eq!(m3.reused_blobs, 2);
+
+        // Rollback quirúrgico SOLO de players/ -> restaura Alex.json a hp:20 pero preserva MOD_LEVEL
+        let rep = surgical_rollback(&cas, &m1.snapshot_id, &wdir, &["players/"]).unwrap();
+        assert_eq!(rep.verified_blake3, 1);
+        assert_eq!(rep.skipped_files, 1);
+        assert_eq!(
+            std::fs::read(wdir.join("players").join("Alex.json")).unwrap(),
+            b"{\"hp\":20}"
+        );
+        assert_eq!(std::fs::read(wdir.join("level.dat")).unwrap(), b"MOD_LEVEL");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

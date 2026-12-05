@@ -8,7 +8,8 @@ param(
     [string]$Device = "emulator-5554",
     [string]$UdpBridge = "$env:TEMP\opencode\udpbridge\target\x86_64-linux-android\release\udpbridge",
     [switch]$SkipMinecraft,
-    [switch]$NoRelay
+    [switch]$NoRelay,
+    [switch]$RunQaHarness
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,6 +20,17 @@ $adb = Join-Path $sdk "platform-tools\adb.exe"
 $emulator = Join-Path $sdk "emulator\emulator.exe"
 
 if (-not (Test-Path $adb)) { throw "No se encontro adb.exe en $adb" }
+
+if ($RunQaHarness) {
+    $rustCore = Join-Path $repo "rust-core"
+    Write-Host "[0/5] Ejecutando QA Harness NDJSON (Olas 36-38)..."
+    Push-Location $rustCore
+    try {
+        cargo run --bin qa_harness
+    } finally {
+        Pop-Location
+    }
+}
 
 # 1. Asegurar emulador encendido y booteado
 $online = (& $adb devices 2>$null) | Select-String "^\s*$Device\s+device\b"

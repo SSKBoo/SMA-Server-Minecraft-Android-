@@ -818,3 +818,239 @@ mod tests {
         assert_eq!(mid.sonic_boom_damage, 10.0);
     }
 }
+
+#[derive(Clone, Debug, Default)]
+pub struct BossTickOutcome {
+    pub moved: Vec<(u64, f32, f32, f32)>,
+    pub dragon_breath_positions: Vec<(f32, f32, f32)>,
+    pub wither_explosions: Vec<(u64, f32, f32, f32)>,
+    pub wither_skulls: Vec<(u64, f32, f32, f32)>,
+    pub warden_attacks: Vec<(u64, bool, f32, f32)>, // (warden_id, apply_darkness, melee_dmg, sonic_dmg)
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BossDamageOutcome {
+    pub hit: bool,
+    pub killed: bool,
+    pub xp: u32,
+    pub drop_item: Option<(i32, u16)>,
+    pub open_end_portal: bool,
+    pub dragon_egg_drop: bool,
+    pub boss_bar_remove_id: Option<u64>,
+}
+
+impl BossWorld {
+    pub fn step_dimension_with_outcome(
+        &mut self,
+        dim: DimensionId,
+        player_pos: (f32, f32, f32),
+    ) -> BossTickOutcome {
+        let mut out = BossTickOutcome::default();
+        if dim == DimensionId::TheEnd {
+            if let Some(d) = &mut self.dragon {
+                let d_out = d.step(player_pos);
+                if d.phase != EnderDragonPhase::Dead {
+                    out.moved.push((d.runtime_id, d.x, d.y, d.z));
+                    if d_out.breath_active {
+                        out.dragon_breath_positions.push((d.x, d.y - 1.0, d.z));
+                    }
+                }
+            }
+        }
+        for w in self.withers.values_mut() {
+            let w_out = w.step(player_pos);
+            if w.phase != WitherPhase::Dead {
+                out.moved.push((w.runtime_id, w.x, w.y, w.z));
+                if w_out.initial_explosion {
+                    out.wither_explosions.push((w.runtime_id, w.x, w.y, w.z));
+                }
+                if w_out.fired_skull_with_wither {
+                    out.wither_skulls.push((w.runtime_id, w.x, w.y, w.z));
+                }
+            }
+        }
+        for w in self.wardens.values_mut() {
+            let w_out = w.step(player_pos);
+            if w.alive {
+                out.moved.push((w.runtime_id, w.x, w.y, w.z));
+                if w_out.apply_darkness || w_out.melee_damage > 0.0 || w_out.sonic_boom_damage > 0.0
+                {
+                    out.warden_attacks.push((
+                        w.runtime_id,
+                        w_out.apply_darkness,
+                        w_out.melee_damage,
+                        w_out.sonic_boom_damage,
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn damage_by_runtime_id(
+        &mut self,
+        runtime_id: u64,
+        amount: f32,
+        is_projectile: bool,
+        end_store: Option<&mut ChunkStore>,
+    ) -> BossDamageOutcome {
+        if let Some(d) = &mut self.dragon {
+            if let Some(c) = d
+                .crystals
+                .iter_mut()
+                .find(|c| c.id == runtime_id && c.alive)
+            {
+                c.alive = false;
+                if d.phase != EnderDragonPhase::Dead {
+                    d.hp = (d.hp - 10.0).max(1.0);
+                }
+                return BossDamageOutcome {
+                    hit: true,
+                    killed: true,
+                    boss_bar_remove_id: Some(runtime_id),
+                    ..Default::default()
+                };
+            }
+            if d.runtime_id == runtime_id {
+                if let Some(def) = d.damage(amount) {
+                    if def.open_exit_portal {
+                        if let Some(store) = end_store {
+                            open_end_exit_portal(store, def.drop_egg);
+                        }
+                    }
+                    return BossDamageOutcome {
+                        hit: true,
+                        killed: true,
+                        xp: def.xp,
+                        drop_item: None,
+                        open_end_portal: def.open_exit_portal,
+                        dragon_egg_drop: def.drop_egg,
+                        boss_bar_remove_id: Some(runtime_id),
+                    };
+                }
+                return BossDamageOutcome {
+                    hit: true,
+                    ..Default::default()
+                };
+            }
+        }
+        if let Some(w) = self.withers.get_mut(&runtime_id) {
+            let res = w.damage(amount, is_projectile);
+            let killed = res.killed_drop_nether_star;
+            if killed {
+                self.withers.remove(&runtime_id);
+            }
+            return BossDamageOutcome {
+                hit: res.applied_damage > 0.0 || res.blocked_by_armor,
+                killed,
+                xp: res.xp,
+                drop_item: if killed {
+                    Some((crate::item_catalog::ITEM_NETHER_STAR, 1))
+                } else {
+                    None
+                },
+                boss_bar_remove_id: if killed { Some(runtime_id) } else { None },
+                ..Default::default()
+            };
+        }
+        if let Some(w) = self.wardens.get_mut(&runtime_id) {
+            let killed = w.damage(amount);
+            if killed {
+                self.wardens.remove(&runtime_id);
+            }
+            return BossDamageOutcome {
+                hit: true,
+                killed,
+                xp: if killed { 5 } else { 0 },
+                drop_item: if killed {
+                    Some((crate::item_catalog::ITEM_SCULK_CATALYST, 1))
+                } else {
+                    None
+                },
+                boss_bar_remove_id: if killed { Some(runtime_id) } else { None },
+                ..Default::default()
+            };
+        }
+        BossDamageOutcome::default()
+    }
+}
+
+fn encode_varuint32_b(mut v: u32, out: &mut Vec<u8>) {
+    loop {
+        let mut b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn encode_varint64_b(v: i64, out: &mut Vec<u8>) {
+    let mut z = ((v << 1) ^ (v >> 63)) as u64;
+    loop {
+        let mut b = (z & 0x7f) as u8;
+        z >>= 7;
+        if z != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if z == 0 {
+            break;
+        }
+    }
+}
+
+/// Construye `BossEventPacket` (0x4a / 74): action `0=Add`, `2=Remove`, `4=HealthPercentage`.
+pub fn build_v2225_boss_event_bytes(
+    boss_entity_id: i64,
+    action: u8,
+    title: &str,
+    health_pct: f32,
+) -> bytes::Bytes {
+    let mut raw = Vec::with_capacity(32 + title.len());
+    encode_varuint32_b(0x4a, &mut raw); // BossEvent (74)
+    encode_varint64_b(boss_entity_id, &mut raw);
+    encode_varuint32_b(u32::from(action), &mut raw);
+    match action {
+        0 => {
+            encode_varuint32_b(title.len() as u32, &mut raw);
+            raw.extend_from_slice(title.as_bytes());
+            raw.extend_from_slice(&health_pct.clamp(0.0, 1.0).to_le_bytes());
+            raw.extend_from_slice(&0u16.to_le_bytes()); // darken_screen
+            encode_varuint32_b(5, &mut raw); // purple color
+            encode_varuint32_b(0, &mut raw); // overlay
+        }
+        4 => {
+            raw.extend_from_slice(&health_pct.clamp(0.0, 1.0).to_le_bytes());
+        }
+        _ => {}
+    }
+    bytes::Bytes::from(raw)
+}
+
+#[cfg(test)]
+mod ola34_boss_tests {
+    use super::*;
+
+    #[test]
+    fn boss_world_unified_damage_outcomes_and_boss_event_packet_work() {
+        let mut bw = BossWorld::new();
+        let w = bw.spawn_wither(0.0, 66.0, 0.0).unwrap();
+        let pkt = build_v2225_boss_event_bytes(w.runtime_id as i64, 0, "Wither", 1.0);
+        assert_eq!(pkt[0], 0x4a);
+
+        // Force active state to test combat damage & nether_star drop
+        bw.withers.get_mut(&w.runtime_id).unwrap().phase = WitherPhase::Active;
+        let out = bw.damage_by_runtime_id(w.runtime_id, 500.0, false, None);
+        assert!(out.killed);
+        assert_eq!(
+            out.drop_item,
+            Some((crate::item_catalog::ITEM_NETHER_STAR, 1))
+        );
+        assert_eq!(out.boss_bar_remove_id, Some(w.runtime_id));
+    }
+}

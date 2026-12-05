@@ -1,3 +1,4 @@
+use crate::item_catalog::*;
 use crate::world::ChunkStore;
 use bytes::Bytes;
 use std::collections::{HashMap, HashSet};
@@ -49,32 +50,53 @@ impl MobEntity {
                 | "minecraft:breeze"
                 | "minecraft:bogged"
                 | "minecraft:phantom"
+                | "minecraft:drowned"
+                | "minecraft:creaking"
+                | "minecraft:magma_cube"
+                | "minecraft:hoglin"
+        )
+    }
+
+    pub fn is_aquatic(&self) -> bool {
+        matches!(
+            self.entity_type.as_str(),
+            "minecraft:dolphin"
+                | "minecraft:squid"
+                | "minecraft:glow_squid"
+                | "minecraft:cod"
+                | "minecraft:salmon"
+                | "minecraft:tropical_fish"
+                | "minecraft:pufferfish"
+                | "minecraft:turtle"
+                | "minecraft:drowned"
+                | "minecraft:guardian"
+                | "minecraft:elder_guardian"
         )
     }
 
     pub fn is_hostile_at(&self, world_time: i32) -> bool {
         match self.entity_type.as_str() {
             "minecraft:spider" => (13_000..=23_000).contains(&world_time.rem_euclid(24_000)),
-            "minecraft:enderman" | "minecraft:piglin" => false,
+            "minecraft:enderman" | "minecraft:piglin" | "minecraft:dolphin" => false,
             _ => self.is_hostile(),
         }
     }
 
     pub fn attack_damage(&self) -> f32 {
         match self.entity_type.as_str() {
-            "minecraft:zombie" => 3.0,
+            "minecraft:zombie" | "minecraft:drowned" | "minecraft:creaking" => 3.0,
             "minecraft:skeleton" | "minecraft:spider" => 2.0,
             "minecraft:enderman" => 7.0,
             "minecraft:blaze" => 5.0,
-            "minecraft:ghast" => 6.0,
+            "minecraft:ghast" | "minecraft:hoglin" => 6.0,
             "minecraft:wither_skeleton" => 8.0,
-            "minecraft:shulker" | "minecraft:wolf" => 4.0,
+            "minecraft:shulker" | "minecraft:wolf" | "minecraft:magma_cube" => 4.0,
             "minecraft:pillager" | "minecraft:bogged" => 4.0,
             "minecraft:vindicator" => 9.0,
             "minecraft:evoker" | "minecraft:guardian" => 6.0,
             "minecraft:ravager" => 12.0,
             "minecraft:elder_guardian" => 8.0,
-            "minecraft:breeze" => 3.0,
+            "minecraft:breeze" | "minecraft:dolphin" => 3.0,
             "minecraft:phantom" => 6.0,
             _ => 0.0,
         }
@@ -109,6 +131,14 @@ pub struct MobAttackEvent {
     pub damage: f32,
 }
 
+#[derive(Debug, Clone)]
+pub struct MobRangedShot {
+    pub shooter_id: u64,
+    pub kind: &'static str,
+    pub origin: (f32, f32, f32),
+    pub vel: (f32, f32, f32),
+}
+
 #[derive(Debug, Default)]
 pub struct MobTickResult {
     pub moved: Vec<MobEntity>,
@@ -117,6 +147,7 @@ pub struct MobTickResult {
     pub died_mobs: Vec<MobEntity>,
     pub spawned_mobs: Vec<MobEntity>,
     pub explosions: Vec<CreeperExplosion>,
+    pub ranged_shots: Vec<MobRangedShot>,
 }
 
 #[derive(Debug, Default)]
@@ -129,6 +160,9 @@ pub struct EntityWorld {
     breed_cooldown: HashMap<u64, u16>,
     tamed_by: HashMap<u64, String>,
     saddled: HashSet<u64>,
+    charged_creepers: HashSet<u64>,
+    enderman_aggro: HashSet<u64>,
+    player_looks: HashMap<SocketAddr, (f32, f32, f32)>,
     path_cache: crate::pathfinding::PathCache,
 }
 
@@ -148,8 +182,62 @@ impl EntityWorld {
             breed_cooldown: HashMap::new(),
             tamed_by: HashMap::new(),
             saddled: HashSet::new(),
+            charged_creepers: HashSet::new(),
+            player_looks: HashMap::new(),
+            enderman_aggro: HashSet::new(),
             path_cache: crate::pathfinding::PathCache::default(),
         }
+    }
+
+    pub fn remove(&mut self, runtime_id: u64) -> bool {
+        self.creeper_fuses.remove(&runtime_id);
+        self.love_ticks.remove(&runtime_id);
+        self.baby_ticks.remove(&runtime_id);
+        self.breed_cooldown.remove(&runtime_id);
+        self.tamed_by.remove(&runtime_id);
+        self.saddled.remove(&runtime_id);
+        self.entities.remove(&runtime_id).is_some()
+    }
+
+    pub fn set_player_look(&mut self, addr: SocketAddr, look_dir: (f32, f32, f32)) {
+        self.player_looks.insert(addr, look_dir);
+    }
+
+    pub fn charge_creeper(&mut self, runtime_id: u64) -> bool {
+        if self
+            .entities
+            .get(&runtime_id)
+            .is_some_and(|m| m.entity_type == "minecraft:creeper")
+        {
+            self.charged_creepers.insert(runtime_id);
+            return true;
+        }
+        false
+    }
+
+    pub fn is_charged_creeper(&self, runtime_id: u64) -> bool {
+        self.charged_creepers.contains(&runtime_id)
+    }
+
+    pub fn charge_creepers_near(&mut self, x: f32, y: f32, z: f32, radius: f32) -> usize {
+        let r2 = radius * radius;
+        let ids: Vec<u64> = self
+            .entities
+            .values()
+            .filter(|m| m.entity_type == "minecraft:creeper")
+            .filter(|m| {
+                let dx = m.x - x;
+                let dy = m.y - y;
+                let dz = m.z - z;
+                dx * dx + dy * dy + dz * dz <= r2
+            })
+            .map(|m| m.runtime_id)
+            .collect();
+        let count = ids.len();
+        for id in ids {
+            self.charged_creepers.insert(id);
+        }
+        count
     }
 
     pub fn spawn_mob(&mut self, entity_type: &str, x: f32, y: f32, z: f32) -> Option<MobEntity> {
@@ -162,20 +250,38 @@ impl EntityWorld {
         let id = self.next_id;
         self.next_id += 1;
         let max_hp = match entity_type {
-            "minecraft:cow" | "minecraft:pig" => 10.0,
-            "minecraft:sheep" | "minecraft:wolf" => 8.0,
+            "minecraft:cod"
+            | "minecraft:salmon"
+            | "minecraft:tropical_fish"
+            | "minecraft:pufferfish" => 3.0,
             "minecraft:chicken" => 4.0,
-            "minecraft:ghast" => 10.0,
-            "minecraft:spider" | "minecraft:piglin" => 16.0,
+            "minecraft:sheep" | "minecraft:wolf" => 8.0,
+            "minecraft:cow"
+            | "minecraft:pig"
+            | "minecraft:mooshroom"
+            | "minecraft:dolphin"
+            | "minecraft:squid"
+            | "minecraft:glow_squid"
+            | "minecraft:fox"
+            | "minecraft:frog"
+            | "minecraft:cat"
+            | "minecraft:ghast" => 10.0,
+            "minecraft:spider" | "minecraft:piglin" | "minecraft:magma_cube" => 16.0,
             "minecraft:horse" => 22.0,
-            "minecraft:shulker" => 30.0,
-            "minecraft:enderman" => 40.0,
+            "minecraft:pillager" | "minecraft:vindicator" | "minecraft:evoker" => 24.0,
+            "minecraft:shulker" | "minecraft:turtle" => 30.0,
+            "minecraft:enderman" | "minecraft:hoglin" => 40.0,
+            "minecraft:iron_golem" | "minecraft:ravager" => 100.0,
             "minecraft:zombie"
+            | "minecraft:zombie_villager"
             | "minecraft:skeleton"
             | "minecraft:creeper"
             | "minecraft:villager"
             | "minecraft:blaze"
-            | "minecraft:wither_skeleton" => 20.0,
+            | "minecraft:wither_skeleton"
+            | "minecraft:drowned"
+            | "minecraft:creaking"
+            | "minecraft:strider" => 20.0,
             _ => 20.0,
         };
         let mob = MobEntity {
@@ -214,6 +320,30 @@ impl EntityWorld {
         self.entities.get(&runtime_id).cloned()
     }
 
+    pub fn step_toward_target(
+        &mut self,
+        runtime_id: u64,
+        tx: f32,
+        ty: f32,
+        tz: f32,
+        speed: f32,
+    ) -> Option<MobEntity> {
+        let m = self.entities.get_mut(&runtime_id)?;
+        let dx = tx - m.x;
+        let dz = tz - m.z;
+        let dist = (dx * dx + dz * dz).sqrt();
+        if dist > 0.5 {
+            let step = speed.min(dist);
+            m.x += (dx / dist) * step;
+            m.y += (ty - m.y).clamp(-0.5, 0.5);
+            m.z += (dz / dist) * step;
+            m.yaw = dz.atan2(dx).to_degrees();
+            Some(m.clone())
+        } else {
+            None
+        }
+    }
+
     /// Aplica daño a una entidad respetando `invuln_ticks`; devuelve `(entidad_murió, salud_restante)`.
     pub fn damage_mob(&mut self, runtime_id: u64, amount: f32) -> Option<(bool, f32)> {
         self.damage_mob_with_store(runtime_id, amount, None)
@@ -241,6 +371,7 @@ impl EntityWorld {
         if dead {
             self.entities.remove(&runtime_id);
             self.creeper_fuses.remove(&runtime_id);
+            self.charged_creepers.remove(&runtime_id);
             self.love_ticks.remove(&runtime_id);
             self.path_cache.remove_mob(runtime_id);
         } else if is_enderman {
@@ -368,12 +499,36 @@ impl EntityWorld {
         true
     }
 
+    pub fn tame_cat(&mut self, runtime_id: u64, owner: &str) -> bool {
+        let Some(mob) = self.entities.get(&runtime_id) else {
+            return false;
+        };
+        if mob.entity_type != "minecraft:cat" {
+            return false;
+        }
+        self.tamed_by.insert(runtime_id, owner.to_string());
+        true
+    }
+
+    pub fn cure_zombie_villager_mob(&mut self, runtime_id: u64) -> Option<MobEntity> {
+        let m = self.entities.get(&runtime_id)?.clone();
+        if m.entity_type != "minecraft:zombie_villager" {
+            return None;
+        }
+        self.entities.remove(&runtime_id);
+        self.spawn_mob("minecraft:villager", m.x, m.y, m.z)
+    }
+
     pub fn tamed_owner(&self, runtime_id: u64) -> Option<&str> {
         self.tamed_by.get(&runtime_id).map(String::as_str)
     }
 
     pub fn is_saddled(&self, runtime_id: u64) -> bool {
         self.saddled.contains(&runtime_id)
+    }
+
+    pub fn is_enderman_aggro(&self, runtime_id: u64) -> bool {
+        self.enderman_aggro.contains(&runtime_id)
     }
 
     /// Trueque con Piglin usando `gold_ingot`: devuelve `(item_network_id, count)`.
@@ -383,12 +538,12 @@ impl EntityWorld {
             return None;
         }
         let table = [
-            (368, 2), // ender_pearl
-            (49, 1),  // obsidian
-            (505, 2), // crying_obsidian
-            (385, 1), // fire_charge
-            (88, 4),  // soul_sand
-            (348, 4), // glowstone_dust
+            (ITEM_ENDER_PEARL, 2),
+            (ITEM_OBSIDIAN, 1),
+            (ITEM_CRYING_OBSIDIAN, 2),
+            (ITEM_FIRE_CHARGE, 1),
+            (ITEM_SOUL_SAND, 4),
+            (ITEM_GLOWSTONE_DUST, 4),
         ];
         Some(table[(roll as usize) % table.len()])
     }
@@ -514,6 +669,7 @@ impl EntityWorld {
         let mut dead_ids = Vec::new();
         let mut exploded_creepers: Vec<(u64, f32, f32, f32)> = Vec::new();
         let mut enderman_to_tp: Vec<u64> = Vec::new();
+        let player_looks_snap = self.player_looks.clone();
         let mob_ids: Vec<u64> = self.entities.keys().copied().collect();
         for mob_id in mob_ids {
             let Some(mob) = self.entities.get_mut(&mob_id) else {
@@ -527,6 +683,73 @@ impl EntityWorld {
             }
             if let Some(lt) = self.love_ticks.get_mut(&mob_id) {
                 *lt = lt.saturating_sub(1);
+            }
+
+            // Ola 32 · El Creaking se congela si algún jugador vivo cercano lo está mirando.
+            if mob.entity_type == "minecraft:creaking" {
+                let is_watched = players.iter().any(|&(addr, px, py, pz, dead)| {
+                    if dead {
+                        return false;
+                    }
+                    let Some(&(lx, ly, lz)) = player_looks_snap.get(&addr) else {
+                        return false;
+                    };
+                    let dx = mob.x - px;
+                    let dy = (mob.y + 1.2) - (py + 1.6);
+                    let dz = mob.z - pz;
+                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                    if dist > 20.0 || dist < 0.01 {
+                        return false;
+                    }
+                    let look_len = (lx * lx + ly * ly + lz * lz).sqrt().max(0.001);
+                    let dot = (dx * lx + dy * ly + dz * lz) / (dist * look_len);
+                    dot > 0.45
+                });
+                if is_watched {
+                    continue;
+                }
+            }
+
+            // Ola 31 · IA de nado para fauna marina y drowned en agua.
+            if mob.is_aquatic() && !mob.is_hostile_at(world_time) {
+                let ft = shared_fluid_table();
+                let bx = mob.x.floor() as i32;
+                let by = mob.y.floor() as i32;
+                let bz = mob.z.floor() as i32;
+                let in_water = matches!(
+                    ft.classify(store.get_block(bx, by, bz)),
+                    Some((crate::fluids::FluidKind::Water, _))
+                );
+                if in_water && (tick + mob.tick_phase).is_multiple_of(8) {
+                    let angle =
+                        ((tick + mob.tick_phase * 13) % 360) as f32 * std::f32::consts::PI / 180.0;
+                    let nx = mob.x + angle.cos() * 0.45;
+                    let nz = mob.z + angle.sin() * 0.45;
+                    let nbx = nx.floor() as i32;
+                    let nbz = nz.floor() as i32;
+                    if matches!(
+                        ft.classify(store.get_block(nbx, by, nbz)),
+                        Some((crate::fluids::FluidKind::Water, _))
+                    ) {
+                        mob.x = nx;
+                        mob.z = nz;
+                        let bob = if (tick / 16 + mob.tick_phase).is_multiple_of(2) {
+                            0.15
+                        } else {
+                            -0.15
+                        };
+                        let nby = (mob.y + bob).floor() as i32;
+                        if matches!(
+                            ft.classify(store.get_block(nbx, nby, nbz)),
+                            Some((crate::fluids::FluidKind::Water, _))
+                        ) {
+                            mob.y += bob;
+                        }
+                        mob.yaw = angle.to_degrees();
+                        res.moved.push(mob.clone());
+                    }
+                }
+                continue;
             }
 
             if mob.entity_type == "minecraft:enderman" {
@@ -546,34 +769,68 @@ impl EntityWorld {
                             && blk != store.air_id()
                             && !store.is_solid(bx, in_water_y, bz));
                 if in_water {
+                    self.enderman_aggro.remove(&mob_id);
                     enderman_to_tp.push(mob_id);
                     continue;
                 }
+                let looked_at = players.iter().any(|&(addr, px, py, pz, dead)| {
+                    if dead {
+                        return false;
+                    }
+                    let Some(&(lx, ly, lz)) = player_looks_snap.get(&addr) else {
+                        return false;
+                    };
+                    let dx = mob.x - px;
+                    let dy = (mob.y + 2.4) - (py + 1.62);
+                    let dz = mob.z - pz;
+                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                    if dist > 24.0 || dist < 0.01 {
+                        return false;
+                    }
+                    let look_len = (lx * lx + ly * ly + lz * lz).sqrt().max(0.001);
+                    ((dx * lx + dy * ly + dz * lz) / (dist * look_len)) > 0.96
+                });
+                if looked_at {
+                    self.enderman_aggro.insert(mob_id);
+                }
             }
 
-            if mob.is_hostile_at(world_time) {
-                // 2. Quemadura solar diurna (solo zombie/skeleton, world_time < 12000 sin techo sólido).
+            let is_enderman_aggro =
+                mob.entity_type == "minecraft:enderman" && self.enderman_aggro.contains(&mob_id);
+            if mob.is_hostile_at(world_time) || is_enderman_aggro {
+                // 2. Quemadura solar diurna (solo zombie/skeleton/drowned, world_time < 12000 sin techo sólido ni agua).
                 if matches!(
                     mob.entity_type.as_str(),
-                    "minecraft:zombie" | "minecraft:skeleton"
+                    "minecraft:zombie" | "minecraft:skeleton" | "minecraft:drowned"
                 ) && world_time < 12000
                     && !Self::has_solid_roof(store, mob.x, mob.y, mob.z)
                 {
-                    mob.burn_ticks = mob.burn_ticks.saturating_add(1);
-                    if mob.burn_ticks >= SUNLIGHT_BURN_INTERVAL_TICKS {
-                        mob.burn_ticks = 0;
-                        mob.health = (mob.health - 1.0).max(0.0);
-                        res.hurt_ids.push(mob.runtime_id);
-                        if mob.health <= 0.0 {
-                            dead_ids.push(mob.runtime_id);
-                            continue;
+                    let ft = shared_fluid_table();
+                    let in_water = matches!(
+                        ft.classify(store.get_block(
+                            mob.x.floor() as i32,
+                            mob.y.floor() as i32,
+                            mob.z.floor() as i32
+                        )),
+                        Some((crate::fluids::FluidKind::Water, _))
+                    );
+                    if !in_water {
+                        mob.burn_ticks = mob.burn_ticks.saturating_add(1);
+                        if mob.burn_ticks >= SUNLIGHT_BURN_INTERVAL_TICKS {
+                            mob.burn_ticks = 0;
+                            mob.health = (mob.health - 1.0).max(0.0);
+                            res.hurt_ids.push(mob.runtime_id);
+                            if mob.health <= 0.0 {
+                                dead_ids.push(mob.runtime_id);
+                                continue;
+                            }
                         }
                     }
                 } else {
                     mob.burn_ticks = 0;
                 }
 
-                // 3. Persecución (con A* acotado + fallback lineal), fuse de Creeper y ataque melee.
+                // 3. Persecución (con A* acotado + fallback lineal), fuse de Creeper, ataque a distancia y melee.
                 let nearest = players
                     .iter()
                     .filter(|p| !p.4)
@@ -586,6 +843,28 @@ impl EntityWorld {
                     .min_by(|a, b| a.4.total_cmp(&b.4));
 
                 if let Some((taddr, px, py, pz, dist)) = nearest {
+                    let ranged_kind = match mob.entity_type.as_str() {
+                        "minecraft:skeleton" | "minecraft:bogged" => Some("arrow"),
+                        "minecraft:pillager" => Some("crossbow_bolt"),
+                        "minecraft:blaze" | "minecraft:ghast" => Some("fireball"),
+                        _ => None,
+                    };
+                    if let Some(rk) = ranged_kind {
+                        if dist >= 3.5 && dist <= 16.0 && mob.attack_cooldown == 0 {
+                            let dx = px - mob.x;
+                            let dy = (py + 1.0) - (mob.y + 1.4);
+                            let dz = pz - mob.z;
+                            let d3 = (dx * dx + dy * dy + dz * dz).sqrt().max(0.001);
+                            let spd = if rk == "fireball" { 0.85 } else { 1.35 };
+                            mob.attack_cooldown = if rk == "fireball" { 35 } else { 30 };
+                            res.ranged_shots.push(MobRangedShot {
+                                shooter_id: mob.runtime_id,
+                                kind: rk,
+                                origin: (mob.x, mob.y + 1.4, mob.z),
+                                vel: ((dx / d3) * spd, (dy / d3) * spd + 0.08, (dz / d3) * spd),
+                            });
+                        }
+                    }
                     if mob.entity_type == "minecraft:creeper" {
                         if dist <= 3.0 {
                             let fuse = self.creeper_fuses.entry(mob_id).or_insert(30);
@@ -645,6 +924,7 @@ impl EntityWorld {
                         }
                     }
                     if mob.entity_type != "minecraft:creeper"
+                        && ranged_kind.is_none()
                         && dist <= HOSTILE_ATTACK_RANGE
                         && (py - mob.y).abs() <= 2.5
                         && mob.attack_cooldown == 0
@@ -681,19 +961,21 @@ impl EntityWorld {
         let bedrock_hash = crate::redstone::block_state_hash_nbtx_props("minecraft:bedrock", &[]);
         let obsidian_hash = shared_fluid_table().obsidian_id;
         for (cid, cx, cy, cz) in exploded_creepers {
+            let is_charged = self.charged_creepers.remove(&cid);
             self.creeper_fuses.remove(&cid);
             self.path_cache.remove_mob(cid);
             if let Some(m) = self.entities.remove(&cid) {
                 res.died_mobs.push(m);
             }
-            let radius = 3.0f32;
+            let radius = if is_charged { 6.0f32 } else { 3.0f32 };
+            let r_i = radius.ceil() as i32;
             let mut destroyed = Vec::new();
             let bx0 = cx.floor() as i32;
             let by0 = cy.floor() as i32;
             let bz0 = cz.floor() as i32;
-            for dx in -3..=3 {
-                for dy in -2..=3 {
-                    for dz in -3..=3 {
+            for dx in -r_i..=r_i {
+                for dy in -2..=r_i {
+                    for dz in -r_i..=r_i {
                         if ((dx * dx + dy * dy + dz * dz) as f32).sqrt() <= radius {
                             let by = by0 + dy;
                             if by > -64 && store.is_solid(bx0 + dx, by, bz0 + dz) {
@@ -733,6 +1015,7 @@ impl EntityWorld {
 
         for id in dead_ids {
             self.creeper_fuses.remove(&id);
+            self.charged_creepers.remove(&id);
             self.love_ticks.remove(&id);
             self.path_cache.remove_mob(id);
             if let Some(m) = self.entities.remove(&id) {
@@ -740,6 +1023,146 @@ impl EntityWorld {
             }
         }
         res
+    }
+
+    /// Spawner natural por bioma, luz, agua y dimensión (Olas 31 y 32).
+    pub fn step_natural_spawning(
+        &mut self,
+        tick: u64,
+        world_time: i32,
+        dim: crate::dimensions::DimensionId,
+        seed: i64,
+        store: &ChunkStore,
+        players: &[(SocketAddr, f32, f32, f32, bool)],
+    ) -> Vec<MobEntity> {
+        let mut spawned = Vec::new();
+        if !(tick % 80 == 0) || players.is_empty() || self.entities.len() >= MAX_ENTITIES {
+            return spawned;
+        }
+        let Some(&(_, px, py, pz, _)) = players.iter().find(|p| !p.4) else {
+            return spawned;
+        };
+        let angle = ((tick.wrapping_mul(53)) % 360) as f32 * std::f32::consts::PI / 180.0;
+        let dist = 12.0 + ((tick / 80) % 14) as f32;
+        let sx = (px + angle.cos() * dist).floor() + 0.5;
+        let sz = (pz + angle.sin() * dist).floor() + 0.5;
+        let bx = sx.floor() as i32;
+        let bz = sz.floor() as i32;
+        let ft = shared_fluid_table();
+
+        let kind_opt: Option<(&str, f32)> = match dim {
+            crate::dimensions::DimensionId::Nether => {
+                let nb = crate::dimensions::nether_biome_at(seed, bx, bz);
+                let sy = Self::resolve_step_y(store, sx, py, sz).unwrap_or(64.0);
+                let k = match nb {
+                    crate::dimensions::NetherBiome::CrimsonForest => {
+                        if (tick % 160 == 0) {
+                            "minecraft:hoglin"
+                        } else {
+                            "minecraft:piglin"
+                        }
+                    }
+                    crate::dimensions::NetherBiome::BasaltDeltas => "minecraft:magma_cube",
+                    crate::dimensions::NetherBiome::SoulSandValley => "minecraft:skeleton",
+                    crate::dimensions::NetherBiome::WarpedForest => "minecraft:enderman",
+                    crate::dimensions::NetherBiome::NetherWastes => {
+                        if (tick / (80) % 3 == 0) {
+                            "minecraft:ghast"
+                        } else {
+                            "minecraft:piglin"
+                        }
+                    }
+                };
+                Some((k, sy))
+            }
+            crate::dimensions::DimensionId::TheEnd => {
+                let sy = Self::resolve_step_y(store, sx, py, sz).unwrap_or(64.0);
+                Some(("minecraft:enderman", sy))
+            }
+            crate::dimensions::DimensionId::Overworld => {
+                let biome = store.biome_at(bx, bz);
+                let is_night = (13_000..=23_000).contains(&world_time.rem_euclid(24_000));
+                if biome.is_ocean() {
+                    let wy = 56;
+                    if matches!(
+                        ft.classify(store.get_block(bx, wy, bz)),
+                        Some((crate::fluids::FluidKind::Water, _))
+                    ) {
+                        let k = match biome {
+                            crate::world::Biome::WarmOcean => match (tick / 80) % 3 {
+                                0 => "minecraft:tropical_fish",
+                                1 => "minecraft:pufferfish",
+                                _ => "minecraft:dolphin",
+                            },
+                            crate::world::Biome::ColdOcean | crate::world::Biome::FrozenOcean => {
+                                if (tick / (80) % 2 == 0) {
+                                    "minecraft:salmon"
+                                } else {
+                                    "minecraft:squid"
+                                }
+                            }
+                            crate::world::Biome::DeepOcean => {
+                                if is_night {
+                                    "minecraft:drowned"
+                                } else {
+                                    "minecraft:glow_squid"
+                                }
+                            }
+                            _ => {
+                                if (tick / (80) % 3 == 0) {
+                                    "minecraft:turtle"
+                                } else {
+                                    "minecraft:cod"
+                                }
+                            }
+                        };
+                        Some((k, wy as f32 + 0.5))
+                    } else {
+                        None
+                    }
+                } else {
+                    let sy = Self::resolve_step_y(store, sx, py, sz).unwrap_or(64.0);
+                    let light = crate::lighting::block_light_at(store, bx, sy.floor() as i32, bz);
+                    if biome == crate::world::Biome::MushroomFields {
+                        Some(("minecraft:mooshroom", sy))
+                    } else if biome == crate::world::Biome::PaleGarden && is_night && light <= 7 {
+                        Some(("minecraft:creaking", sy))
+                    } else if biome == crate::world::Biome::MangroveSwamp {
+                        if is_night && light <= 7 {
+                            Some(("minecraft:bogged", sy))
+                        } else {
+                            Some(("minecraft:frog", sy))
+                        }
+                    } else if biome == crate::world::Biome::Taiga && !is_night {
+                        Some(("minecraft:fox", sy))
+                    } else if !is_night && light >= 7 {
+                        let k = match (tick / 80) % 4 {
+                            0 => "minecraft:cow",
+                            1 => "minecraft:pig",
+                            2 => "minecraft:sheep",
+                            _ => "minecraft:chicken",
+                        };
+                        Some((k, sy))
+                    } else if is_night && light <= 7 {
+                        let k = match (tick / 80) % 3 {
+                            0 => "minecraft:zombie",
+                            1 => "minecraft:creeper",
+                            _ => "minecraft:spider",
+                        };
+                        Some((k, sy))
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+
+        if let Some((kind, sy)) = kind_opt {
+            if let Some(mob) = self.spawn_mob(kind, sx, sy, sz) {
+                spawned.push(mob);
+            }
+        }
+        spawned
     }
 }
 
@@ -840,24 +1263,73 @@ pub fn build_v2225_remove_actor_bytes(entity_unique_id: i64) -> Bytes {
 
 pub fn mob_cookable_drop(entity_type: &str, on_fire: bool) -> (i32, i32, u16) {
     match entity_type {
-        "minecraft:cow" => (if on_fire { 364 } else { 363 }, 0, 2),
-        "minecraft:pig" => (if on_fire { 320 } else { 319 }, 0, 2),
-        "minecraft:sheep" => (if on_fire { 424 } else { 423 }, 0, 1),
-        "minecraft:chicken" => (if on_fire { 366 } else { 365 }, 0, 1),
-        "minecraft:blaze" => (369, 0, 1),           // blaze_rod
-        "minecraft:ghast" => (370, 0, 1),           // ghast_tear
-        "minecraft:wither_skeleton" => (397, 0, 1), // wither_skeleton_skull
-        "minecraft:shulker" => (450, 0, 1),         // shulker_shell
-        _ => (367, 0, 1),                           // rotten_flesh / fallback
+        "minecraft:cow" => (if on_fire { ITEM_COOKED_BEEF } else { ITEM_BEEF }, 0, 2),
+        "minecraft:pig" => (
+            if on_fire {
+                ITEM_COOKED_PORKCHOP
+            } else {
+                ITEM_PORKCHOP
+            },
+            0,
+            2,
+        ),
+        "minecraft:sheep" => (
+            if on_fire {
+                ITEM_COOKED_MUTTON
+            } else {
+                ITEM_MUTTON
+            },
+            0,
+            1,
+        ),
+        "minecraft:chicken" => (
+            if on_fire {
+                ITEM_COOKED_CHICKEN
+            } else {
+                ITEM_CHICKEN
+            },
+            0,
+            1,
+        ),
+        "minecraft:cod" => (if on_fire { ITEM_COOKED_COD } else { ITEM_COD }, 0, 1),
+        "minecraft:salmon" => (
+            if on_fire {
+                ITEM_COOKED_SALMON
+            } else {
+                ITEM_SALMON
+            },
+            0,
+            1,
+        ),
+        "minecraft:blaze" => (ITEM_BLAZE_ROD, 0, 1),
+        "minecraft:ghast" => (ITEM_GHAST_TEAR, 0, 1),
+        "minecraft:wither_skeleton" => (ITEM_WITHER_SKELETON_SKULL, 0, 1),
+        "minecraft:shulker" => (ITEM_SHULKER_SHELL, 0, 1),
+        "minecraft:hoglin" => (
+            if on_fire {
+                ITEM_COOKED_PORKCHOP
+            } else {
+                ITEM_PORKCHOP
+            },
+            0,
+            2,
+        ),
+        _ => (ITEM_ROTTEN_FLESH, 0, 1),
     }
 }
 
 pub fn mob_special_drop(entity_type: &str) -> Option<(i32, u16)> {
     match entity_type {
-        "minecraft:evoker" => Some((449, 1)),  // totem_of_undying
-        "minecraft:phantom" => Some((470, 1)), // phantom_membrane
-        "minecraft:breeze" => Some((760, 1)),  // breeze_rod
-        "minecraft:guardian" | "minecraft:elder_guardian" => Some((409, 2)), // prismarine_shard
+        "minecraft:evoker" => Some((ITEM_TOTEM_OF_UNDYING, 1)),
+        "minecraft:phantom" => Some((ITEM_PHANTOM_MEMBRANE, 1)),
+        "minecraft:breeze" => Some((ITEM_BREEZE_ROD, 1)),
+        "minecraft:guardian" | "minecraft:elder_guardian" => Some((ITEM_PRISMARINE_SHARD, 2)),
+        "minecraft:drowned" => Some((ITEM_NAUTILUS_SHELL, 1)),
+        "minecraft:squid" => Some((ITEM_INK_SAC, 2)),
+        "minecraft:glow_squid" => Some((ITEM_GLOW_INK_SAC, 2)),
+        "minecraft:turtle" => Some((ITEM_TURTLE_SCUTE, 1)),
+        "minecraft:magma_cube" => Some((ITEM_MAGMA_CREAM, 1)),
+        "minecraft:creaking" => Some((ITEM_RESIN_CLUMP, 2)),
         _ => None,
     }
 }
@@ -1021,8 +1493,11 @@ mod tests {
             sh.attack_effect(),
             Some((crate::effects::EffectKind::Levitation, 200))
         );
-        assert_eq!(mob_cookable_drop("minecraft:cow", true).0, 364);
-        assert_eq!(mob_cookable_drop("minecraft:blaze", false).0, 369);
+        assert_eq!(mob_cookable_drop("minecraft:cow", true).0, ITEM_COOKED_BEEF);
+        assert_eq!(
+            mob_cookable_drop("minecraft:blaze", false).0,
+            ITEM_BLAZE_ROD
+        );
     }
 
     #[test]
@@ -1042,8 +1517,14 @@ mod tests {
         );
         let evoker = ew.spawn_mob("minecraft:evoker", 2.0, 64.0, 0.0).unwrap();
         assert!(evoker.is_hostile());
-        assert_eq!(mob_special_drop("minecraft:evoker"), Some((449, 1)));
-        assert_eq!(mob_special_drop("minecraft:phantom"), Some((470, 1)));
+        assert_eq!(
+            mob_special_drop("minecraft:evoker"),
+            Some((ITEM_TOTEM_OF_UNDYING, 1))
+        );
+        assert_eq!(
+            mob_special_drop("minecraft:phantom"),
+            Some((ITEM_PHANTOM_MEMBRANE, 1))
+        );
 
         assert!(!should_spawn_phantom(2, true));
         assert!(should_spawn_phantom(3, true));
@@ -1051,7 +1532,90 @@ mod tests {
         let imp = breeze_wind_charge_impulse((0.0, 0.0, 0.0), (0.0, 0.0, 3.0));
         assert!(imp.1 > 0.0 && imp.2 > 0.0);
 
-        let collected = allay_collect_same_item(264, &[(1, 264, 3), (2, 3, 5), (3, 264, 2)]);
+        let collected = allay_collect_same_item(
+            ITEM_COD,
+            &[(1, ITEM_COD, 3), (2, ITEM_DIRT, 5), (3, ITEM_COD, 2)],
+        );
         assert_eq!(collected, vec![1, 3]);
+    }
+
+    #[test]
+    fn ola31_32_marine_swimming_creaking_freeze_and_natural_spawner_work() {
+        let mut ew = EntityWorld::new();
+        let mut store = ChunkStore::flat_for_test(0, 1, 2);
+        let ft = crate::fluids::FluidTable::new();
+        let water_id = ft.state_id(crate::fluids::FluidKind::Water, 0);
+        for x in -4..=4 {
+            for z in -4..=4 {
+                for y in 62..=66 {
+                    store.set_block(x, y, z, water_id);
+                }
+            }
+        }
+        let dol = ew.spawn_mob("minecraft:dolphin", 0.5, 64.0, 0.5).unwrap();
+        assert!(dol.is_aquatic());
+        let swim_res = ew.tick_ai(8 - (dol.tick_phase % 8), 6000, &store, &[]);
+        assert!(swim_res
+            .moved
+            .iter()
+            .any(|m| m.runtime_id == dol.runtime_id));
+
+        // Creaking se congela cuando es observado por jugador
+        let addr: SocketAddr = "127.0.0.1:50099".parse().unwrap();
+        ew.set_player_look(addr, (1.0, 0.0, 0.0));
+        let crk = ew.spawn_mob("minecraft:creaking", 8.5, 64.0, 0.5).unwrap();
+        let frozen_res = ew.tick_ai(1, 14000, &store, &[(addr, 0.5, 64.0, 0.5, false)]);
+        assert!(!frozen_res
+            .moved
+            .iter()
+            .any(|m| m.runtime_id == crk.runtime_id));
+        ew.set_player_look(addr, (-1.0, 0.0, 0.0));
+        let chase_res = ew.tick_ai(2, 14000, &store, &[(addr, 0.5, 64.0, 0.5, false)]);
+        assert!(chase_res
+            .moved
+            .iter()
+            .any(|m| m.runtime_id == crk.runtime_id));
+
+        // Charged creeper
+        let cp = ew.spawn_mob("minecraft:creeper", 2.0, 64.0, 2.0).unwrap();
+        assert!(ew.charge_creeper(cp.runtime_id));
+        assert!(ew.is_charged_creeper(cp.runtime_id));
+
+        // Natural spawner en Nether
+        let nether_store = ChunkStore::new(
+            0,
+            Box::new(crate::dimensions::NetherGenerator::new(
+                12345, 0, 7, 87, 11, 153,
+            )),
+        );
+        let n_mobs = ew.step_natural_spawning(
+            80,
+            6000,
+            crate::dimensions::DimensionId::Nether,
+            12345,
+            &nether_store,
+            &[(addr, 0.5, 64.0, 0.5, false)],
+        );
+        assert_eq!(n_mobs.len(), 1);
+    }
+
+    #[test]
+    fn ola34_ranged_skeleton_blaze_enderman_aggro_and_cat_taming_work() {
+        let mut ew = EntityWorld::new();
+        let store = ChunkStore::flat_for_test(0, 1, 2);
+        let addr: SocketAddr = "127.0.0.1:50123".parse().unwrap();
+        let skel = ew.spawn_mob("minecraft:skeleton", 8.5, 64.0, 0.5).unwrap();
+        let em = ew.spawn_mob("minecraft:enderman", 10.5, 64.0, 0.5).unwrap();
+        ew.set_player_look(addr, (1.0, 0.0, 0.0));
+        let res = ew.tick_ai(1, 14_000, &store, &[(addr, 0.5, 64.0, 0.5, false)]);
+        assert!(res
+            .ranged_shots
+            .iter()
+            .any(|s| s.shooter_id == skel.runtime_id && s.kind == "arrow"));
+        assert!(ew.is_enderman_aggro(em.runtime_id));
+
+        let cat = ew.spawn_mob("minecraft:cat", 1.5, 64.0, 1.5).unwrap();
+        assert!(ew.tame_cat(cat.runtime_id, "Steve"));
+        assert_eq!(ew.tamed_owner(cat.runtime_id), Some("Steve"));
     }
 }

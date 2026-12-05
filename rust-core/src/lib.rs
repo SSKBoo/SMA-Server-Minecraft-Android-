@@ -9,6 +9,7 @@ pub mod block_catalog;
 pub mod bosses;
 pub mod brewing;
 pub mod bridge;
+pub mod claims_rstar;
 pub mod combat_mobility;
 pub mod command_blocks;
 pub mod config;
@@ -21,18 +22,33 @@ pub mod drops;
 pub mod effects;
 pub mod enchanting;
 pub mod entities;
+pub mod exp_action_fx;
+pub mod exp_bosses_plus;
+pub mod exp_decor_villagers;
+pub mod exp_dynamic_lights;
+pub mod exp_farming_chef;
+pub mod exp_hostiles_plus;
+pub mod exp_living_skies;
+pub mod exp_parkour_builder;
+pub mod exp_protectors;
+pub mod exp_wildlife_flora;
 pub mod falling_blocks;
+pub mod farming;
 pub mod fishing;
 pub mod fluids;
 pub mod inventory;
+pub mod item_catalog;
 pub mod java_proto;
+pub mod lab;
 pub mod leveldb_store;
 pub mod lighting;
+pub mod living_world;
 pub mod maps_books;
 pub mod mesh_tunnel;
 pub mod metrics;
 pub mod net;
 pub mod packs;
+pub mod party_mode;
 pub mod pathfinding;
 pub mod perf;
 pub mod physics;
@@ -41,6 +57,7 @@ pub mod portals;
 pub mod projectiles;
 pub mod raids;
 pub mod redstone;
+pub mod retroforge;
 pub mod runtime;
 pub mod scheduler;
 pub mod scoreboard;
@@ -48,9 +65,13 @@ pub mod script_engine;
 pub mod storage;
 pub mod structures;
 pub mod survival;
+pub mod tactical_ai;
 pub mod tools;
 pub mod trading;
 pub mod vehicles;
+pub mod vesta;
+pub mod weather;
+pub mod wfc_dungeons;
 pub mod world;
 
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
@@ -676,6 +697,130 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setM
             }
         }
         false
+    }))
+    .unwrap_or(false);
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setExperimentalLabMode(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) -> jboolean {
+    let active = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::set_experimental_lab_mode(enabled == JNI_TRUE)
+    }))
+    .unwrap_or(false);
+    if active {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_toggleExperimentalFeature(
+    mut env: JNIEnv,
+    _class: JClass,
+    feature_name: JString,
+) -> jstring {
+    let fname = get_jstring_safe(&mut env, &feature_name).unwrap_or_default();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::toggle_experimental_feature(&fname)
+    }))
+    .unwrap_or_else(|_| "{\"ok\":false}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getExperimentalLabStatusJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let json = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        runtime::get_experimental_lab_status_json,
+    ))
+    .unwrap_or_else(|_| "{}".to_string());
+    into_jstring_or_null(&env, json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_pushSensorTelemetry(
+    env: JNIEnv,
+    _class: JClass,
+    ax: jni::sys::jfloat,
+    ay: jni::sys::jfloat,
+    az: jni::sys::jfloat,
+    timestamp_ms: jni::sys::jlong,
+) -> jstring {
+    let ts = if timestamp_ms < 0 {
+        0
+    } else {
+        timestamp_ms as u64
+    };
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::push_sensor_telemetry(ax, ay, az, ts)
+    }))
+    .unwrap_or_else(|_| "{\"triggered\":false}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_createCasBackup(
+    mut env: JNIEnv,
+    _class: JClass,
+    label: JString,
+) -> jstring {
+    let lbl = get_jstring_safe(&mut env, &label).unwrap_or_else(|| "cas".to_string());
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::create_cas_world_backup(&lbl)
+    }))
+    .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_surgicalRollback(
+    mut env: JNIEnv,
+    _class: JClass,
+    snapshot_id: JString,
+    prefix: JString,
+) -> jstring {
+    let sid = get_jstring_safe(&mut env, &snapshot_id).unwrap_or_default();
+    let pref = get_jstring_safe(&mut env, &prefix).unwrap_or_default();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::surgical_rollback_world(&sid, &pref)
+    }))
+    .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getRetroForgePolicyJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let json = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        runtime::get_retroforge_policy_json,
+    ))
+    .unwrap_or_else(|_| "{}".to_string());
+    into_jstring_or_null(&env, json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setRetroForgePolicyJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    policy_json: JString,
+) -> jboolean {
+    let raw = get_jstring_safe(&mut env, &policy_json).unwrap_or_default();
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::set_retroforge_policy_json(&raw)
     }))
     .unwrap_or(false);
     if ok {

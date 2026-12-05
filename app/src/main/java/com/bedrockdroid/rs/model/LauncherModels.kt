@@ -147,7 +147,10 @@ data class AndroidLauncherConfig(
     val wifiLowLatencyLock: Boolean,
     val multicastLockEnabled: Boolean,
     val networkCallbackEnabled: Boolean,
-    val oemAutostartConfirmed: Boolean
+    val oemAutostartConfirmed: Boolean,
+    val biometricLockEnabled: Boolean = false,
+    val experimentalLabEnabled: Boolean = false,
+    val partyModeSensorEnabled: Boolean = false
 )
 
 object LauncherPrefs {
@@ -184,7 +187,10 @@ object LauncherPrefs {
         wifiLowLatencyLock = true,
         multicastLockEnabled = true,
         networkCallbackEnabled = true,
-        oemAutostartConfirmed = false
+        oemAutostartConfirmed = false,
+        biometricLockEnabled = false,
+        experimentalLabEnabled = false,
+        partyModeSensorEnabled = false
     )
 
     fun load(context: Context): AndroidLauncherConfig {
@@ -229,7 +235,10 @@ object LauncherPrefs {
             wifiLowLatencyLock = prefs.getBoolean("wifiLowLatencyLock", def.wifiLowLatencyLock),
             multicastLockEnabled = prefs.getBoolean("multicastLockEnabled", def.multicastLockEnabled),
             networkCallbackEnabled = prefs.getBoolean("networkCallbackEnabled", def.networkCallbackEnabled),
-            oemAutostartConfirmed = prefs.getBoolean("oemAutostartConfirmed", def.oemAutostartConfirmed)
+            oemAutostartConfirmed = prefs.getBoolean("oemAutostartConfirmed", def.oemAutostartConfirmed),
+            biometricLockEnabled = prefs.getBoolean("biometricLockEnabled", def.biometricLockEnabled),
+            experimentalLabEnabled = prefs.getBoolean("experimentalLabEnabled", def.experimentalLabEnabled),
+            partyModeSensorEnabled = prefs.getBoolean("partyModeSensorEnabled", def.partyModeSensorEnabled)
         )
     }
 
@@ -266,6 +275,9 @@ object LauncherPrefs {
             .putBoolean("multicastLockEnabled", cfg.multicastLockEnabled)
             .putBoolean("networkCallbackEnabled", cfg.networkCallbackEnabled)
             .putBoolean("oemAutostartConfirmed", cfg.oemAutostartConfirmed)
+            .putBoolean("biometricLockEnabled", cfg.biometricLockEnabled)
+            .putBoolean("experimentalLabEnabled", cfg.experimentalLabEnabled)
+            .putBoolean("partyModeSensorEnabled", cfg.partyModeSensorEnabled)
             .apply()
     }
 }

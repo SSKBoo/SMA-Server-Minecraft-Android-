@@ -1,3 +1,4 @@
+use crate::item_catalog::*;
 use std::collections::HashMap;
 
 pub const MAX_BOBBERS: usize = 64;
@@ -114,7 +115,13 @@ impl FishingWorld {
         let xp = 1 + (roll % 6);
 
         if pct < treasure_pct {
-            let treasure = [403, 421, 329, 261]; // enchanted_book, name_tag, saddle, bow
+            let treasure = [
+                ITEM_ENCHANTED_BOOK,
+                ITEM_NAME_TAG,
+                ITEM_SADDLE,
+                ITEM_BOW,
+                ITEM_NAUTILUS_SHELL,
+            ];
             let item = treasure[(roll as usize) % treasure.len()];
             Some(FishingCatch {
                 network_id: item,
@@ -123,7 +130,7 @@ impl FishingWorld {
                 category: CatchCategory::Treasure,
             })
         } else if pct < treasure_pct + junk_pct {
-            let junk = [301, 281, 323]; // leather_boots, bowl, stick
+            let junk = [ITEM_LEATHER_BOOTS, ITEM_BOWL, ITEM_STICK, ITEM_WATERLILY];
             let item = junk[(roll as usize) % junk.len()];
             Some(FishingCatch {
                 network_id: item,
@@ -132,7 +139,7 @@ impl FishingWorld {
                 category: CatchCategory::Junk,
             })
         } else {
-            let fish = [349, 460, 461, 462]; // cod, salmon, tropical_fish, pufferfish
+            let fish = [ITEM_COD, ITEM_SALMON, ITEM_TROPICAL_FISH, ITEM_PUFFERFISH];
             let item = fish[(roll as usize) % fish.len()];
             Some(FishingCatch {
                 network_id: item,

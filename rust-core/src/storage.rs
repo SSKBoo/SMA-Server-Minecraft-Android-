@@ -191,6 +191,17 @@ pub fn world_dir(world_base: &str, level_name: &str) -> PathBuf {
         .join(sanitize_key(level_name))
 }
 
+pub fn experimental_world_dir(world_base: &str, level_name: &str) -> PathBuf {
+    PathBuf::from(world_base)
+        .join("experimental_worlds")
+        .join(sanitize_key(level_name))
+}
+
+pub fn is_experimental_world_path(path: &Path) -> bool {
+    path.components()
+        .any(|c| c.as_os_str() == "experimental_worlds")
+}
+
 fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

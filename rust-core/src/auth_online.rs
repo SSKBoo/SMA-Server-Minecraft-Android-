@@ -137,7 +137,19 @@ pub fn verify_xbl_chain_with_root(
         }
 
         let vk = decode_spki_key(&expected_pubkey)?;
-        let _ = &header.x5u;
+        let x5u = header
+            .x5u
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("JWT #{} sin header.x5u (fail-closed)", idx))?;
+        let x5u_vk = decode_spki_key(x5u)?;
+        if x5u_vk != vk {
+            return Err(format!(
+                "JWT #{} header.x5u inconsistente con la clave esperada en cadena",
+                idx
+            ));
+        }
 
         let sig_bytes = URL_SAFE_NO_PAD
             .decode(s_b64)
@@ -405,7 +417,21 @@ mod tests {
                 "extraData": { "displayName": "OldSteve", "XUID": "123", "identity": "abc" }
             }),
         );
-        assert!(verify_xbl_chain_with_root(&[t1, expired], now, &root_pub_b64).is_err());
+        assert!(verify_xbl_chain_with_root(&[t1.clone(), expired], now, &root_pub_b64).is_err());
+
+        // header.x5u inconsistente con la clave esperada -> fail-closed
+        let rogue_sk = SigningKey::random(&mut rand_core::OsRng);
+        let rogue_pub_b64 = STANDARD.encode(rogue_sk.verifying_key().to_public_key_der().unwrap());
+        let mismatched_x5u = sign_jwt(
+            &leaf_sk,
+            &rogue_pub_b64,
+            serde_json::json!({
+                "nbf": now - 60,
+                "exp": now + 3600,
+                "extraData": { "displayName": "FakeX5U", "XUID": "999", "identity": "def" }
+            }),
+        );
+        assert!(verify_xbl_chain_with_root(&[t1, mismatched_x5u], now, &root_pub_b64).is_err());
     }
 
     #[test]

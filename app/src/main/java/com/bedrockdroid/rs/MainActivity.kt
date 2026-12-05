@@ -63,7 +63,7 @@ private enum class AppTab(val label: String) {
 
 class MainActivity : FragmentActivity() {
     private var lastBackgroundAtMs: Long = 0L
-    private var appUnlockedState = mutableStateOf(false)
+    private var appUnlockedState = mutableStateOf(true)
 
     override fun onStop() {
         super.onStop()
@@ -72,7 +72,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (lastBackgroundAtMs > 0L && (System.currentTimeMillis() - lastBackgroundAtMs) > 60_000L) {
+        val bioRequired = runCatching { LauncherPrefs.load(this).biometricLockEnabled }.getOrDefault(false)
+        if (bioRequired && lastBackgroundAtMs > 0L && (System.currentTimeMillis() - lastBackgroundAtMs) > 60_000L) {
             appUnlockedState.value = false
         }
     }
@@ -107,6 +108,10 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            val initialConfig = runCatching { LauncherPrefs.load(this@MainActivity) }
+                .getOrElse { LauncherPrefs.defaultConfig() }
+            appUnlockedState.value = !initialConfig.biometricLockEnabled
+
             setContent {
                 var selectedTheme by remember {
                     mutableStateOf(MinecraftThemePrefs.load(this@MainActivity))
@@ -114,10 +119,12 @@ class MainActivity : FragmentActivity() {
                 BedrockDroidTheme(themeKind = selectedTheme) {
                     var unlocked by appUnlockedState
                     var lockMessage by remember { mutableStateOf("") }
+                    var meshSecretInitialized by remember { mutableStateOf(false) }
                     val onAuthSuccess: () -> Unit = {
                         try {
                             val meshSecret = SecureKeyStore.loadOrCreateSecretKey(this@MainActivity)
                             RustCoreBridge.setMeshSecretKeySafe(meshSecret)
+                            meshSecretInitialized = true
                             unlocked = true
                             lockMessage = ""
                         } catch (t: Throwable) {
@@ -125,7 +132,7 @@ class MainActivity : FragmentActivity() {
                             lockMessage = "Error cargando llave segura: ${t.message ?: t.javaClass.simpleName}"
                         }
                     }
-                    LaunchedEffect(unlocked) {
+                    LaunchedEffect(unlocked, initialConfig.biometricLockEnabled) {
                         if (!unlocked) {
                             BiometricAuthManager.requireAuth(
                                 activity = this@MainActivity,
@@ -134,6 +141,14 @@ class MainActivity : FragmentActivity() {
                                 onSuccess = onAuthSuccess,
                                 onError = { msg -> lockMessage = msg }
                             )
+                        } else if (!meshSecretInitialized) {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val meshSecret = SecureKeyStore.loadOrCreateSecretKey(this@MainActivity)
+                                    RustCoreBridge.setMeshSecretKeySafe(meshSecret)
+                                }
+                            }
+                            meshSecretInitialized = true
                         }
                     }
                     if (!unlocked) {
@@ -158,12 +173,22 @@ class MainActivity : FragmentActivity() {
                                         onError = { msg -> lockMessage = msg }
                                     )
                                 }) { Text("Desbloquear") }
+                                Spacer(modifier = Modifier.height(8.dp))
                                 if (!BiometricAuthManager.isDeviceSecured(this@MainActivity)) {
-                                    Spacer(modifier = Modifier.height(8.dp))
                                     OutlinedButton(onClick = {
                                         runCatching { startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
                                     }) { Text("Configurar bloqueo del sistema") }
+                                    Spacer(modifier = Modifier.height(8.dp))
                                 }
+                                TextButton(onClick = {
+                                    runCatching {
+                                        LauncherPrefs.save(
+                                            this@MainActivity,
+                                            initialConfig.copy(biometricLockEnabled = false)
+                                        )
+                                    }
+                                    unlocked = true
+                                }) { Text("Continuar sin biometría") }
                             }
                         }
                         return@BedrockDroidTheme

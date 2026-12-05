@@ -1,4 +1,5 @@
 use crate::inventory::InvSlot;
+use crate::item_catalog::*;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -90,10 +91,10 @@ struct ContainersDisk {
     next_shulker_payload_id: i32,
 }
 
-pub const ITEM_SHULKER_BOX: i32 = 218;
+pub use crate::item_catalog::ITEM_SHULKER_BOX;
 
 pub fn is_shulker_box_item(network_id: i32) -> bool {
-    network_id == ITEM_SHULKER_BOX || (205..=220).contains(&network_id)
+    network_id == ITEM_SHULKER_BOX
 }
 
 #[derive(Debug, Default)]
@@ -621,27 +622,44 @@ impl ContainerStore {
     }
 }
 
-/// Recetas básicas de horno: `cobblestone(4)->stone(1)`, `raw_iron(504)->iron_ingot(305)`,
-/// `beef(363)->cooked_beef(364)`, `porkchop(319)->cooked_porkchop(320)`,
-/// `mutton(423)->cooked_mutton(424)`, `chicken(365)->cooked_chicken(366)`, `oak_log(17)->charcoal(304)`.
+/// Recetas canónicas de horno/ahumador/alto horno (`1.26.60`).
 pub fn furnace_recipe_output(input_network_id: i32) -> Option<(i32, i32)> {
     match input_network_id {
-        4 => Some((1, 0)),     // cobblestone -> stone
-        504 => Some((305, 0)), // raw_iron -> iron_ingot
-        363 => Some((364, 0)), // beef -> cooked_beef
-        319 => Some((320, 0)), // porkchop -> cooked_porkchop
-        423 => Some((424, 0)), // mutton -> cooked_mutton
-        365 => Some((366, 0)), // chicken -> cooked_chicken
-        17 => Some((304, 0)),  // oak_log -> charcoal
+        ITEM_COBBLESTONE => Some((ITEM_STONE, 0)),
+        ITEM_SAND => Some((ITEM_GLASS, 0)),
+        ITEM_RAW_IRON | ITEM_IRON_ORE | ITEM_DEEPSLATE_IRON_ORE => Some((ITEM_IRON_INGOT, 0)),
+        ITEM_RAW_GOLD | ITEM_GOLD_ORE | ITEM_DEEPSLATE_GOLD_ORE => Some((ITEM_GOLD_INGOT, 0)),
+        ITEM_RAW_COPPER | ITEM_COPPER_ORE | ITEM_DEEPSLATE_COPPER_ORE => {
+            Some((ITEM_COPPER_INGOT, 0))
+        }
+        ITEM_ANCIENT_DEBRIS => Some((ITEM_NETHERITE_SCRAP, 0)),
+        ITEM_BEEF => Some((ITEM_COOKED_BEEF, 0)),
+        ITEM_PORKCHOP => Some((ITEM_COOKED_PORKCHOP, 0)),
+        ITEM_MUTTON => Some((ITEM_COOKED_MUTTON, 0)),
+        ITEM_CHICKEN => Some((ITEM_COOKED_CHICKEN, 0)),
+        ITEM_COD => Some((ITEM_COOKED_COD, 0)),
+        ITEM_SALMON => Some((ITEM_COOKED_SALMON, 0)),
+        ITEM_KELP => Some((ITEM_DRIED_KELP, 0)),
+        ITEM_POTATO => Some((ITEM_BAKED_POTATO, 0)),
+        ITEM_OAK_LOG | ITEM_SPRUCE_LOG | ITEM_BIRCH_LOG | ITEM_JUNGLE_LOG | ITEM_ACACIA_LOG
+        | ITEM_DARK_OAK_LOG | ITEM_CHERRY_LOG | ITEM_MANGROVE_LOG | ITEM_PALE_OAK_LOG => {
+            Some((ITEM_CHARCOAL, 0))
+        }
         _ => None,
     }
 }
 
 pub fn furnace_fuel_ticks(fuel_network_id: i32) -> Option<i32> {
     match fuel_network_id {
-        303 | 304 => Some(1600), // coal / charcoal
-        5 | 17 => Some(300),     // oak_planks / oak_log
-        323 => Some(100),        // stick
+        ITEM_LAVA_BUCKET => Some(20_000),
+        ITEM_BLAZE_ROD => Some(2400),
+        ITEM_COAL | ITEM_CHARCOAL => Some(1600),
+        ITEM_OAK_PLANKS | ITEM_OAK_LOG | ITEM_SPRUCE_LOG | ITEM_BIRCH_LOG | ITEM_JUNGLE_LOG
+        | ITEM_ACACIA_LOG | ITEM_DARK_OAK_LOG | ITEM_CHERRY_LOG | ITEM_CHERRY_PLANKS
+        | ITEM_MANGROVE_LOG | ITEM_MANGROVE_PLANKS | ITEM_PALE_OAK_LOG | ITEM_PALE_OAK_PLANKS => {
+            Some(300)
+        }
+        ITEM_STICK => Some(100),
         _ => None,
     }
 }
@@ -822,7 +840,7 @@ mod tests {
         {
             let f = store.furnace_mut(pos);
             f.slots[0] = InvSlot {
-                network_id: 4, // cobblestone
+                network_id: ITEM_COBBLESTONE,
                 count: 1,
                 block_runtime_id: 0,
                 stack_network_id: 1,
@@ -830,7 +848,7 @@ mod tests {
                 enchants: [None; 3],
             };
             f.slots[1] = InvSlot {
-                network_id: 303, // coal
+                network_id: ITEM_COAL,
                 count: 1,
                 block_runtime_id: 0,
                 stack_network_id: 2,
@@ -843,7 +861,7 @@ mod tests {
         }
         let f = store.furnace(pos).unwrap();
         assert!(f.slots[0].is_empty());
-        assert_eq!(f.slots[2].network_id, 1); // stone
+        assert_eq!(f.slots[2].network_id, ITEM_STONE);
         assert_eq!(f.slots[2].count, 1);
     }
 

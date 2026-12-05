@@ -2,7 +2,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
-use snow::{Builder, StatelessTransportState};
+use snow::{Builder, HandshakeState, StatelessTransportState};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -17,13 +17,19 @@ pub const NOISE_PARAMS: &str = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
 pub const NM2_MAGIC: [u8; 3] = [0x4E, 0x4D, 0x32]; // "NM2"
 pub const REKEY_MAX_SECS: u64 = 120;
 pub const REKEY_MAX_MESSAGES: u64 = 1 << 20;
+pub const REKEY_PROACTIVE_SECS: u64 = 96;
+pub const REKEY_PROACTIVE_MESSAGES: u64 = (1 << 20) - 4096;
+pub const REKEY_GRACE_SECS: u64 = 10;
+pub const PEER_IDLE_TIMEOUT_SECS: u64 = 90;
 pub const MAX_MESH_PEERS: usize = 32;
 pub const MAX_TCP_STREAMS_PER_PEER: usize = 16;
+pub const MAX_UDP_STREAMS_PER_PEER: usize = 64;
 pub const STALE_DIRECT_SECS: u64 = 5;
 
 pub const FRAME_KIND_UDP_BEDROCK: u8 = 0x01;
 pub const FRAME_KIND_TCP_STREAM: u8 = 0x02;
 pub const FRAME_KIND_KEEPALIVE: u8 = 0x03;
+pub const FRAME_KIND_FEC_SHARD: u8 = 0x04;
 
 pub const TCP_FLAG_OPEN_JAVA: u8 = 0x01;
 pub const TCP_FLAG_DATA: u8 = 0x02;
@@ -36,6 +42,8 @@ pub const KA_FLAG_PONG: u8 = 0x02;
 const PACKET_TYPE_HANDSHAKE_INIT: u8 = 0x10;
 const PACKET_TYPE_HANDSHAKE_RESP: u8 = 0x11;
 const PACKET_TYPE_TRANSPORT: u8 = 0x12;
+const PACKET_TYPE_REKEY_INIT: u8 = 0x13;
+const PACKET_TYPE_REKEY_RESP: u8 = 0x14;
 
 const RAKNET_OFFLINE_MAGIC: [u8; 16] = [
     0x00, 0xFF, 0xFF, 0x00, 0xFE, 0xFE, 0xFE, 0xFE, 0xFD, 0xFD, 0xFD, 0xFD, 0x12, 0x34, 0x56, 0x78,
@@ -259,6 +267,11 @@ impl NoiseTunnelSession {
             || self.created_at.elapsed().as_secs() >= REKEY_MAX_SECS
     }
 
+    pub fn needs_proactive_rekey(&self) -> bool {
+        self.msg_count >= REKEY_PROACTIVE_MESSAGES
+            || self.created_at.elapsed().as_secs() >= REKEY_PROACTIVE_SECS
+    }
+
     pub fn encrypt_frame(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, String> {
         if self.needs_rekey() {
             return Err("rekey requerido: límite de mensajes o tiempo alcanzado".to_string());
@@ -298,6 +311,128 @@ impl NoiseTunnelSession {
         self.msg_count = self.msg_count.saturating_add(1);
         out.truncate(len);
         Ok(out)
+    }
+}
+
+/// Estado Noise de un peer con ventana de gracia de `REKEY_GRACE_SECS` para rotación sin corte.
+pub struct MeshPeerNoiseState {
+    pub current: NoiseTunnelSession,
+    pub previous: Option<(NoiseTunnelSession, Instant)>,
+    pub rekey_in_flight: Option<(HandshakeState, Instant)>,
+}
+
+impl MeshPeerNoiseState {
+    pub fn new(session: NoiseTunnelSession) -> Self {
+        Self {
+            current: session,
+            previous: None,
+            rekey_in_flight: None,
+        }
+    }
+
+    pub fn needs_proactive_rekey(&self) -> bool {
+        let expired_inflight = self
+            .rekey_in_flight
+            .as_ref()
+            .is_some_and(|(_, started)| started.elapsed().as_secs() >= 5);
+        (self.rekey_in_flight.is_none() || expired_inflight) && self.current.needs_proactive_rekey()
+    }
+
+    pub fn prune_grace(&mut self) {
+        if let Some((_, rotated_at)) = &self.previous {
+            if rotated_at.elapsed().as_secs() >= REKEY_GRACE_SECS {
+                self.previous = None;
+            }
+        }
+    }
+
+    pub fn initiate_rekey(
+        &mut self,
+        local_keys: &MeshKeypair,
+        remote_pub: &[u8; 32],
+        psk: &[u8; 32],
+    ) -> Result<Vec<u8>, String> {
+        let params = NOISE_PARAMS.parse().map_err(|e| format!("{:?}", e))?;
+        let mut init = Builder::new(params)
+            .local_private_key(&local_keys.secret)
+            .map_err(|e| format!("rekey init key: {}", e))?
+            .remote_public_key(remote_pub)
+            .map_err(|e| format!("rekey init remote: {}", e))?
+            .psk(2, psk)
+            .map_err(|e| format!("rekey init psk: {}", e))?
+            .build_initiator()
+            .map_err(|e| format!("rekey init builder: {}", e))?;
+        let mut msg = vec![PACKET_TYPE_REKEY_INIT; 256];
+        let len = init
+            .write_message(&[], &mut msg[1..])
+            .map_err(|e| format!("rekey init write: {}", e))?;
+        msg.truncate(1 + len);
+        self.rekey_in_flight = Some((init, Instant::now()));
+        Ok(msg)
+    }
+
+    pub fn respond_rekey(
+        &mut self,
+        local_keys: &MeshKeypair,
+        psk: &[u8; 32],
+        init_payload: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let params = NOISE_PARAMS.parse().map_err(|e| format!("{:?}", e))?;
+        let mut resp = Builder::new(params)
+            .local_private_key(&local_keys.secret)
+            .map_err(|e| format!("rekey resp key: {}", e))?
+            .psk(2, psk)
+            .map_err(|e| format!("rekey resp psk: {}", e))?
+            .build_responder()
+            .map_err(|e| format!("rekey resp builder: {}", e))?;
+        let mut dummy = vec![0u8; 256];
+        resp.read_message(init_payload, &mut dummy)
+            .map_err(|e| format!("rekey resp read: {}", e))?;
+        let mut out = vec![PACKET_TYPE_REKEY_RESP; 256];
+        let rlen = resp
+            .write_message(&[], &mut out[1..])
+            .map_err(|e| format!("rekey resp write: {}", e))?;
+        out.truncate(1 + rlen);
+        let t = resp
+            .into_stateless_transport_mode()
+            .map_err(|e| format!("rekey resp transport: {}", e))?;
+        let old = std::mem::replace(&mut self.current, NoiseTunnelSession::from_transport(t));
+        self.previous = Some((old, Instant::now()));
+        Ok(out)
+    }
+
+    pub fn complete_rekey(&mut self, resp_payload: &[u8]) -> Result<(), String> {
+        let Some((mut init, _)) = self.rekey_in_flight.take() else {
+            return Err("sin rekey en vuelo".to_string());
+        };
+        let mut dummy = vec![0u8; 256];
+        init.read_message(resp_payload, &mut dummy)
+            .map_err(|e| format!("rekey complete read: {}", e))?;
+        let t = init
+            .into_stateless_transport_mode()
+            .map_err(|e| format!("rekey complete transport: {}", e))?;
+        let old = std::mem::replace(&mut self.current, NoiseTunnelSession::from_transport(t));
+        self.previous = Some((old, Instant::now()));
+        Ok(())
+    }
+
+    pub fn encrypt_frame(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+        self.current.encrypt_frame(plaintext)
+    }
+
+    pub fn decrypt_frame(&mut self, packet: &[u8]) -> Result<Vec<u8>, String> {
+        self.prune_grace();
+        match self.current.decrypt_frame(packet) {
+            Ok(plain) => Ok(plain),
+            Err(err) => {
+                if let Some((ref mut prev, rotated_at)) = self.previous {
+                    if rotated_at.elapsed().as_secs() < REKEY_GRACE_SECS {
+                        return prev.decrypt_frame(packet);
+                    }
+                }
+                Err(err)
+            }
+        }
     }
 }
 
@@ -407,6 +542,10 @@ pub struct MeshRoleConfig {
     pub direct_addr: String,
     #[serde(default)]
     pub room_id: String,
+    #[serde(default)]
+    pub helper_role: crate::retroforge::HelperRole,
+    #[serde(default)]
+    pub stun_server: String,
 }
 
 fn default_mesh_port() -> u16 {
@@ -428,6 +567,10 @@ pub struct MeshStatusSnapshot {
     pub room_id: String,
     pub public_key_b64: String,
     pub mesh_port: u16,
+    #[serde(default)]
+    pub helper_role: crate::retroforge::HelperRole,
+    #[serde(default)]
+    pub fec_recovered_groups: u64,
 }
 
 pub struct MeshManager {
@@ -460,6 +603,8 @@ impl MeshManager {
                 room_id: "bedrockdroid-room".to_string(),
                 public_key_b64: pub_b64,
                 mesh_port: 19150,
+                helper_role: crate::retroforge::HelperRole::None,
+                fec_recovered_groups: 0,
             },
             cancel: None,
         }
@@ -552,6 +697,7 @@ pub fn set_mesh_role_json(config_json: &str) -> Result<MeshStatusSnapshot, Strin
         if !cfg.room_id.is_empty() {
             mgr.status.room_id = cfg.room_id.clone();
         }
+        mgr.status.helper_role = cfg.helper_role;
         (mgr.keypair.clone(), mgr.psk, token)
     };
 
@@ -632,18 +778,35 @@ async fn run_mesh_host(
     cancel: CancellationToken,
 ) {
     struct HostPeer {
-        session: NoiseTunnelSession,
-        udp_tx: Option<mpsc::Sender<Vec<u8>>>,
+        session: MeshPeerNoiseState,
+        last_seen: Instant,
+        udp_sockets: HashMap<u32, mpsc::Sender<Vec<u8>>>,
         tcp_streams: HashMap<u32, mpsc::Sender<Vec<u8>>>,
     }
 
     let mut peers: HashMap<SocketAddr, HostPeer> = HashMap::new();
     let (out_tx, mut out_rx) = mpsc::channel::<(SocketAddr, MuxFrame)>(256);
     let mut recv_buf = vec![0u8; 65535];
+    let mut cleanup_tick = tokio::time::interval(Duration::from_secs(10));
+    cleanup_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
+            _ = cleanup_tick.tick() => {
+                let before = peers.len();
+                peers.retain(|_, p| p.last_seen.elapsed().as_secs() < PEER_IDLE_TIMEOUT_SECS);
+                for p in peers.values_mut() {
+                    p.session.prune_grace();
+                    p.udp_sockets.retain(|_, tx| !tx.is_closed());
+                    p.tcp_streams.retain(|_, tx| !tx.is_closed());
+                }
+                if peers.len() != before {
+                    if let Ok(mut mgr) = mesh_manager().lock() {
+                        mgr.status.connected_peers = peers.len();
+                    }
+                }
+            }
             Some((peer_addr, frame)) = out_rx.recv() => {
                 if let Some(peer) = peers.get_mut(&peer_addr) {
                     if let Ok(enc) = peer.session.encrypt_frame(&frame.encode()) {
@@ -680,8 +843,9 @@ async fn run_mesh_host(
                         }
                         if let Ok(t) = resp.into_stateless_transport_mode() {
                             peers.insert(src, HostPeer {
-                                session: NoiseTunnelSession::from_transport(t),
-                                udp_tx: None,
+                                session: MeshPeerNoiseState::new(NoiseTunnelSession::from_transport(t)),
+                                last_seen: Instant::now(),
+                                udp_sockets: HashMap::new(),
                                 tcp_streams: HashMap::new(),
                             });
                             if let Ok(mut mgr) = mesh_manager().lock() {
@@ -689,9 +853,17 @@ async fn run_mesh_host(
                             }
                         }
                     }
+                    PACKET_TYPE_REKEY_INIT => {
+                        let Some(peer) = peers.get_mut(&src) else { continue };
+                        if let Ok(resp_pkt) = peer.session.respond_rekey(&keypair, &psk, &pkt[1..]) {
+                            peer.last_seen = Instant::now();
+                            let _ = mesh_sock.send_to(&resp_pkt, src).await;
+                        }
+                    }
                     PACKET_TYPE_TRANSPORT => {
                         let Some(peer) = peers.get_mut(&src) else { continue };
                         let Ok(plain) = peer.session.decrypt_frame(pkt) else { continue };
+                        peer.last_seen = Instant::now();
                         let Some(frame) = MuxFrame::decode(&plain) else { continue };
                         match frame.kind {
                             FRAME_KIND_KEEPALIVE => {
@@ -708,13 +880,17 @@ async fn run_mesh_host(
                                 }
                             }
                             FRAME_KIND_UDP_BEDROCK => {
-                                if peer.udp_tx.is_none() {
+                                peer.udp_sockets.retain(|_, tx| !tx.is_closed());
+                                let sid = frame.stream_id;
+                                if !peer.udp_sockets.contains_key(&sid)
+                                    && peer.udp_sockets.len() < MAX_UDP_STREAMS_PER_PEER
+                                {
                                     if let Ok(lsock) = UdpSocket::bind("127.0.0.1:0").await {
                                         let target =
                                             SocketAddr::from(([127, 0, 0, 1], local_bedrock_port));
                                         let lsock = Arc::new(lsock);
                                         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(128);
-                                        peer.udp_tx = Some(tx);
+                                        peer.udp_sockets.insert(sid, tx);
                                         let out_tx_c = out_tx.clone();
                                         let lsock_r = Arc::clone(&lsock);
                                         let cancel_c = cancel.clone();
@@ -723,7 +899,8 @@ async fn run_mesh_host(
                                             loop {
                                                 tokio::select! {
                                                     _ = cancel_c.cancelled() => break,
-                                                    Some(d) = rx.recv() => {
+                                                    maybe = rx.recv() => {
+                                                        let Some(d) = maybe else { break; };
                                                         let _ = lsock_r.send_to(&d, target).await;
                                                     }
                                                     r = lsock_r.recv_from(&mut b) => {
@@ -731,7 +908,7 @@ async fn run_mesh_host(
                                                             let _ = out_tx_c.send((src, MuxFrame {
                                                                 kind: FRAME_KIND_UDP_BEDROCK,
                                                                 flags: 0,
-                                                                stream_id: frame.stream_id,
+                                                                stream_id: sid,
                                                                 payload: b[..n].to_vec(),
                                                             })).await;
                                                         }
@@ -741,7 +918,7 @@ async fn run_mesh_host(
                                         });
                                     }
                                 }
-                                if let Some(tx) = &peer.udp_tx {
+                                if let Some(tx) = peer.udp_sockets.get(&sid) {
                                     let _ = tx.try_send(frame.payload);
                                 }
                             }
@@ -772,7 +949,8 @@ async fn run_mesh_host(
                                         loop {
                                             tokio::select! {
                                                 _ = cancel_c.cancelled() => break,
-                                                Some(d) = rx.recv() => {
+                                                maybe = rx.recv() => {
+                                                    let Some(d) = maybe else { break; };
                                                     if d.is_empty() || wr.write_all(&d).await.is_err() { break; }
                                                 }
                                                 r = rd.read(&mut buf) => {
@@ -863,7 +1041,7 @@ async fn run_mesh_client(
     let Ok(t) = init.into_stateless_transport_mode() else {
         return;
     };
-    let mut session = NoiseTunnelSession::from_transport(t);
+    let mut session = MeshPeerNoiseState::new(NoiseTunnelSession::from_transport(t));
     if let Ok(mut mgr) = mesh_manager().lock() {
         mgr.status.connected_peers = 1;
         mgr.status.route = MeshRoute::DirectP2p;
@@ -871,7 +1049,8 @@ async fn run_mesh_client(
 
     let (to_tunnel_tx, mut to_tunnel_rx) = mpsc::channel::<MuxFrame>(256);
     let mut tcp_streams: HashMap<u32, mpsc::Sender<Vec<u8>>> = HashMap::new();
-    let mut last_udp_client: Option<SocketAddr> = None;
+    let mut udp_clients: HashMap<SocketAddr, (u32, Instant)> = HashMap::new();
+    let mut udp_streams: HashMap<u32, SocketAddr> = HashMap::new();
     let mut next_stream_id: u32 = 1;
     let mut ping_interval = tokio::time::interval(Duration::from_secs(2));
     ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -904,6 +1083,20 @@ async fn run_mesh_client(
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = ping_interval.tick() => {
+                session.prune_grace();
+                udp_clients.retain(|addr, (sid, last)| {
+                    let keep = last.elapsed().as_secs() < PEER_IDLE_TIMEOUT_SECS;
+                    if !keep {
+                        udp_streams.remove(sid);
+                        let _ = addr;
+                    }
+                    keep
+                });
+                if session.needs_proactive_rekey() {
+                    if let Ok(rekey_pkt) = session.initiate_rekey(&keypair, &host_pub, &psk) {
+                        let _ = mesh_sock.send_to(&rekey_pkt, host_addr).await;
+                    }
+                }
                 if last_pong.elapsed().as_secs() > STALE_DIRECT_SECS {
                     if let Ok(mut mgr) = mesh_manager().lock() {
                         mgr.status.route = MeshRoute::DerpNm2;
@@ -939,11 +1132,29 @@ async fn run_mesh_client(
                         let _ = udp_proxy.send_to(&pong, caddr).await;
                         continue;
                     }
-                    last_udp_client = Some(caddr);
+                    let sid = if let Some((existing_sid, last)) = udp_clients.get_mut(&caddr) {
+                        *last = Instant::now();
+                        *existing_sid
+                    } else {
+                        if udp_clients.len() >= MAX_UDP_STREAMS_PER_PEER {
+                            if let Some((&oldest_addr, _)) =
+                                udp_clients.iter().min_by_key(|(_, (_, ts))| *ts)
+                            {
+                                if let Some((old_sid, _)) = udp_clients.remove(&oldest_addr) {
+                                    udp_streams.remove(&old_sid);
+                                }
+                            }
+                        }
+                        let new_sid = next_stream_id;
+                        next_stream_id = next_stream_id.wrapping_add(1).max(1);
+                        udp_clients.insert(caddr, (new_sid, Instant::now()));
+                        udp_streams.insert(new_sid, caddr);
+                        new_sid
+                    };
                     let f = MuxFrame {
                         kind: FRAME_KIND_UDP_BEDROCK,
                         flags: 0,
-                        stream_id: 1,
+                        stream_id: sid,
                         payload: udp_buf[..len].to_vec(),
                     };
                     if let Ok(enc) = session.encrypt_frame(&f.encode()) {
@@ -981,6 +1192,10 @@ async fn run_mesh_client(
             }
             r = mesh_sock.recv_from(&mut tunnel_buf) => {
                 if let Ok((len, _)) = r {
+                    if len > 1 && tunnel_buf[0] == PACKET_TYPE_REKEY_RESP {
+                        let _ = session.complete_rekey(&tunnel_buf[1..len]);
+                        continue;
+                    }
                     let Ok(plain) = session.decrypt_frame(&tunnel_buf[..len]) else { continue };
                     let Some(frame) = MuxFrame::decode(&plain) else { continue };
                     match frame.kind {
@@ -997,7 +1212,7 @@ async fn run_mesh_client(
                             }
                         }
                         FRAME_KIND_UDP_BEDROCK => {
-                            if let Some(caddr) = last_udp_client {
+                            if let Some(&caddr) = udp_streams.get(&frame.stream_id) {
                                 let _ = udp_proxy.send_to(&frame.payload, caddr).await;
                             }
                         }
@@ -1042,7 +1257,8 @@ fn spawn_client_tcp_forwarder(
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => break,
-                Some(d) = from_tunnel_rx.recv() => {
+                maybe = from_tunnel_rx.recv() => {
+                    let Some(d) = maybe else { break; };
                     if d.is_empty() || wr.write_all(&d).await.is_err() { break; }
                 }
                 r = rd.read(&mut buf) => {
@@ -1107,6 +1323,35 @@ mod tests {
     }
 
     #[test]
+    fn automatic_rekey_preserves_inflight_packets_during_grace_window() {
+        let k_init = MeshKeypair::generate();
+        let k_resp = MeshKeypair::generate();
+        let psk = [0x33u8; 32];
+        let (s_init, s_resp) =
+            NoiseTunnelSession::handshake_pair_for_test(&k_init, &k_resp, &psk).unwrap();
+        let mut st_init = MeshPeerNoiseState::new(s_init);
+        let mut st_resp = MeshPeerNoiseState::new(s_resp);
+
+        let inflight_old = st_init.encrypt_frame(b"inflight-before-rekey").unwrap();
+        let init_pkt = st_init
+            .initiate_rekey(&k_init, &k_resp.public, &psk)
+            .unwrap();
+        assert_eq!(init_pkt[0], PACKET_TYPE_REKEY_INIT);
+        let resp_pkt = st_resp
+            .respond_rekey(&k_resp, &psk, &init_pkt[1..])
+            .unwrap();
+        assert_eq!(resp_pkt[0], PACKET_TYPE_REKEY_RESP);
+        st_init.complete_rekey(&resp_pkt[1..]).unwrap();
+
+        assert_eq!(
+            st_resp.decrypt_frame(&inflight_old).unwrap(),
+            b"inflight-before-rekey"
+        );
+        let post_rekey = st_init.encrypt_frame(b"after-rekey").unwrap();
+        assert_eq!(st_resp.decrypt_frame(&post_rekey).unwrap(), b"after-rekey");
+    }
+
+    #[test]
     fn nm2_relay_and_mesh_invite_roundtrip() {
         let dst = [0xABu8; 32];
         let nm2 = encode_nm2_frame(&dst, b"encrypted-payload");
@@ -1123,7 +1368,6 @@ mod tests {
         assert_eq!(inv.host_pubkey_bytes().unwrap(), mgr.keypair.public);
         assert_eq!(inv.psk_bytes().unwrap(), mgr.psk);
 
-        // Cambio limpio Host -> Client -> Host (sin panic).
         let old_pub = mgr.status().public_key_b64;
         let new_pub = mgr.rotate_keypair();
         assert_ne!(old_pub, new_pub);
@@ -1154,5 +1398,38 @@ mod tests {
     fn java_lan_multicast_datagram_matches_official_format() {
         let msg = build_java_lan_announcement("BedrockDroid Mesh", 25565);
         assert_eq!(msg, "[MOTD]BedrockDroid Mesh[/MOTD][AD]25565[/AD]");
+    }
+
+    #[test]
+    fn retroforge_fec_shard_multiplexes_inside_noise_tunnel() {
+        let k_init = MeshKeypair::generate();
+        let k_resp = MeshKeypair::generate();
+        let psk = [0x55u8; 32];
+        let (mut s_init, mut s_resp) =
+            NoiseTunnelSession::handshake_pair_for_test(&k_init, &k_resp, &psk).unwrap();
+
+        let pkts: [&[u8]; 2] = [b"bedrock-frame-0", b"bedrock-frame-1"];
+        let shards = crate::retroforge::encode_fec_xor_group(7, &pkts);
+        let mut dec = crate::retroforge::FecXorDecoder::default();
+
+        // Solo enviamos shard 0 y la paridad XOR (shard 2), simulando pérdida del shard 1
+        for sh in [&shards[0], &shards[2]] {
+            let mf = MuxFrame {
+                kind: FRAME_KIND_FEC_SHARD,
+                flags: 0,
+                stream_id: 7,
+                payload: sh.encode(),
+            };
+            let enc = s_init.encrypt_frame(&mf.encode()).unwrap();
+            let plain = s_resp.decrypt_frame(&enc).unwrap();
+            let decoded_mf = MuxFrame::decode(&plain).unwrap();
+            let decoded_fec = crate::retroforge::FecXorPacket::decode(&decoded_mf.payload).unwrap();
+            if let Some(recovered) = dec.push(decoded_fec) {
+                assert_eq!(recovered[0], pkts[0]);
+                assert_eq!(recovered[1], pkts[1]);
+                return;
+            }
+        }
+        panic!("FEC XOR did not recover lost packet inside encrypted tunnel");
     }
 }

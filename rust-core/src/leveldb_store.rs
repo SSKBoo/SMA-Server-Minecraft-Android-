@@ -11,6 +11,7 @@ pub const MAX_MCWORLD_ENTRIES: usize = 16_384;
 
 pub const LEVELDB_TAG_VERSION: u8 = 0x2c;
 pub const LEVELDB_TAG_SUBCHUNK: u8 = 0x2f;
+pub const LEVELDB_TAG_WATERLOG: u8 = 0x30;
 pub const BEDROCK_CHUNK_VERSION_BYTE: u8 = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +22,12 @@ pub enum LevelDbChunkKey {
         dim: i32,
     },
     SubChunk {
+        cx: i32,
+        cz: i32,
+        dim: i32,
+        sub_y: i8,
+    },
+    Waterlog {
         cx: i32,
         cz: i32,
         dim: i32,
@@ -53,7 +60,20 @@ pub fn encode_subchunk_key(cx: i32, cz: i32, dim: i32, sub_y: i8) -> Vec<u8> {
     k
 }
 
-/// Decodifica una clave binaria de `worlds/<level-name>/db/` (`0x2c` versión o `0x2f` subchunk).
+/// Codifica la clave de capa 1 (waterlogging) por subchunk `[cx][cz][dim?][0x30][subchunk_y]`.
+pub fn encode_waterlog_key(cx: i32, cz: i32, dim: i32, sub_y: i8) -> Vec<u8> {
+    let mut k = Vec::with_capacity(14);
+    k.extend_from_slice(&cx.to_le_bytes());
+    k.extend_from_slice(&cz.to_le_bytes());
+    if dim != 0 {
+        k.extend_from_slice(&dim.to_le_bytes());
+    }
+    k.push(LEVELDB_TAG_WATERLOG);
+    k.push(sub_y as u8);
+    k
+}
+
+/// Decodifica una clave binaria de `worlds/<level-name>/db/` (`0x2c`, `0x2f` o `0x30`).
 pub fn decode_chunk_key(key: &[u8]) -> Option<LevelDbChunkKey> {
     if key.len() < 9 {
         return None;
@@ -68,6 +88,12 @@ pub fn decode_chunk_key(key: &[u8]) -> Option<LevelDbChunkKey> {
             dim: 0,
             sub_y: key[9] as i8,
         }),
+        10 if key[8] == LEVELDB_TAG_WATERLOG => Some(LevelDbChunkKey::Waterlog {
+            cx,
+            cz,
+            dim: 0,
+            sub_y: key[9] as i8,
+        }),
         13 if key[12] == LEVELDB_TAG_VERSION => {
             let dim = i32::from_le_bytes(key[8..12].try_into().ok()?);
             Some(LevelDbChunkKey::Version { cx, cz, dim })
@@ -75,6 +101,15 @@ pub fn decode_chunk_key(key: &[u8]) -> Option<LevelDbChunkKey> {
         14 if key[12] == LEVELDB_TAG_SUBCHUNK => {
             let dim = i32::from_le_bytes(key[8..12].try_into().ok()?);
             Some(LevelDbChunkKey::SubChunk {
+                cx,
+                cz,
+                dim,
+                sub_y: key[13] as i8,
+            })
+        }
+        14 if key[12] == LEVELDB_TAG_WATERLOG => {
+            let dim = i32::from_le_bytes(key[8..12].try_into().ok()?);
+            Some(LevelDbChunkKey::Waterlog {
                 cx,
                 cz,
                 dim,
@@ -95,8 +130,22 @@ pub struct LevelDbStore {
 fn key_belongs_to_dim(key: &[u8], dim_i32: i32) -> bool {
     matches!(
         decode_chunk_key(key),
-        Some(LevelDbChunkKey::Version { dim, .. } | LevelDbChunkKey::SubChunk { dim, .. })
-            if dim == dim_i32
+        Some(
+            LevelDbChunkKey::Version { dim, .. }
+                | LevelDbChunkKey::SubChunk { dim, .. }
+                | LevelDbChunkKey::Waterlog { dim, .. }
+        ) if dim == dim_i32
+    )
+}
+
+fn key_belongs_to_chunk(key: &[u8], target_cx: i32, target_cz: i32, target_dim: i32) -> bool {
+    matches!(
+        decode_chunk_key(key),
+        Some(
+            LevelDbChunkKey::Version { cx, cz, dim }
+                | LevelDbChunkKey::SubChunk { cx, cz, dim, .. }
+                | LevelDbChunkKey::Waterlog { cx, cz, dim, .. }
+        ) if cx == target_cx && cz == target_cz && dim == target_dim
     )
 }
 
@@ -185,15 +234,52 @@ impl LevelDbStore {
         std::fs::rename(&tmp, db_file)
     }
 
-    /// Serializa los overrides de un `ChunkStore` agrupados por subchunk (`0x2f` + versión `0x2c` = 40).
+    /// Serializa los overrides y capa 1 waterlog de un `ChunkStore` agrupados por subchunk (`0x2f`, `0x30` + versión `0x2c`).
     pub fn save_dimension_overrides(&mut self, dim: DimensionId, store: &crate::world::ChunkStore) {
         let dim_i32 = dim.as_i32();
         self.entries.retain(|k, _| !key_belongs_to_dim(k, dim_i32));
+        self.write_map_entries(dim_i32, store, None);
+    }
+
+    /// Persiste incrementalmente solo los chunks `(cx, cz)` sucios de una dimensión sin reescribir chunks intactos.
+    pub fn save_dirty_dimension_chunks(
+        &mut self,
+        dim: DimensionId,
+        chunks: &[(i32, i32)],
+        store: &crate::world::ChunkStore,
+    ) {
+        if chunks.is_empty() {
+            return;
+        }
+        let dim_i32 = dim.as_i32();
+        let dirty_set: std::collections::HashSet<(i32, i32)> = chunks.iter().copied().collect();
+        self.entries.retain(|k, _| {
+            for &(cx, cz) in &dirty_set {
+                if key_belongs_to_chunk(k, cx, cz, dim_i32) {
+                    return false;
+                }
+            }
+            true
+        });
+        self.write_map_entries(dim_i32, store, Some(&dirty_set));
+    }
+
+    fn write_map_entries(
+        &mut self,
+        dim_i32: i32,
+        store: &crate::world::ChunkStore,
+        only_chunks: Option<&std::collections::HashSet<(i32, i32)>>,
+    ) {
         type SubChunkBlocks = Vec<(u8, u8, u8, u32)>;
         let mut by_sub: BTreeMap<(i32, i32, i8), SubChunkBlocks> = BTreeMap::new();
         for (&(wx, wy, wz), &bid) in store.overrides_map() {
             let cx = wx.div_euclid(16);
             let cz = wz.div_euclid(16);
+            if let Some(filter) = only_chunks {
+                if !filter.contains(&(cx, cz)) {
+                    continue;
+                }
+            }
             let sub_y = wy.div_euclid(16) as i8;
             let lx = wx.rem_euclid(16) as u8;
             let ly = wy.rem_euclid(16) as u8;
@@ -218,41 +304,88 @@ impl LevelDbStore {
             }
             self.put(encode_subchunk_key(cx, cz, dim_i32, sub_y), val);
         }
+
+        let mut water_by_sub: BTreeMap<(i32, i32, i8), SubChunkBlocks> = BTreeMap::new();
+        for (&(wx, wy, wz), &liq_id) in store.waterlogged_map() {
+            let cx = wx.div_euclid(16);
+            let cz = wz.div_euclid(16);
+            if let Some(filter) = only_chunks {
+                if !filter.contains(&(cx, cz)) {
+                    continue;
+                }
+            }
+            let sub_y = wy.div_euclid(16) as i8;
+            let lx = wx.rem_euclid(16) as u8;
+            let ly = wy.rem_euclid(16) as u8;
+            let lz = wz.rem_euclid(16) as u8;
+            water_by_sub
+                .entry((cx, cz, sub_y))
+                .or_default()
+                .push((lx, ly, lz, liq_id));
+        }
+        for ((cx, cz, sub_y), blocks) in water_by_sub {
+            self.put(
+                encode_chunk_version_key(cx, cz, dim_i32),
+                vec![BEDROCK_CHUNK_VERSION_BYTE],
+            );
+            let mut val = Vec::with_capacity(2 + blocks.len() * 7);
+            val.extend_from_slice(&(blocks.len() as u16).to_le_bytes());
+            for (lx, ly, lz, liq_id) in blocks {
+                val.push(lx);
+                val.push(ly);
+                val.push(lz);
+                val.extend_from_slice(&liq_id.to_le_bytes());
+            }
+            self.put(encode_waterlog_key(cx, cz, dim_i32, sub_y), val);
+        }
     }
 
-    /// Carga los overrides guardados en `db/` hacia `DimensionStore`.
+    /// Carga los overrides y waterlogging guardados en `db/` hacia `DimensionStore`.
     pub fn load_into_dimensions(&self, dims: &mut DimensionStore) -> usize {
         let mut loaded = 0usize;
         for (k, v) in &self.entries {
-            if let Some(LevelDbChunkKey::SubChunk { cx, cz, dim, sub_y }) = decode_chunk_key(k) {
-                let target_dim = match dim {
-                    1 => DimensionId::Nether,
-                    2 => DimensionId::TheEnd,
-                    _ => DimensionId::Overworld,
-                };
-                if v.len() < 2 {
-                    continue;
+            let Some(decoded) = decode_chunk_key(k) else {
+                continue;
+            };
+            let (cx, cz, dim, sub_y, is_waterlog) = match decoded {
+                LevelDbChunkKey::SubChunk { cx, cz, dim, sub_y } => (cx, cz, dim, sub_y, false),
+                LevelDbChunkKey::Waterlog { cx, cz, dim, sub_y } => (cx, cz, dim, sub_y, true),
+                LevelDbChunkKey::Version { .. } => continue,
+            };
+            let target_dim = match dim {
+                1 => DimensionId::Nether,
+                2 => DimensionId::TheEnd,
+                _ => DimensionId::Overworld,
+            };
+            if v.len() < 2 {
+                continue;
+            }
+            let count = u16::from_le_bytes([v[0], v[1]]) as usize;
+            let mut pos = 2usize;
+            let store = dims.get_mut(target_dim);
+            for _ in 0..count {
+                if pos + 7 > v.len() {
+                    break;
                 }
-                let count = u16::from_le_bytes([v[0], v[1]]) as usize;
-                let mut pos = 2usize;
-                let store = dims.get_mut(target_dim);
-                for _ in 0..count {
-                    if pos + 7 > v.len() {
-                        break;
-                    }
-                    let lx = i32::from(v[pos]);
-                    let ly = i32::from(v[pos + 1]);
-                    let lz = i32::from(v[pos + 2]);
-                    let bid = u32::from_le_bytes([v[pos + 3], v[pos + 4], v[pos + 5], v[pos + 6]]);
-                    pos += 7;
-                    let wx = cx * 16 + lx;
-                    let wy = i32::from(sub_y) * 16 + ly;
-                    let wz = cz * 16 + lz;
+                let lx = i32::from(v[pos]);
+                let ly = i32::from(v[pos + 1]);
+                let lz = i32::from(v[pos + 2]);
+                let bid = u32::from_le_bytes([v[pos + 3], v[pos + 4], v[pos + 5], v[pos + 6]]);
+                pos += 7;
+                let wx = cx * 16 + lx;
+                let wy = i32::from(sub_y) * 16 + ly;
+                let wz = cz * 16 + lz;
+                if is_waterlog {
+                    store.set_waterlogged(wx, wy, wz, bid);
+                } else {
                     store.set_block(wx, wy, wz, bid);
                     loaded += 1;
                 }
             }
         }
+        dims.overworld.take_dirty_chunks();
+        dims.nether.take_dirty_chunks();
+        dims.the_end.take_dirty_chunks();
         loaded
     }
 }
@@ -1066,5 +1199,39 @@ mod tests {
         std::fs::write(&bad_zip, &archive).unwrap();
         assert!(import_mcworld_zip(&bad_zip, &base.join("out")).is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn waterlog_keys_and_incremental_dirty_chunk_flush_roundtrip() {
+        let wk = encode_waterlog_key(1, -2, 0, 4);
+        assert_eq!(
+            decode_chunk_key(&wk),
+            Some(LevelDbChunkKey::Waterlog {
+                cx: 1,
+                cz: -2,
+                dim: 0,
+                sub_y: 4
+            })
+        );
+
+        let mut db = LevelDbStore::in_memory();
+        let mut ds = DimensionStore::for_test(0);
+        ds.overworld.set_block(2, 64, 2, 53);
+        ds.overworld.set_waterlogged(2, 64, 2, 9);
+        ds.overworld.set_block(18, 64, 18, 50);
+        let dirty = ds.overworld.take_dirty_chunks();
+        db.save_dirty_dimension_chunks(DimensionId::Overworld, &dirty, &ds.overworld);
+
+        // Limpiar chunk (0, 0) e incrementalmente reescribir solo ese chunk sin perder (1, 1)
+        ds.overworld.set_block(2, 64, 2, 0);
+        let dirty2 = ds.overworld.take_dirty_chunks();
+        assert_eq!(dirty2, vec![(0, 0)]);
+        db.save_dirty_dimension_chunks(DimensionId::Overworld, &dirty2, &ds.overworld);
+
+        let mut ds2 = DimensionStore::for_test(0);
+        let count = db.load_into_dimensions(&mut ds2);
+        assert_eq!(count, 1);
+        assert!(!ds2.overworld.is_waterlogged(2, 64, 2));
+        assert_eq!(ds2.overworld.get_block(18, 64, 18), 50);
     }
 }

@@ -1,4 +1,5 @@
 use crate::inventory::PlayerInventory;
+use crate::item_catalog::*;
 
 pub const MAX_HEALTH: f32 = 20.0;
 pub const MAX_HUNGER: f32 = 20.0;
@@ -520,30 +521,26 @@ pub fn xp_for_next_level(level: u32) -> u32 {
     }
 }
 
-/// Tabla de ítems comestibles (`(hunger, saturation)`): soporta IDs del registro 1.26.60 y legacy.
+/// Tabla canónica de ítems comestibles (`(hunger, saturation)` para Bedrock 1.26.60).
 pub fn food_stats(network_id: i32) -> Option<(f32, f32)> {
     match network_id {
-        // cooked_beef
-        274 | 364 => Some((8.0, 12.8)),
-        // cooked_porkchop
-        263 | 320 => Some((8.0, 12.8)),
-        // cooked_mutton
-        561 | 424 => Some((6.0, 9.6)),
-        // cooked_chicken
-        276 | 366 => Some((6.0, 7.2)),
-        // apple
-        883 | 260 => Some((4.0, 2.4)),
-        // bread
-        261 | 297 => Some((5.0, 6.0)),
-        // golden_apple
-        258 | 322 => Some((4.0, 9.6)),
-        // carrot
-        279 | 391 => Some((3.0, 3.6)),
-        // baked_potato
-        281 | 393 => Some((5.0, 6.0)),
-        // raw beef / porkchop
-        273 | 363 => Some((3.0, 1.8)),
-        262 | 319 => Some((3.0, 1.8)),
+        ITEM_COOKED_BEEF => Some((8.0, 12.8)),
+        ITEM_COOKED_PORKCHOP => Some((8.0, 12.8)),
+        ITEM_COOKED_MUTTON => Some((6.0, 9.6)),
+        ITEM_COOKED_CHICKEN => Some((6.0, 7.2)),
+        ITEM_COOKED_SALMON => Some((6.0, 9.6)),
+        ITEM_COOKED_COD => Some((5.0, 6.0)),
+        ITEM_BAKED_POTATO => Some((5.0, 6.0)),
+        ITEM_BREAD => Some((5.0, 6.0)),
+        ITEM_PUMPKIN_PIE => Some((8.0, 4.8)),
+        ITEM_GOLDEN_CARROT => Some((6.0, 14.4)),
+        ITEM_GOLDEN_APPLE => Some((4.0, 9.6)),
+        ITEM_APPLE => Some((4.0, 2.4)),
+        ITEM_CARROT => Some((3.0, 3.6)),
+        ITEM_BEEF | ITEM_PORKCHOP => Some((3.0, 1.8)),
+        ITEM_MUTTON | ITEM_CHICKEN | ITEM_COD | ITEM_SALMON | ITEM_MELON_SLICE => Some((2.0, 1.2)),
+        ITEM_SWEET_BERRIES | ITEM_GLOW_BERRIES => Some((2.0, 0.4)),
+        ITEM_DRIED_KELP | ITEM_BEETROOT | ITEM_POTATO => Some((1.0, 0.6)),
         _ => None,
     }
 }
@@ -726,13 +723,13 @@ mod tests {
         let mut s = PlayerSurvival::new();
         let mut inv = PlayerInventory::default();
         // Armadura de diamante completa (defensa 20 -> 80% mitigación)
-        inv.armor[0].network_id = 338;
+        inv.armor[0].network_id = ITEM_DIAMOND_HELMET;
         inv.armor[0].count = 1;
-        inv.armor[1].network_id = 339;
+        inv.armor[1].network_id = ITEM_DIAMOND_CHESTPLATE;
         inv.armor[1].count = 1;
-        inv.armor[2].network_id = 340;
+        inv.armor[2].network_id = ITEM_DIAMOND_LEGGINGS;
         inv.armor[2].count = 1;
-        inv.armor[3].network_id = 341;
+        inv.armor[3].network_id = ITEM_DIAMOND_BOOTS;
         inv.armor[3].count = 1;
 
         let (res, broke) = s.apply_damage_with_armor(10.0, &mut inv);

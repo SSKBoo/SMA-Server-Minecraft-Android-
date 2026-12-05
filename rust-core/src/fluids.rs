@@ -440,4 +440,152 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn bubble_columns_and_conduit_frame_detect_correctly() {
+        let fe = FluidEngine::new();
+        let mut store = ChunkStore::flat_for_test(fe.table.air_id, 1, 2);
+        let water_src = fe.table.state_id(FluidKind::Water, 0);
+        let soul_sand = block_state_hash_nbtx_props("minecraft:soul_sand", &[]);
+        let magma = block_state_hash_nbtx_props("minecraft:magma", &[]);
+
+        store.set_block(0, 50, 0, soul_sand);
+        store.set_block(2, 50, 0, magma);
+        for y in 51..=60 {
+            store.set_block(0, y, 0, water_src);
+            store.set_block(2, y, 0, water_src);
+        }
+        assert_eq!(
+            detect_bubble_column(&store, &fe.table, 0, 58, 0),
+            Some(BubbleColumnKind::Upward)
+        );
+        assert_eq!(
+            detect_bubble_column(&store, &fe.table, 2, 58, 0),
+            Some(BubbleColumnKind::Downward)
+        );
+
+        let conduit = block_state_hash_nbtx_props("minecraft:conduit", &[]);
+        let prismarine = block_state_hash_nbtx_props("minecraft:prismarine", &[]);
+        for dx in -2..=2 {
+            for dy in -2..=2 {
+                for dz in -2..=2 {
+                    store.set_block(20 + dx, 55 + dy, 20 + dz, water_src);
+                }
+            }
+        }
+        store.set_block(20, 55, 20, conduit);
+        assert_eq!(check_conduit_frame(&store, &fe.table, 20, 55, 20), 0);
+        for d in -2..=2 {
+            store.set_block(20 + d, 53, 20, prismarine);
+            store.set_block(20 + d, 57, 20, prismarine);
+            store.set_block(22, 55 + d, 20, prismarine);
+            store.set_block(18, 55 + d, 20, prismarine);
+        }
+        let tier = check_conduit_frame(&store, &fe.table, 20, 55, 20);
+        assert!(tier >= 1, "se esperaba conduit activo (tier={})", tier);
+        assert!(conduit_effect_radius(tier) >= 32.0);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BubbleColumnKind {
+    Upward,
+    Downward,
+}
+
+fn is_water_or_waterlogged(store: &ChunkStore, table: &FluidTable, x: i32, y: i32, z: i32) -> bool {
+    if matches!(
+        table.classify(store.get_block(x, y, z)),
+        Some((FluidKind::Water, _))
+    ) {
+        return true;
+    }
+    store
+        .get_liquid_layer1(x, y, z)
+        .is_some_and(|l| matches!(table.classify(l), Some((FluidKind::Water, _))))
+}
+
+/// Detecta columna de burbujas (Soul Sand ascendente / Magma descendente) bajo agua en `(x, y, z)`.
+pub fn detect_bubble_column(
+    store: &ChunkStore,
+    table: &FluidTable,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<BubbleColumnKind> {
+    if !is_water_or_waterlogged(store, table, x, y, z) {
+        return None;
+    }
+    let soul_sand = block_state_hash_nbtx_props("minecraft:soul_sand", &[]);
+    let magma = block_state_hash_nbtx_props("minecraft:magma", &[]);
+    let mut cy = y - 1;
+    while cy >= -64 && cy >= y - 64 {
+        if is_water_or_waterlogged(store, table, x, cy, z) {
+            cy -= 1;
+            continue;
+        }
+        let base = store.get_block(x, cy, z);
+        if base == soul_sand {
+            return Some(BubbleColumnKind::Upward);
+        }
+        if base == magma {
+            return Some(BubbleColumnKind::Downward);
+        }
+        return None;
+    }
+    None
+}
+
+/// Valida si `(x, y, z)` contiene un Conduit sumergido rodeado por >= 16 bloques de prismarina (tier 1..=6).
+pub fn check_conduit_frame(store: &ChunkStore, table: &FluidTable, x: i32, y: i32, z: i32) -> u8 {
+    let conduit = block_state_hash_nbtx_props("minecraft:conduit", &[]);
+    if store.get_block(x, y, z) != conduit {
+        return 0;
+    }
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for dz in -1..=1 {
+                if dx == 0 && dy == 0 && dz == 0 {
+                    continue;
+                }
+                if !is_water_or_waterlogged(store, table, x + dx, y + dy, z + dz) {
+                    return 0;
+                }
+            }
+        }
+    }
+    let prismarine = block_state_hash_nbtx_props("minecraft:prismarine", &[]);
+    let p_bricks = block_state_hash_nbtx_props("minecraft:prismarine_bricks", &[]);
+    let dark_p = block_state_hash_nbtx_props("minecraft:dark_prismarine", &[]);
+    let lantern = block_state_hash_nbtx_props("minecraft:sea_lantern", &[]);
+    let mut count = 0u32;
+    for dx in -2..=2i32 {
+        for dy in -2..=2i32 {
+            for dz in -2..=2i32 {
+                let on_ring = (dx == 0 && (dy.abs() == 2 || dz.abs() == 2))
+                    || (dy == 0 && (dx.abs() == 2 || dz.abs() == 2))
+                    || (dz == 0 && (dx.abs() == 2 || dy.abs() == 2));
+                if !on_ring {
+                    continue;
+                }
+                let blk = store.get_block(x + dx, y + dy, z + dz);
+                if blk == prismarine || blk == p_bricks || blk == dark_p || blk == lantern {
+                    count += 1;
+                }
+            }
+        }
+    }
+    if count < 16 {
+        0
+    } else {
+        (count / 7).clamp(1, 6) as u8
+    }
+}
+
+pub fn conduit_effect_radius(tier: u8) -> f32 {
+    if tier == 0 {
+        0.0
+    } else {
+        (f32::from(tier) * 16.0).clamp(32.0, 96.0)
+    }
 }

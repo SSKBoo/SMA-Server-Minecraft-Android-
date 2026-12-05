@@ -1,4 +1,5 @@
 use crate::inventory::{InvSlot, PlayerInventory};
+use crate::item_catalog::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolKind {
@@ -6,32 +7,39 @@ pub enum ToolKind {
     Axe,
     Shovel,
     Sword,
+    Hoe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolTier {
     Wood,
+    Gold,
     Stone,
     Iron,
     Diamond,
+    Netherite,
 }
 
 impl ToolTier {
     pub const fn max_durability(self) -> u16 {
         match self {
             Self::Wood => 59,
+            Self::Gold => 32,
             Self::Stone => 131,
             Self::Iron => 250,
             Self::Diamond => 1561,
+            Self::Netherite => 2031,
         }
     }
 
     pub const fn mining_multiplier(self) -> f32 {
         match self {
             Self::Wood => 2.0,
+            Self::Gold => 12.0,
             Self::Stone => 4.0,
             Self::Iron => 6.0,
             Self::Diamond => 8.0,
+            Self::Netherite => 9.0,
         }
     }
 }
@@ -48,22 +56,27 @@ pub struct ToolSpec {
 impl ToolSpec {
     pub const fn new(kind: ToolKind, tier: ToolTier) -> Self {
         let melee_damage = match (kind, tier) {
-            (ToolKind::Sword, ToolTier::Wood) => 4.0,
+            (ToolKind::Sword, ToolTier::Wood) | (ToolKind::Sword, ToolTier::Gold) => 4.0,
             (ToolKind::Sword, ToolTier::Stone) => 5.0,
             (ToolKind::Sword, ToolTier::Iron) => 6.0,
             (ToolKind::Sword, ToolTier::Diamond) => 7.0,
-            (ToolKind::Axe, ToolTier::Wood) => 3.0,
+            (ToolKind::Sword, ToolTier::Netherite) => 8.0,
+            (ToolKind::Axe, ToolTier::Wood) | (ToolKind::Axe, ToolTier::Gold) => 3.0,
             (ToolKind::Axe, ToolTier::Stone) => 4.0,
             (ToolKind::Axe, ToolTier::Iron) => 5.0,
             (ToolKind::Axe, ToolTier::Diamond) => 6.0,
-            (ToolKind::Pickaxe, ToolTier::Wood) => 2.0,
+            (ToolKind::Axe, ToolTier::Netherite) => 7.0,
+            (ToolKind::Pickaxe, ToolTier::Wood) | (ToolKind::Pickaxe, ToolTier::Gold) => 2.0,
             (ToolKind::Pickaxe, ToolTier::Stone) => 3.0,
             (ToolKind::Pickaxe, ToolTier::Iron) => 4.0,
             (ToolKind::Pickaxe, ToolTier::Diamond) => 5.0,
-            (ToolKind::Shovel, ToolTier::Wood) => 1.5,
+            (ToolKind::Pickaxe, ToolTier::Netherite) => 6.0,
+            (ToolKind::Shovel, ToolTier::Wood) | (ToolKind::Shovel, ToolTier::Gold) => 1.5,
             (ToolKind::Shovel, ToolTier::Stone) => 2.5,
             (ToolKind::Shovel, ToolTier::Iron) => 3.5,
             (ToolKind::Shovel, ToolTier::Diamond) => 4.5,
+            (ToolKind::Shovel, ToolTier::Netherite) => 5.5,
+            (ToolKind::Hoe, _) => 1.0,
         };
         Self {
             kind,
@@ -75,29 +88,44 @@ impl ToolSpec {
     }
 }
 
-/// Resuelve `ToolSpec` a partir del `network_id` (soporta IDs de `crafting.rs` y tabla Bedrock/legacy).
+/// Resuelve `ToolSpec` a partir del `network_id` canónico de Bedrock 1.26.60.
 pub const fn tool_spec(network_id: i32) -> Option<ToolSpec> {
     match network_id {
-        // Wood: crafting.rs (310..313) + legacy (268..271)
-        310 | 268 => Some(ToolSpec::new(ToolKind::Sword, ToolTier::Wood)),
-        311 | 269 => Some(ToolSpec::new(ToolKind::Shovel, ToolTier::Wood)),
-        312 | 270 => Some(ToolSpec::new(ToolKind::Pickaxe, ToolTier::Wood)),
-        313 | 271 => Some(ToolSpec::new(ToolKind::Axe, ToolTier::Wood)),
-        // Stone: crafting.rs (316) + legacy (272..275)
-        314 | 272 => Some(ToolSpec::new(ToolKind::Sword, ToolTier::Stone)),
-        315 | 273 => Some(ToolSpec::new(ToolKind::Shovel, ToolTier::Stone)),
-        316 | 274 => Some(ToolSpec::new(ToolKind::Pickaxe, ToolTier::Stone)),
-        317 | 275 => Some(ToolSpec::new(ToolKind::Axe, ToolTier::Stone)),
-        // Iron: Bedrock 1.26 (307..309, 297) + legacy (256..258, 267)
-        267 | 307 => Some(ToolSpec::new(ToolKind::Sword, ToolTier::Iron)),
-        256 | 297 => Some(ToolSpec::new(ToolKind::Shovel, ToolTier::Iron)),
-        257 | 308 => Some(ToolSpec::new(ToolKind::Pickaxe, ToolTier::Iron)),
-        258 | 309 => Some(ToolSpec::new(ToolKind::Axe, ToolTier::Iron)),
-        // Diamond: Bedrock 1.26 (318..321) + legacy (276..279)
-        276 | 318 => Some(ToolSpec::new(ToolKind::Sword, ToolTier::Diamond)),
-        277 | 319 => Some(ToolSpec::new(ToolKind::Shovel, ToolTier::Diamond)),
-        278 | 320 => Some(ToolSpec::new(ToolKind::Pickaxe, ToolTier::Diamond)),
-        279 | 321 => Some(ToolSpec::new(ToolKind::Axe, ToolTier::Diamond)),
+        ITEM_WOODEN_SWORD => Some(ToolSpec::new(ToolKind::Sword, ToolTier::Wood)),
+        ITEM_WOODEN_SHOVEL => Some(ToolSpec::new(ToolKind::Shovel, ToolTier::Wood)),
+        ITEM_WOODEN_PICKAXE => Some(ToolSpec::new(ToolKind::Pickaxe, ToolTier::Wood)),
+        ITEM_WOODEN_AXE => Some(ToolSpec::new(ToolKind::Axe, ToolTier::Wood)),
+        ITEM_WOODEN_HOE => Some(ToolSpec::new(ToolKind::Hoe, ToolTier::Wood)),
+
+        ITEM_STONE_SWORD => Some(ToolSpec::new(ToolKind::Sword, ToolTier::Stone)),
+        ITEM_STONE_SHOVEL => Some(ToolSpec::new(ToolKind::Shovel, ToolTier::Stone)),
+        ITEM_STONE_PICKAXE => Some(ToolSpec::new(ToolKind::Pickaxe, ToolTier::Stone)),
+        ITEM_STONE_AXE => Some(ToolSpec::new(ToolKind::Axe, ToolTier::Stone)),
+        ITEM_STONE_HOE => Some(ToolSpec::new(ToolKind::Hoe, ToolTier::Stone)),
+
+        ITEM_IRON_SWORD => Some(ToolSpec::new(ToolKind::Sword, ToolTier::Iron)),
+        ITEM_IRON_SHOVEL => Some(ToolSpec::new(ToolKind::Shovel, ToolTier::Iron)),
+        ITEM_IRON_PICKAXE => Some(ToolSpec::new(ToolKind::Pickaxe, ToolTier::Iron)),
+        ITEM_IRON_AXE => Some(ToolSpec::new(ToolKind::Axe, ToolTier::Iron)),
+        ITEM_IRON_HOE => Some(ToolSpec::new(ToolKind::Hoe, ToolTier::Iron)),
+
+        ITEM_GOLDEN_SWORD => Some(ToolSpec::new(ToolKind::Sword, ToolTier::Gold)),
+        ITEM_GOLDEN_SHOVEL => Some(ToolSpec::new(ToolKind::Shovel, ToolTier::Gold)),
+        ITEM_GOLDEN_PICKAXE => Some(ToolSpec::new(ToolKind::Pickaxe, ToolTier::Gold)),
+        ITEM_GOLDEN_AXE => Some(ToolSpec::new(ToolKind::Axe, ToolTier::Gold)),
+        ITEM_GOLDEN_HOE => Some(ToolSpec::new(ToolKind::Hoe, ToolTier::Gold)),
+
+        ITEM_DIAMOND_SWORD => Some(ToolSpec::new(ToolKind::Sword, ToolTier::Diamond)),
+        ITEM_DIAMOND_SHOVEL => Some(ToolSpec::new(ToolKind::Shovel, ToolTier::Diamond)),
+        ITEM_DIAMOND_PICKAXE => Some(ToolSpec::new(ToolKind::Pickaxe, ToolTier::Diamond)),
+        ITEM_DIAMOND_AXE => Some(ToolSpec::new(ToolKind::Axe, ToolTier::Diamond)),
+        ITEM_DIAMOND_HOE => Some(ToolSpec::new(ToolKind::Hoe, ToolTier::Diamond)),
+
+        ITEM_NETHERITE_SWORD => Some(ToolSpec::new(ToolKind::Sword, ToolTier::Netherite)),
+        ITEM_NETHERITE_SHOVEL => Some(ToolSpec::new(ToolKind::Shovel, ToolTier::Netherite)),
+        ITEM_NETHERITE_PICKAXE => Some(ToolSpec::new(ToolKind::Pickaxe, ToolTier::Netherite)),
+        ITEM_NETHERITE_AXE => Some(ToolSpec::new(ToolKind::Axe, ToolTier::Netherite)),
+        ITEM_NETHERITE_HOE => Some(ToolSpec::new(ToolKind::Hoe, ToolTier::Netherite)),
         _ => None,
     }
 }
@@ -208,24 +236,40 @@ pub fn damage_held_tool_with_roll(
     }
 }
 
-/// Especificación de armadura: `(slot_index 0..3, defensa, max_durability)`.
+/// Especificación de armadura canónica: `(slot_index 0..3, defensa, max_durability)`.
 pub const fn armor_spec(network_id: i32) -> Option<(usize, f32, u16)> {
     match network_id {
-        // Leather (298..301)
-        298 => Some((0, 1.0, 55)),
-        299 => Some((1, 3.0, 80)),
-        300 => Some((2, 2.0, 75)),
-        301 => Some((3, 1.0, 65)),
-        // Iron (306..309 legacy -> nota: 307..309 colisionan con iron tool si se usan directo; usar 334..337 o 306)
-        306 | 334 => Some((0, 2.0, 165)),
-        335 => Some((1, 6.0, 240)),
-        336 => Some((2, 5.0, 225)),
-        337 => Some((3, 2.0, 195)),
-        // Diamond (310..313 legacy colisionan con wood tools de crafting.rs -> usar 338..341 para diamond armor)
-        338 => Some((0, 3.0, 363)),
-        339 => Some((1, 8.0, 528)),
-        340 => Some((2, 6.0, 495)),
-        341 => Some((3, 3.0, 429)),
+        ITEM_LEATHER_HELMET => Some((0, 1.0, 55)),
+        ITEM_LEATHER_CHESTPLATE => Some((1, 3.0, 80)),
+        ITEM_LEATHER_LEGGINGS => Some((2, 2.0, 75)),
+        ITEM_LEATHER_BOOTS => Some((3, 1.0, 65)),
+
+        ITEM_CHAINMAIL_HELMET => Some((0, 2.0, 165)),
+        ITEM_CHAINMAIL_CHESTPLATE => Some((1, 5.0, 240)),
+        ITEM_CHAINMAIL_LEGGINGS => Some((2, 4.0, 225)),
+        ITEM_CHAINMAIL_BOOTS => Some((3, 1.0, 195)),
+
+        ITEM_IRON_HELMET => Some((0, 2.0, 165)),
+        ITEM_IRON_CHESTPLATE => Some((1, 6.0, 240)),
+        ITEM_IRON_LEGGINGS => Some((2, 5.0, 225)),
+        ITEM_IRON_BOOTS => Some((3, 2.0, 195)),
+
+        ITEM_GOLDEN_HELMET => Some((0, 2.0, 77)),
+        ITEM_GOLDEN_CHESTPLATE => Some((1, 5.0, 112)),
+        ITEM_GOLDEN_LEGGINGS => Some((2, 3.0, 105)),
+        ITEM_GOLDEN_BOOTS => Some((3, 1.0, 91)),
+
+        ITEM_DIAMOND_HELMET => Some((0, 3.0, 363)),
+        ITEM_DIAMOND_CHESTPLATE => Some((1, 8.0, 528)),
+        ITEM_DIAMOND_LEGGINGS => Some((2, 6.0, 495)),
+        ITEM_DIAMOND_BOOTS => Some((3, 3.0, 429)),
+
+        ITEM_NETHERITE_HELMET => Some((0, 3.0, 407)),
+        ITEM_NETHERITE_CHESTPLATE => Some((1, 8.0, 592)),
+        ITEM_NETHERITE_LEGGINGS => Some((2, 6.0, 555)),
+        ITEM_NETHERITE_BOOTS => Some((3, 3.0, 481)),
+
+        ITEM_TURTLE_HELMET => Some((0, 2.0, 275)),
         _ => None,
     }
 }
@@ -280,10 +324,10 @@ mod tests {
     #[test]
     fn break_time_scales_with_tool_tier_and_breaks_at_max_durability() {
         let hand_ticks = break_time_ticks(1.5, None, false);
-        let wood_ticks = break_time_ticks(1.5, tool_spec(312), true);
-        let stone_ticks = break_time_ticks(1.5, tool_spec(316), true);
-        let iron_ticks = break_time_ticks(1.5, tool_spec(257), true);
-        let diamond_ticks = break_time_ticks(1.5, tool_spec(278), true);
+        let wood_ticks = break_time_ticks(1.5, tool_spec(ITEM_WOODEN_PICKAXE), true);
+        let stone_ticks = break_time_ticks(1.5, tool_spec(ITEM_STONE_PICKAXE), true);
+        let iron_ticks = break_time_ticks(1.5, tool_spec(ITEM_IRON_PICKAXE), true);
+        let diamond_ticks = break_time_ticks(1.5, tool_spec(ITEM_DIAMOND_PICKAXE), true);
 
         assert_eq!(hand_ticks, 150); // 1.5 * 5.0 * 20 = 150
         assert_eq!(wood_ticks, 23); // ceil(1.5 * 1.5 / 2.0 * 20) = 23
@@ -292,7 +336,7 @@ mod tests {
         assert_eq!(diamond_ticks, 6);
 
         let mut inv = PlayerInventory::default();
-        inv.set_slot(0, 312, 1, 0); // wooden_pickaxe (max_durability = 59)
+        inv.set_slot(0, ITEM_WOODEN_PICKAXE, 1, 0); // max_durability = 59
         for i in 0..58 {
             let res = damage_held_tool(&mut inv, 1);
             assert!(res.damaged);
@@ -309,7 +353,7 @@ mod tests {
     fn armor_mitigates_damage_and_wears_down() {
         let mut armor = [InvSlot::empty(); 4];
         armor[0] = InvSlot {
-            network_id: 338,
+            network_id: ITEM_DIAMOND_HELMET,
             count: 1,
             block_runtime_id: 0,
             stack_network_id: 1,
@@ -317,7 +361,7 @@ mod tests {
             enchants: [None; 3],
         }; // +3
         armor[1] = InvSlot {
-            network_id: 339,
+            network_id: ITEM_DIAMOND_CHESTPLATE,
             count: 1,
             block_runtime_id: 0,
             stack_network_id: 2,
@@ -325,7 +369,7 @@ mod tests {
             enchants: [None; 3],
         }; // +8
         armor[2] = InvSlot {
-            network_id: 340,
+            network_id: ITEM_DIAMOND_LEGGINGS,
             count: 1,
             block_runtime_id: 0,
             stack_network_id: 3,
@@ -333,7 +377,7 @@ mod tests {
             enchants: [None; 3],
         }; // +6
         armor[3] = InvSlot {
-            network_id: 341,
+            network_id: ITEM_DIAMOND_BOOTS,
             count: 1,
             block_runtime_id: 0,
             stack_network_id: 4,

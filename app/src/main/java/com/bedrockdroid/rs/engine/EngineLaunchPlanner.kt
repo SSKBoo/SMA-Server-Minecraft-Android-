@@ -269,6 +269,9 @@ object EngineLaunchPlanner {
                 ServerRuntimeState.appendLog(LogStream.STDOUT, "  versions                         -> Lista rutas en /files/engines")
                 ServerRuntimeState.appendLog(LogStream.STDOUT, "  convert hybrid                   -> Crea perfil Híbrido aparte")
                 ServerRuntimeState.appendLog(LogStream.STDOUT, "  soc                              -> Lee topología ARM64 vía JNI")
+                ServerRuntimeState.appendLog(LogStream.STDOUT, "  cas backup [label]               -> Crea snapshot CAS BLAKE3")
+                ServerRuntimeState.appendLog(LogStream.STDOUT, "  cas rollback <id> [prefijo]      -> Rollback quirúrgico CAS BLAKE3")
+                ServerRuntimeState.appendLog(LogStream.STDOUT, "  /lab <subcmd> | /claim <subcmd>  -> Ejecuta comando en el runtime Rust")
                 ServerRuntimeState.appendLog(LogStream.STDOUT, "  clear                            -> Limpia la consola")
             }
             lower == "verbose on" || lower == "--verbose" -> {
@@ -353,6 +356,22 @@ object EngineLaunchPlanner {
                     context,
                     Intent(context, ServerForegroundService::class.java)
                 )
+            }
+            lower.startsWith("cas backup") -> {
+                val label = cmd.removePrefix("cas backup").trim().ifEmpty { "cli" }
+                val res = RustCoreBridge.createCasBackupSafe(label)
+                ServerRuntimeState.appendLog(LogStream.STDOUT, "[CAS BLAKE3] $res")
+            }
+            lower.startsWith("cas rollback ") -> {
+                val parts = cmd.removePrefix("cas rollback ").trim().split(Regex("\\s+"), limit = 2)
+                val snapId = parts.getOrNull(0).orEmpty()
+                val prefix = parts.getOrNull(1).orEmpty()
+                val res = RustCoreBridge.surgicalRollbackSafe(snapId, prefix)
+                ServerRuntimeState.appendLog(LogStream.STDOUT, "[CAS Rollback] $res")
+            }
+            lower.startsWith("/") || lower.startsWith("lab ") || lower == "lab" -> {
+                val res = RustCoreBridge.executeServerConsoleCommandSafe(cmd)
+                ServerRuntimeState.appendLog(LogStream.STDOUT, res, "RustCmd")
             }
             else -> {
                 ServerRuntimeState.appendLog(

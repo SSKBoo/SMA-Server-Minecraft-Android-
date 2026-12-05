@@ -32,7 +32,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust-core -> target
-          key: ${{ hashFiles('rust-core/Cargo.lock') }}
+          key: ${{ hashFiles('rust-core/Cargo.toml') }}
 
       - name: cargo fmt --check
         working-directory: rust-core
@@ -40,11 +40,15 @@ jobs:
 
       - name: cargo clippy -- -D warnings
         working-directory: rust-core
-        run: cargo clippy --locked --lib -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
 
-      - name: cargo test --locked
+      - name: cargo test --lib
         working-directory: rust-core
-        run: cargo test --locked --lib
+        run: cargo test --lib
+
+      - name: Ejecutar QA Harness (2 bots NDJSON Olas 36-38)
+        working-directory: rust-core
+        run: cargo run --bin qa_harness
 
   # Job 2: librerías nativas para los 3 ABIs (incluido x86_64 para el emulador)
   build-rust:
@@ -76,7 +80,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust-core -> target
-          key: ${{ hashFiles('rust-core/Cargo.lock') }}
+          key: ${{ hashFiles('rust-core/Cargo.toml') }}
 
       - name: Instalar cargo-ndk
         run: cargo install cargo-ndk
@@ -85,7 +89,7 @@ jobs:
         working-directory: rust-core
         run: |
           mkdir -p ../app/src/main/jniLibs
-          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release --locked
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release
           ls -lh ../app/src/main/jniLibs/*/*.so
 
       - name: Publicar librerías nativas

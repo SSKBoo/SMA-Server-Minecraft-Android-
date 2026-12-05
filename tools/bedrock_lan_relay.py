@@ -4,7 +4,7 @@ El emulador está en NAT: el host recibe los datagramas de la LAN y los envía a
 udpbridge del AVD por TCP (adb forward 19133). También expone el TCP 19132 por
 LAN para la señalización NetherNet (/v1/join, /metrics).
 
-Uso: python bedrock_lan_relay.py [be4|le4|raw]   (por defecto be4)
+Uso: python bedrock_lan_relay.py [be4|le4|raw] [udp_port]   (por defecto be4 19132)
 """
 import socket
 import struct
@@ -13,7 +13,8 @@ import threading
 import time
 
 MODE = (sys.argv[1] if len(sys.argv) > 1 else "be4").lower()
-UDP_ADDR = ("0.0.0.0", 19132)
+BEDROCK_PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 19132
+UDP_ADDR = ("0.0.0.0", BEDROCK_PORT)
 TCP_ADDR = ("127.0.0.1", 19133)
 
 clients = {}
@@ -136,12 +137,12 @@ def tcp_to_udp(udp):
 def handle_tcp_client(client):
     try:
         try:
-            upstream = socket.create_connection(("127.0.0.1", 19132), timeout=5)
+            upstream = socket.create_connection(("127.0.0.1", BEDROCK_PORT), timeout=5)
         except OSError as e:
-            log(f"TCP 19132 proxy: no pudo conectar con adb forward: {e}")
+            log(f"TCP {BEDROCK_PORT} proxy: no pudo conectar con adb forward: {e}")
             client.close()
             return
-        log("TCP 19132 proxy: cliente conectado")
+        log(f"TCP {BEDROCK_PORT} proxy: cliente conectado")
 
         def pump(src, dst):
             try:
@@ -172,9 +173,9 @@ def handle_tcp_client(client):
 def tcp_proxy():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("0.0.0.0", 19132))
+    srv.bind(("0.0.0.0", BEDROCK_PORT))
     srv.listen(16)
-    log("Escuchando TCP 0.0.0.0:19132 -> 127.0.0.1:19132 (adb forward)")
+    log(f"Escuchando TCP 0.0.0.0:{BEDROCK_PORT} -> 127.0.0.1:{BEDROCK_PORT} (adb forward)")
     while running:
         try:
             client, _ = srv.accept()

@@ -4,19 +4,13 @@ use serde::{Deserialize, Serialize};
 pub const BREW_TICKS: u16 = 400;
 pub const BLAZE_FUEL_CHARGES: u8 = 20;
 
-pub const ITEM_POTION: i32 = 373;
-pub const ITEM_NETHER_WART: i32 = 372;
-pub const ITEM_REDSTONE: i32 = 331;
-pub const ITEM_GLOWSTONE_DUST: i32 = 348;
-pub const ITEM_SUGAR: i32 = 353;
-pub const ITEM_BLAZE_POWDER: i32 = 377;
-pub const ITEM_MAGMA_CREAM: i32 = 378;
-pub const ITEM_GLISTERING_MELON: i32 = 382;
-pub const ITEM_SPIDER_EYE: i32 = 375;
-pub const ITEM_GOLDEN_CARROT: i32 = 396;
-pub const ITEM_PHANTOM_MEMBRANE: i32 = 470;
+pub use crate::item_catalog::{
+    ITEM_BLAZE_POWDER, ITEM_GLISTERING_MELON, ITEM_GLOWSTONE_DUST, ITEM_GOLDEN_CARROT,
+    ITEM_MAGMA_CREAM, ITEM_NETHER_WART, ITEM_PHANTOM_MEMBRANE, ITEM_POTION, ITEM_REDSTONE,
+    ITEM_SPIDER_EYE, ITEM_SUGAR,
+};
 
-/// Tipos de poción codificados en `InvSlot.damage` para `ITEM_POTION (373)`.
+/// Tipos de poción codificados en `InvSlot.damage` para `ITEM_POTION (430)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u16)]
 pub enum PotionKind {

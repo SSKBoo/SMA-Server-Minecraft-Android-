@@ -41,6 +41,7 @@ class ServerForegroundService : Service() {
     private var multicastLock: WifiManager.MulticastLock? = null
     private var lanDiscovery: LanDiscoveryManager? = null
     private var networkMonitor: NetworkMonitor? = null
+    private var accelerometerSensor: AccelerometerPartySensor? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var runtimeJob: Job? = null
     @Volatile
@@ -112,6 +113,8 @@ class ServerForegroundService : Service() {
         lanDiscovery = null
         runCatching { networkMonitor?.stopObserving() }
         networkMonitor = null
+        runCatching { accelerometerSensor?.stop() }
+        accelerometerSensor = null
 
         when (cfg.activeLane) {
             EngineLane.BEDROCK -> {
@@ -190,6 +193,7 @@ class ServerForegroundService : Service() {
                     }
 
                     Trace.beginSection("nethernet.join")
+                    RustCoreBridge.setExperimentalLabModeSafe(cfg.experimentalLabEnabled)
                     val rustStatus = try {
                         RustCoreBridge.initRuntimeSafe(
                             laneDir.absolutePath,
@@ -211,6 +215,16 @@ class ServerForegroundService : Service() {
                         Trace.endSection()
                     }
                     rustRuntimeStarted = rustStatus.startsWith("OK")
+                    if (rustRuntimeStarted && cfg.experimentalLabEnabled && cfg.partyModeSensorEnabled) {
+                        val started = AccelerometerPartySensor(this@ServerForegroundService).let { sensor ->
+                            accelerometerSensor = sensor
+                            sensor.start()
+                        }
+                        ServerRuntimeState.appendLog(
+                            if (started) LogStream.STDOUT else LogStream.WARN,
+                            if (started) "[PartySensor] Acelerómetro activo (~10 Hz) para Modo Fiesta." else "[PartySensor] Acelerómetro no disponible en este dispositivo."
+                        )
+                    }
                     val rustStream = if (rustRuntimeStarted) LogStream.STDOUT else LogStream.ERR
                     ServerRuntimeState.appendLog(rustStream, "[Rust JNI] $rustStatus", "RustJNI")
                 }
@@ -305,6 +319,7 @@ class ServerForegroundService : Service() {
                     }
 
                     Trace.beginSection("nethernet.join")
+                    RustCoreBridge.setExperimentalLabModeSafe(cfg.experimentalLabEnabled)
                     val rustStatus = try {
                         RustCoreBridge.initRuntimeSafe(
                             laneDir.absolutePath,
@@ -326,6 +341,16 @@ class ServerForegroundService : Service() {
                         Trace.endSection()
                     }
                     rustRuntimeStarted = rustStatus.startsWith("OK")
+                    if (rustRuntimeStarted && cfg.experimentalLabEnabled && cfg.partyModeSensorEnabled) {
+                        val started = AccelerometerPartySensor(this@ServerForegroundService).let { sensor ->
+                            accelerometerSensor = sensor
+                            sensor.start()
+                        }
+                        ServerRuntimeState.appendLog(
+                            if (started) LogStream.STDOUT else LogStream.WARN,
+                            if (started) "[PartySensor] Acelerómetro activo (~10 Hz) para Modo Fiesta." else "[PartySensor] Acelerómetro no disponible en este dispositivo."
+                        )
+                    }
                     val rustStream = if (rustRuntimeStarted) LogStream.STDOUT else LogStream.ERR
                     ServerRuntimeState.appendLog(rustStream, "[Rust JNI] $rustStatus", "RustJNI")
                 }
@@ -445,6 +470,8 @@ class ServerForegroundService : Service() {
         )
         runCatching { runtimeJob?.cancel() }
         runtimeJob = null
+        runCatching { accelerometerSensor?.stop() }
+        accelerometerSensor = null
         releaseSurvivalLocks()
         shutdownRustBounded()
         stopSelf(startId)
@@ -462,6 +489,8 @@ class ServerForegroundService : Service() {
         runCatching { runtimeJob?.cancel() }
         runtimeJob = null
         runCatching { serviceScope.cancel() }
+        runCatching { accelerometerSensor?.stop() }
+        accelerometerSensor = null
         runCatching { lanDiscovery?.unregister() }
         lanDiscovery = null
         runCatching { networkMonitor?.stopObserving() }

@@ -2,11 +2,15 @@
 name = "bedrock_android_core"
 version = "0.2.0"
 edition = "2021"
-rust-version = "1.98"
+rust-version = "1.83"
 
 [lib]
 name = "bedrock_android_core"
 crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "qa_harness"
+path = "src/bin/qa_harness.rs"
 
 [features]
 # Fase 3: protocol-core + transport-nethernet (acacia-nethernet 0.1.0 + acacia-session 0.1.0) activos por defecto
@@ -27,8 +31,8 @@ full-server = ["protocol-core", "auth-xbl", "world-level", "transport-nethernet"
 # Protocolo y tipos core de Minecraft Bedrock (rev fijado para reproducibilidad CI)
 bedrock = { git = "https://github.com/bedrock-crustaceans/bedrock-rs.git", rev = "a730b6bbf28c80dee37ff82d2275f1db9078c03e", default-features = false, optional = true }
 
-# Transporte NetherNet (WebRTC ICE/DTLS/SCTP + seÃƒÂ±alizaciÃƒÂ³n HTTP /v1/join) y capa de sesiÃƒÂ³n Bedrock 26.60+
-# Nota P3: crates.io publica acacia-nethernet 0.1.0 (depende de str0m ^0.24.0; Cargo.lock regenerado en CI toma el parche 0.24.x mÃƒÂ¡s reciente)
+# Transporte NetherNet (WebRTC ICE/DTLS/SCTP + señalización HTTP /v1/join) y capa de sesión Bedrock 26.60+
+# Nota P3: crates.io publica acacia-nethernet 0.1.0 (depende de str0m ^0.24.0; Cargo.lock regenerado en CI toma el parche 0.24.x más reciente)
 acacia-nethernet = "0.1.0"
 acacia-session = "0.1.0"
 p384 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8"] }
@@ -38,16 +42,21 @@ sha2 = "0.10"
 aes = "0.8"
 ctr = "0.9"
 crc32fast = "1.5"
+rsa = { version = "0.9", features = ["sha1"] }
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+blake3 = { version = "1.5", default-features = false, features = ["pure"] }
+aho-corasick = "1.1"
+rstar = "0.12"
 
-# UUID v2225 (nbtx y facet se resuelven exclusivamente de forma unificada vÃƒÂ­a [patch.crates-io] para evitar ^4.0 en crates.io y duplicidad de facet-core)
+# UUID v2225 (nbtx y facet se resuelven exclusivamente de forma unificada vía [patch.crates-io] para evitar ^4.0 en crates.io y duplicidad de facet-core)
 uuid = { version = "1.11.0", features = ["v4", "serde"] }
 
-# Runtime asÃƒÂ­ncrono multi-hilo para NetherNet, seÃƒÂ±alizaciÃƒÂ³n HTTP y Game Loop
+# Runtime asíncrono multi-hilo para NetherNet, señalización HTTP y Game Loop
 tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 bytes = "1.8"
 
-# Puente JNI, red nativa, serializaciÃƒÂ³n y logging Android
+# Puente JNI, red nativa, serialización y logging Android
 jni = "0.21"
 socket2 = "0.5"
 serde = { version = "1.0", features = ["derive"] }

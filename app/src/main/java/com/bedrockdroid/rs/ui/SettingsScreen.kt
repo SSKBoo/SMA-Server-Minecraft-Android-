@@ -14,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,7 +26,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bedrockdroid.rs.model.AndroidLauncherConfig
+import com.bedrockdroid.rs.model.LogStream
 import com.bedrockdroid.rs.model.ServerRuntimeState
+import com.bedrockdroid.rs.nativebridge.RustCoreBridge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(
@@ -35,7 +41,9 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val hardwareReport by ServerRuntimeState.hardwareReport.collectAsState()
+    var casBackupNotice by remember { mutableStateOf<String?>(null) }
 
     val (totalRamMb, largeHeapMb) = remember(hardwareReport) {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -232,6 +240,109 @@ fun SettingsScreen(
                 }
                 SettingSwitch("Prioridad I/O de chunks (ioprio BE)", config.ioPriorityBe) {
                     onUpdateConfig(config.copy(ioPriorityBe = it))
+                }
+            }
+        }
+
+        ElevatedCard(
+            colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Seguridad, Modo /lab (Experimental) y Backups CAS", fontWeight = FontWeight.Bold)
+                Text(
+                    "Los mundos experimentales se aíslan estrictamente en experimental_worlds/ para proteger tus mundos Vanilla.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF475569)
+                )
+                SettingSwitch("Bloqueo biométrico al abrir la app (opcional)", config.biometricLockEnabled) {
+                    onUpdateConfig(config.copy(biometricLockEnabled = it))
+                }
+                SettingSwitch("Modo Experimental /lab aislado (experimental_worlds/)", config.experimentalLabEnabled) { enabled ->
+                    onUpdateConfig(config.copy(experimentalLabEnabled = enabled))
+                    scope.launch(Dispatchers.IO) {
+                        RustCoreBridge.setExperimentalLabModeSafe(enabled)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Modo Fiesta por acelerómetro (/lab)",
+                        fontSize = 14.sp,
+                        modifier = Modifier.weight(1f).padding(end = 12.dp)
+                    )
+                    Switch(
+                        checked = config.partyModeSensorEnabled,
+                        enabled = config.experimentalLabEnabled,
+                        onCheckedChange = { onUpdateConfig(config.copy(partyModeSensorEnabled = it)) }
+                    )
+                }
+                val packToggles = remember {
+                    listOf(
+                        "action_fx" to "Action FX (partículas y efectos visuales)",
+                        "dynamic_colored_lights" to "Antorchas dinámicas y de colores",
+                        "living_skies_weather" to "Cielos vivos, auroras y clima por bioma",
+                        "farming_chef" to "Cultivos extra y estación de cocina",
+                        "wildlife_flora_plus" to "Fauna pasiva y flora extra",
+                        "furniture_villagers_plus" to "Muebles, 4 profesiones y micro-estructuras",
+                        "protectors_plus" to "Protectores extra (Copper/Tuff/Obsidian/Frost)",
+                        "illagers_hostiles_plus" to "Pillagers y hostiles balanceados por bioma",
+                        "bosses_plus" to "Jefes opcionales (Frostmaw/Wroughtnaut/Blossom)",
+                        "parkour_builder_materials" to "Parkour, escalada y materiales de construcción"
+                    )
+                }
+                var activePacks by remember { mutableStateOf(setOf<String>()) }
+                if (config.experimentalLabEnabled) {
+                    Text(
+                        "Packs Modulares Experimentales (Olas 38A/38B)",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = Color(0xFF1E293B)
+                    )
+                    packToggles.forEach { (key, title) ->
+                        val checked = key in activePacks
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(title, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
+                            Switch(
+                                checked = checked,
+                                onCheckedChange = { nowOn ->
+                                    activePacks = if (nowOn) activePacks + key else activePacks - key
+                                    scope.launch(Dispatchers.IO) {
+                                        RustCoreBridge.toggleExperimentalFeatureSafe(key)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                RustCoreBridge.createCasBackupSafe("ui-manual")
+                            }
+                            casBackupNotice = result
+                            ServerRuntimeState.appendLog(LogStream.STDOUT, "[CAS BLAKE3] $result")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Crear Backup CAS (BLAKE3)")
+                }
+                casBackupNotice?.let { notice ->
+                    Text(
+                        text = notice,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = Color(0xFF047857)
+                    )
                 }
             }
         }

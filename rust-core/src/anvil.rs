@@ -1,8 +1,9 @@
 use crate::enchanting::{EnchantId, Enchantment};
 use crate::inventory::InvSlot;
+use crate::item_catalog::*;
 
 pub const ANVIL_SURVIVAL_MAX_COST: u32 = 39;
-pub const ITEM_ENCHANTED_BOOK: i32 = 403;
+pub use crate::item_catalog::ITEM_ENCHANTED_BOOK;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnvilResult {
@@ -17,33 +18,44 @@ pub fn prior_work_penalty(prior_work: u32) -> u32 {
     (1u32 << prior_work.min(6)).saturating_sub(1)
 }
 
-/// Devuelve el ID de material de reparación para una herramienta o armadura conocida.
+/// Devuelve el ID de material de reparación para una herramienta o armadura canónica.
 pub fn repair_material_for_item(network_id: i32) -> Option<i32> {
     match network_id {
-        // Madera
-        268..=271 | 290 => Some(5), // oak_planks
-        // Piedra
-        272..=275 | 291 => Some(4), // cobblestone
-        // Hierro
-        256..=258 | 267 | 292 | 334..=337 => Some(305), // iron_ingot
-        // Diamante
-        276..=279 | 293 | 338..=341 => Some(306), // diamond
-        // Netherite
-        743..=751 => Some(742), // netherite_ingot
+        ITEM_WOODEN_SWORD..=ITEM_WOODEN_AXE | ITEM_WOODEN_HOE => Some(ITEM_OAK_PLANKS),
+        ITEM_STONE_SWORD..=ITEM_STONE_AXE | ITEM_STONE_HOE => Some(ITEM_COBBLESTONE),
+        ITEM_IRON_SWORD
+        | ITEM_IRON_SHOVEL..=ITEM_IRON_AXE
+        | ITEM_IRON_HOE
+        | ITEM_IRON_HELMET..=ITEM_IRON_BOOTS => Some(ITEM_IRON_INGOT),
+        ITEM_GOLDEN_SWORD..=ITEM_GOLDEN_AXE
+        | ITEM_GOLDEN_HOE
+        | ITEM_GOLDEN_HELMET..=ITEM_GOLDEN_BOOTS => Some(ITEM_GOLD_INGOT),
+        ITEM_DIAMOND_SWORD..=ITEM_DIAMOND_AXE
+        | ITEM_DIAMOND_HOE
+        | ITEM_DIAMOND_HELMET..=ITEM_DIAMOND_BOOTS => Some(ITEM_DIAMOND),
+        ITEM_NETHERITE_SWORD..=ITEM_NETHERITE_HOE
+        | ITEM_NETHERITE_HELMET..=ITEM_NETHERITE_BOOTS => Some(ITEM_NETHERITE_INGOT),
+        ITEM_LEATHER_HELMET..=ITEM_LEATHER_BOOTS => Some(ITEM_LEATHER),
+        ITEM_TURTLE_HELMET => Some(ITEM_TURTLE_SCUTE),
+        ITEM_ELYTRA => Some(ITEM_PHANTOM_MEMBRANE),
+        ITEM_SHIELD => Some(ITEM_OAK_PLANKS),
         _ => None,
     }
 }
 
 fn max_durability_for_item(network_id: i32) -> Option<u16> {
+    if let Some(spec) = crate::tools::tool_spec(network_id) {
+        return Some(spec.max_durability);
+    }
+    if let Some((_, _, max_dur)) = crate::tools::armor_spec(network_id) {
+        return Some(max_dur);
+    }
     match network_id {
-        268..=271 | 290 | 310..=313 => Some(59),   // wood
-        272..=275 | 291 | 314..=317 => Some(131),  // stone
-        256..=258 | 267 | 292 => Some(250),        // iron tools
-        276..=279 | 293 | 318..=320 => Some(1561), // diamond tools
-        743..=747 => Some(2031),                   // netherite tools
-        334..=337 => Some(240),                    // iron armor
-        338..=341 => Some(528),                    // diamond armor
-        748..=751 => Some(592),                    // netherite armor
+        ITEM_ELYTRA => Some(crate::combat_mobility::ELYTRA_MAX_DURABILITY),
+        ITEM_SHIELD => Some(crate::combat_mobility::SHIELD_MAX_DURABILITY),
+        ITEM_TRIDENT => Some(250),
+        ITEM_CROSSBOW => Some(465),
+        ITEM_BOW => Some(384),
         _ => None,
     }
 }
@@ -251,7 +263,7 @@ mod tests {
     #[test]
     fn anvil_repairs_with_material_and_enforces_39_level_cap() {
         let mut sword = InvSlot {
-            network_id: 276, // diamond_sword
+            network_id: ITEM_DIAMOND_SWORD,
             count: 1,
             block_runtime_id: 0,
             stack_network_id: 1,
@@ -259,7 +271,7 @@ mod tests {
             enchants: [None; 3],
         };
         let mut diamonds = InvSlot {
-            network_id: 306, // diamond
+            network_id: ITEM_DIAMOND,
             count: 2,
             block_runtime_id: 0,
             stack_network_id: 2,
@@ -292,7 +304,7 @@ mod tests {
     #[test]
     fn anvil_combines_enchanted_book_and_upgrades_same_enchant() {
         let mut pick = InvSlot {
-            network_id: 278, // diamond_pickaxe
+            network_id: ITEM_DIAMOND_PICKAXE,
             count: 1,
             block_runtime_id: 0,
             stack_network_id: 1,

@@ -13,15 +13,20 @@ android {
         applicationId = "com.bedrockdroid.rs"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.20.0"
+        versionCode = 14
+        versionName = "0.38.0"
     }
 
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a")
+            val abiProp = (project.findProperty("abiFilter") as? String)?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            if (abiProp != null && abiProp.isNotEmpty()) {
+                include(*abiProp.toTypedArray())
+            } else {
+                include("arm64-v8a", "armeabi-v7a", "x86_64")
+            }
             isUniversalApk = false
         }
     }

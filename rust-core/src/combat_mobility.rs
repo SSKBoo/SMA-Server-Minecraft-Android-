@@ -2,14 +2,12 @@ use crate::effects::EffectKind;
 use crate::inventory::{InvSlot, PlayerInventory};
 use crate::survival::{PlayerSurvival, INVULN_TICKS_AFTER_DAMAGE};
 
-pub const ITEM_ELYTRA: i32 = 444;
+pub use crate::item_catalog::{
+    ITEM_CROSSBOW, ITEM_ELYTRA, ITEM_FIREWORK_ROCKET, ITEM_SHIELD, ITEM_TOTEM_OF_UNDYING,
+    ITEM_TRIDENT,
+};
 pub const ELYTRA_MAX_DURABILITY: u16 = 432;
-pub const ITEM_FIREWORK_ROCKET: i32 = 401;
-pub const ITEM_SHIELD: i32 = 513;
 pub const SHIELD_MAX_DURABILITY: u16 = 336;
-pub const ITEM_TOTEM_OF_UNDYING: i32 = 449;
-pub const ITEM_TRIDENT: i32 = 455;
-pub const ITEM_CROSSBOW: i32 = 471;
 
 #[derive(Clone, Debug, Default)]
 pub struct ElytraState {
