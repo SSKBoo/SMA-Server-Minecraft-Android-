@@ -1,5 +1,6 @@
 package com.bedrockdroid.rs.ui
 
+import android.content.ClipData
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -39,9 +40,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -461,7 +462,7 @@ fun ConsoleScreen(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val clipboardManager = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val isServerRunning = isRunning
 
     var commandText by remember { mutableStateOf("") }
@@ -498,7 +499,9 @@ fun ConsoleScreen(
 
     val copyAllLogs: () -> Unit = {
         val fullText = LogBuffer.snapshotText(filteredLogs)
-        clipboardManager.setText(AnnotatedString(fullText))
+        coroutineScope.launch {
+            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("bedrockdroid_logs", fullText)))
+        }
         runCatching { Toast.makeText(context, "Logs copiados", Toast.LENGTH_SHORT).show() }
     }
 
@@ -541,7 +544,11 @@ fun ConsoleScreen(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             TextButton(onClick = {
-                                clipboardManager.setText(AnnotatedString(latestCrashText))
+                                coroutineScope.launch {
+                                    clipboard.setClipEntry(
+                                        ClipEntry(ClipData.newPlainText("bedrockdroid_crash", latestCrashText))
+                                    )
+                                }
                                 runCatching { Toast.makeText(context, "Crash copiado", Toast.LENGTH_SHORT).show() }
                             }) {
                                 Text("Copiar crash", fontSize = 12.sp)

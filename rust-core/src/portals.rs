@@ -130,6 +130,24 @@ pub fn ensure_safe_platform(store: &mut ChunkStore, tx: i32, ty: i32, tz: i32, f
     }
 }
 
+/// Devuelve las 9 coordenadas de chunk del anillo 3×3 centrado en `(tx, tz)` ordenadas por distancia radial.
+pub fn prewarm_portal_ring_coords(tx: i32, tz: i32) -> Vec<(i32, i32)> {
+    let base_cx = tx.div_euclid(16);
+    let base_cz = tz.div_euclid(16);
+    let mut coords = Vec::with_capacity(9);
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            coords.push((base_cx + dx, base_cz + dz));
+        }
+    }
+    coords.sort_by_key(|&(cx, cz)| {
+        let rx = cx - base_cx;
+        let rz = cz - base_cz;
+        (rx * rx + rz * rz, rx.abs(), rz.abs())
+    });
+    coords
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

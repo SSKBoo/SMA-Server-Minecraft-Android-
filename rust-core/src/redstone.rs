@@ -514,6 +514,7 @@ pub struct RedstoneEngine {
     comparator_mem: HashMap<BlockPos, u8>,
     hoppers: HashSet<BlockPos>,
     dispensers: HashMap<BlockPos, (bool, bool)>,
+    piston_extended_at: HashMap<BlockPos, u64>,
 }
 
 impl Default for RedstoneEngine {
@@ -532,6 +533,7 @@ impl RedstoneEngine {
             comparator_mem: HashMap::new(),
             hoppers: HashSet::new(),
             dispensers: HashMap::new(),
+            piston_extended_at: HashMap::new(),
         }
     }
 
@@ -1106,6 +1108,7 @@ impl RedstoneEngine {
             state: 1,
             progress: 0.0,
         });
+        self.piston_extended_at.insert(pos, self.current_tick);
         self.schedule_tick(pos, 2);
         self.propagate_moved_blocks(world, pos, &affected, updates);
     }
@@ -1123,7 +1126,12 @@ impl RedstoneEngine {
         self.set_world_block(world, head_pos, world.air_id(), updates);
         let mut affected = vec![head_pos];
 
-        if sticky {
+        let one_tick_pulse = self
+            .piston_extended_at
+            .remove(&pos)
+            .map(|t| self.current_tick.saturating_sub(t) == 1)
+            .unwrap_or(false);
+        if sticky && !one_tick_pulse {
             let pull_pos = (pos.0 + fx * 2, pos.1 + fy * 2, pos.2 + fz * 2);
             let pull_id = world.get_block(pull_pos.0, pull_pos.1, pull_pos.2);
             if pull_id != 0
@@ -1154,6 +1162,7 @@ impl RedstoneEngine {
             state: 3,
             progress: 1.0,
         });
+        self.piston_extended_at.insert(pos, self.current_tick);
         self.schedule_tick(pos, 2);
         self.propagate_moved_blocks(world, pos, &affected, updates);
     }
@@ -1505,9 +1514,12 @@ impl RedstoneEngine {
             }
         }
 
-        for cp in changed_positions {
-            let mut cascade = self.on_block_changed(world, cp);
-            updates.append(&mut cascade);
+        let mut seen_cascades = HashSet::new();
+        for cp in changed_positions.into_iter().take(128) {
+            if seen_cascades.insert(cp) {
+                let mut cascade = self.on_block_changed(world, cp);
+                updates.append(&mut cascade);
+            }
         }
 
         if let Some(cs) = containers {
@@ -2133,5 +2145,31 @@ mod tests {
             engine.drain_tick_with_containers(&mut world, Some(&mut cs), None, None);
         }
         assert_eq!(cs.chest((0, 65, 0)).unwrap()[0].count, 3);
+    }
+
+    #[test]
+    fn sticky_piston_one_tick_pulse_drops_block_without_duplication_or_loops() {
+        let mut world = ChunkStore::flat_for_test(0, 1, 2);
+        let mut engine = RedstoneEngine::new();
+        let sticky_piston = RedstoneBlockKind::Piston {
+            sticky: true,
+            facing: 5, // +X
+        }
+        .runtime_id();
+        world.set_block(0, 65, 0, sticky_piston);
+        world.set_block(1, 65, 0, 999);
+
+        // Pulso de 1 tick: activar en tick 0 y apagar en tick 1
+        world.set_block(-1, 65, 0, RedstoneBlockKind::RedstoneBlock.runtime_id());
+        engine.on_block_changed(&mut world, (-1, 65, 0));
+        assert_eq!(world.get_block(2, 65, 0), 999);
+
+        engine.drain_tick(&mut world); // current_tick = 1
+        world.set_block(-1, 65, 0, 0);
+        engine.on_block_changed(&mut world, (-1, 65, 0));
+
+        // Al retraerse tras un pulso de 1 tick, el bloque queda soltado en (2, 65, 0) sin duplicarse en (1, 65, 0)
+        assert_eq!(world.get_block(1, 65, 0), 0);
+        assert_eq!(world.get_block(2, 65, 0), 999);
     }
 }

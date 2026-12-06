@@ -27,6 +27,22 @@ pub struct VehicleEntity {
     pub rider: Option<String>,
 }
 
+impl VehicleEntity {
+    pub fn half_extent_xz(&self) -> f32 {
+        match self.kind {
+            VehicleKind::Boat => 0.68,
+            VehicleKind::Minecart => 0.49,
+        }
+    }
+
+    pub fn height(&self) -> f32 {
+        match self.kind {
+            VehicleKind::Boat => 0.56,
+            VehicleKind::Minecart => 0.70,
+        }
+    }
+}
+
 fn shared_fluid_table() -> &'static FluidTable {
     static FT: OnceLock<FluidTable> = OnceLock::new();
     FT.get_or_init(FluidTable::new)
@@ -90,6 +106,40 @@ impl VehicleWorld {
         v.rider.take().is_some()
     }
 
+    /// Desmonta al jugador buscando una posición libre de 2 bloques de alto sin atascarlo en sólidos.
+    pub fn safe_dismount(
+        &mut self,
+        runtime_id: u64,
+        store: &ChunkStore,
+    ) -> Option<(f32, f32, f32)> {
+        let v = self.vehicles.get_mut(&runtime_id)?;
+        v.rider.take()?;
+        let candidates = [
+            (0.0f32, 0.5f32, 0.0f32),
+            (1.0, 0.0, 0.0),
+            (-1.0, 0.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (0.0, 0.0, -1.0),
+            (0.0, 1.0, 0.0),
+            (1.0, 1.0, 0.0),
+            (-1.0, 1.0, 0.0),
+            (0.0, 1.0, 1.0),
+            (0.0, 1.0, -1.0),
+        ];
+        for (ox, oy, oz) in candidates {
+            let cx = v.x + ox;
+            let cy = v.y + oy;
+            let cz = v.z + oz;
+            let bx = cx.floor() as i32;
+            let by = cy.floor() as i32;
+            let bz = cz.floor() as i32;
+            if !store.is_solid(bx, by, bz) && !store.is_solid(bx, by + 1, bz) {
+                return Some((cx, cy, cz));
+            }
+        }
+        Some((v.x, v.y + 2.0, v.z))
+    }
+
     pub fn first_id(&self) -> Option<u64> {
         self.vehicles.keys().next().copied()
     }
@@ -118,12 +168,32 @@ impl VehicleWorld {
     }
 
     pub fn step(&mut self, store: &ChunkStore) -> Vec<VehicleEntity> {
+        self.step_with_entities(store, &[])
+    }
+
+    /// Avanza la física de vehículos con colisión AABB contra bloques sólidos y entidades externas `(x, y, z, half_extent)`.
+    pub fn step_with_entities(
+        &mut self,
+        store: &ChunkStore,
+        entity_aabbs: &[(f32, f32, f32, f32)],
+    ) -> Vec<VehicleEntity> {
         let ft = shared_fluid_table();
         let rail_id = block_state_hash_nbtx_props("minecraft:rail", &[]);
         let powered_rail_id = block_state_hash_nbtx_props("minecraft:golden_rail", &[]);
         let mut moved = Vec::new();
+        let ids: Vec<u64> = self.vehicles.keys().copied().collect();
 
-        for v in self.vehicles.values_mut() {
+        for id in ids {
+            let other_vehicles: Vec<(f32, f32, f32, f32)> = self
+                .vehicles
+                .iter()
+                .filter(|(&oid, _)| oid != id)
+                .map(|(_, ov)| (ov.x, ov.y, ov.z, ov.half_extent_xz()))
+                .collect();
+
+            let Some(v) = self.vehicles.get_mut(&id) else {
+                continue;
+            };
             let bx = v.x.floor() as i32;
             let by = v.y.floor() as i32;
             let bz = v.z.floor() as i32;
@@ -156,8 +226,8 @@ impl VehicleWorld {
                         v.vy = 0.0;
                     } else if blk == rail_id {
                         v.vy = 0.0;
-                        v.vx *= 0.95;
-                        v.vz *= 0.95;
+                        v.vx *= 0.94;
+                        v.vz *= 0.94;
                     } else {
                         v.vy = (v.vy - 0.04).max(-0.8);
                         v.vx *= 0.50;
@@ -165,19 +235,54 @@ impl VehicleWorld {
                     }
                 }
             }
+            if v.vx.abs() < 0.002 {
+                v.vx = 0.0;
+            }
+            if v.vz.abs() < 0.002 {
+                v.vz = 0.0;
+            }
+
+            let half = v.half_extent_xz();
+            let height = v.height();
+            let is_passable_block = |px: i32, py: i32, pz: i32| -> bool {
+                let bid = store.get_block(px, py, pz);
+                !store.is_solid(px, py, pz)
+                    || ft.classify(bid).is_some()
+                    || bid == rail_id
+                    || bid == powered_rail_id
+            };
+            let aabb_free = |cx: f32, cy: f32, cz: f32| -> bool {
+                let min_x = (cx - half).floor() as i32;
+                let max_x = (cx + half).floor() as i32;
+                let min_y = cy.floor() as i32;
+                let max_y = (cy + height - 0.05).floor() as i32;
+                let min_z = (cz - half).floor() as i32;
+                let max_z = (cz + half).floor() as i32;
+                for ix in min_x..=max_x {
+                    for iy in min_y..=max_y {
+                        for iz in min_z..=max_z {
+                            if !is_passable_block(ix, iy, iz) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                for &(ex, ey, ez, e_half) in entity_aabbs.iter().chain(other_vehicles.iter()) {
+                    if (cx - ex).abs() < (half + e_half)
+                        && (cz - ez).abs() < (half + e_half)
+                        && (cy - ey).abs() < 1.2
+                    {
+                        return false;
+                    }
+                }
+                true
+            };
 
             let nx = v.x + v.vx;
             let ny = v.y + v.vy;
             let nz = v.z + v.vz;
-            let is_passable = |px: i32, py: i32, pz: i32| -> bool {
-                let id = store.get_block(px, py, pz);
-                !store.is_solid(px, py, pz)
-                    || ft.classify(id).is_some()
-                    || id == rail_id
-                    || id == powered_rail_id
-            };
             let mut changed = false;
-            if is_passable(nx.floor() as i32, by, bz) {
+            if aabb_free(nx, v.y, v.z) {
                 if (nx - v.x).abs() > 1e-4 {
                     v.x = nx;
                     changed = true;
@@ -185,7 +290,7 @@ impl VehicleWorld {
             } else {
                 v.vx = 0.0;
             }
-            if is_passable(bx, by, nz.floor() as i32) {
+            if aabb_free(v.x, v.y, nz) {
                 if (nz - v.z).abs() > 1e-4 {
                     v.z = nz;
                     changed = true;
@@ -193,7 +298,7 @@ impl VehicleWorld {
             } else {
                 v.vz = 0.0;
             }
-            if is_passable(bx, ny.floor() as i32, bz) {
+            if aabb_free(v.x, ny, v.z) {
                 if (ny - v.y).abs() > 1e-4 {
                     v.y = ny;
                     changed = true;
@@ -236,5 +341,30 @@ mod tests {
         let cart = vw.spawn(VehicleKind::Minecart, 10.5, 64.0, 1.5).unwrap();
         let _ = vw.step(&store);
         assert!(vw.get(cart.runtime_id).unwrap().z > 1.5);
+    }
+
+    #[test]
+    fn vehicle_aabb_collision_braking_and_safe_dismount_work() {
+        let mut store = ChunkStore::flat_for_test(0, 1, 2);
+        let rail = block_state_hash_nbtx_props("minecraft:rail", &[]);
+        store.set_block(4, 64, 4, rail);
+        store.set_block(4, 64, 5, 1); // Muro sólido delante
+        store.set_block(4, 65, 5, 1);
+
+        let mut vw = VehicleWorld::new();
+        let cart = vw.spawn(VehicleKind::Minecart, 4.5, 64.0, 4.3).unwrap();
+        assert!(vw.mount(cart.runtime_id, "Alex"));
+        assert!(vw.steer(cart.runtime_id, 1.0, 0.0)); // +Z hacia el muro
+
+        // Colisión contra entidad externa bloquea el avance
+        let _ = vw.step_with_entities(&store, &[(4.5, 64.0, 4.9, 0.4)]);
+        assert!((vw.get(cart.runtime_id).unwrap().z - 4.3).abs() < 1e-4);
+
+        // Desmontaje seguro evita el muro sólido y coloca al jugador en espacio libre
+        let pos = vw.safe_dismount(cart.runtime_id, &store).unwrap();
+        let bx = pos.0.floor() as i32;
+        let by = pos.1.floor() as i32;
+        let bz = pos.2.floor() as i32;
+        assert!(!store.is_solid(bx, by, bz) && !store.is_solid(bx, by + 1, bz));
     }
 }

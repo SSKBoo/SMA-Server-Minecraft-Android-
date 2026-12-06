@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// Generador de terreno base para consultas deterministas en `ChunkStore`.
 pub trait WorldGenerator: Send + Sync {
@@ -1249,6 +1249,262 @@ fn zigzag32(v: i32) -> u32 {
     ((v << 1) ^ (v >> 31)) as u32
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChunkCacheFormat {
+    Bedrock,
+    Java,
+}
+
+type ChunkCacheKey = (i32, i32, i32, ChunkCacheFormat);
+
+/// Caché LRU acotada en RAM de payloads de chunks ya serializados/comprimidos.
+#[derive(Debug)]
+pub struct ChunkPayloadCache {
+    max_entries: usize,
+    order: VecDeque<ChunkCacheKey>,
+    map: HashMap<ChunkCacheKey, Vec<u8>>,
+    hits: u64,
+    misses: u64,
+}
+
+impl ChunkPayloadCache {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(9),
+            order: VecDeque::new(),
+            map: HashMap::new(),
+            hits: 0,
+            misses: 0,
+        }
+    }
+
+    pub fn for_tier(tier: crate::config::HardwareTier) -> Self {
+        let cap = match tier {
+            crate::config::HardwareTier::Eco | crate::config::HardwareTier::Auto => 64,
+            crate::config::HardwareTier::Standard => 128,
+            crate::config::HardwareTier::Full => 256,
+        };
+        Self::new(cap)
+    }
+
+    pub fn set_max_entries(&mut self, max_entries: usize) {
+        self.max_entries = max_entries.max(9);
+        while self.map.len() > self.max_entries {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.max_entries
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn stats(&self) -> (u64, u64) {
+        (self.hits, self.misses)
+    }
+
+    pub fn clear(&mut self) {
+        self.order.clear();
+        self.map.clear();
+    }
+
+    pub fn get(
+        &mut self,
+        dim_id: i32,
+        cx: i32,
+        cz: i32,
+        format: ChunkCacheFormat,
+    ) -> Option<Vec<u8>> {
+        let key = (dim_id, cx, cz, format);
+        if let Some(bytes) = self.map.get(&key).cloned() {
+            self.hits = self.hits.saturating_add(1);
+            if let Some(pos) = self.order.iter().position(|k| *k == key) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(key);
+            Some(bytes)
+        } else {
+            self.misses = self.misses.saturating_add(1);
+            None
+        }
+    }
+
+    pub fn insert(
+        &mut self,
+        dim_id: i32,
+        cx: i32,
+        cz: i32,
+        format: ChunkCacheFormat,
+        payload: Vec<u8>,
+    ) {
+        let key = (dim_id, cx, cz, format);
+        if self.map.contains_key(&key) {
+            if let Some(pos) = self.order.iter().position(|k| *k == key) {
+                self.order.remove(pos);
+            }
+        } else {
+            while self.map.len() >= self.max_entries {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.map.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.order.push_back(key);
+        self.map.insert(key, payload);
+    }
+
+    pub fn invalidate_chunk(&mut self, dim_id: i32, cx: i32, cz: i32) {
+        for fmt in [ChunkCacheFormat::Bedrock, ChunkCacheFormat::Java] {
+            let key = (dim_id, cx, cz, fmt);
+            if self.map.remove(&key).is_some() {
+                if let Some(pos) = self.order.iter().position(|k| *k == key) {
+                    self.order.remove(pos);
+                }
+            }
+        }
+    }
+
+    pub fn invalidate_block(&mut self, dim_id: i32, bx: i32, bz: i32) {
+        self.invalidate_chunk(dim_id, bx.div_euclid(16), bz.div_euclid(16));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TickingArea {
+    pub name: String,
+    pub dim_id: i32,
+    pub min_cx: i32,
+    pub max_cx: i32,
+    pub min_cz: i32,
+    pub max_cz: i32,
+}
+
+impl TickingArea {
+    pub fn contains_chunk(&self, dim_id: i32, cx: i32, cz: i32) -> bool {
+        self.dim_id == dim_id
+            && (self.min_cx..=self.max_cx).contains(&cx)
+            && (self.min_cz..=self.max_cz).contains(&cz)
+    }
+}
+
+/// Administrador de `/tickingarea` acotado por `HardwareTier`.
+#[derive(Debug, Default)]
+pub struct TickingAreaManager {
+    max_areas: usize,
+    areas: Vec<TickingArea>,
+}
+
+impl TickingAreaManager {
+    pub fn for_tier(tier: crate::config::HardwareTier) -> Self {
+        let max_areas = match tier {
+            crate::config::HardwareTier::Eco | crate::config::HardwareTier::Auto => 2,
+            crate::config::HardwareTier::Standard => 4,
+            crate::config::HardwareTier::Full => 8,
+        };
+        Self {
+            max_areas,
+            areas: Vec::new(),
+        }
+    }
+
+    pub fn set_max_areas(&mut self, max_areas: usize) {
+        self.max_areas = max_areas.max(1);
+    }
+
+    pub fn max_areas(&self) -> usize {
+        self.max_areas
+    }
+
+    pub fn add(
+        &mut self,
+        name: &str,
+        dim_id: i32,
+        cx1: i32,
+        cz1: i32,
+        cx2: i32,
+        cz2: i32,
+    ) -> Result<TickingArea, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("El nombre de la tickingarea no puede estar vacío.".to_string());
+        }
+        let cap = self.max_areas.max(1);
+        if self.areas.len() >= cap {
+            return Err(format!(
+                "Límite de tickingareas alcanzado ({}/{} para el tier actual).",
+                self.areas.len(),
+                cap
+            ));
+        }
+        if self
+            .areas
+            .iter()
+            .any(|a| a.name.eq_ignore_ascii_case(trimmed))
+        {
+            return Err(format!("Ya existe una tickingarea llamada '{}'.", trimmed));
+        }
+        let min_cx = cx1.min(cx2);
+        let max_cx = cx1.max(cx2).min(min_cx.saturating_add(3));
+        let min_cz = cz1.min(cz2);
+        let max_cz = cz1.max(cz2).min(min_cz.saturating_add(3));
+        let area = TickingArea {
+            name: trimmed.to_string(),
+            dim_id,
+            min_cx,
+            max_cx,
+            min_cz,
+            max_cz,
+        };
+        self.areas.push(area.clone());
+        Ok(area)
+    }
+
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.areas.len();
+        self.areas
+            .retain(|a| !a.name.eq_ignore_ascii_case(name.trim()));
+        self.areas.len() != before
+    }
+
+    pub fn list(&self) -> &[TickingArea] {
+        &self.areas
+    }
+
+    pub fn is_chunk_ticking(&self, dim_id: i32, cx: i32, cz: i32) -> bool {
+        self.areas.iter().any(|a| a.contains_chunk(dim_id, cx, cz))
+    }
+
+    pub fn active_chunks_in_dim(&self, dim_id: i32) -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
+        for a in &self.areas {
+            if a.dim_id != dim_id {
+                continue;
+            }
+            for cx in a.min_cx..=a.max_cx {
+                for cz in a.min_cz..=a.max_cz {
+                    if !out.contains(&(cx, cz)) {
+                        out.push((cx, cz));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1523,5 +1779,42 @@ mod tests {
         assert!(saw_river, "debe generar ríos continuos");
         assert!(saw_water_aquifer, "debe generar acuíferos de agua en y < 0");
         assert!(saw_lava_aquifer, "debe generar acuíferos de lava profundos");
+    }
+
+    #[test]
+    fn chunk_payload_cache_lru_tiers_and_invalidation_work() {
+        let eco = ChunkPayloadCache::for_tier(crate::config::HardwareTier::Eco);
+        assert_eq!(eco.capacity(), 64);
+        assert_eq!(
+            ChunkPayloadCache::for_tier(crate::config::HardwareTier::Standard).capacity(),
+            128
+        );
+        assert_eq!(
+            ChunkPayloadCache::for_tier(crate::config::HardwareTier::Full).capacity(),
+            256
+        );
+
+        let mut small = ChunkPayloadCache::new(9);
+        for i in 0..10 {
+            small.insert(0, i, 0, ChunkCacheFormat::Bedrock, vec![i as u8]);
+        }
+        assert_eq!(small.len(), 9);
+        assert!(small.get(0, 0, 0, ChunkCacheFormat::Bedrock).is_none());
+        assert_eq!(small.get(0, 1, 0, ChunkCacheFormat::Bedrock), Some(vec![1]));
+        // Invalidar bloque en (-1, 64, 0) limpia chunk (-1, 0), pero bloque (16, 64, 0) limpia chunk (1, 0)
+        small.invalidate_block(0, 16, 0);
+        assert!(small.get(0, 1, 0, ChunkCacheFormat::Bedrock).is_none());
+    }
+
+    #[test]
+    fn ticking_area_manager_respects_tier_quota_and_remove() {
+        let mut mgr = TickingAreaManager::for_tier(crate::config::HardwareTier::Eco);
+        assert_eq!(mgr.max_areas(), 2);
+        assert!(mgr.add("iron_farm", 0, 0, 0, 1, 1).is_ok());
+        assert!(mgr.is_chunk_ticking(0, 1, 1));
+        assert!(mgr.add("crop_farm", 0, 4, 4, 5, 5).is_ok());
+        assert!(mgr.add("overflow", 0, 8, 8, 9, 9).is_err());
+        assert!(mgr.remove("iron_farm"));
+        assert!(!mgr.is_chunk_ticking(0, 1, 1));
     }
 }

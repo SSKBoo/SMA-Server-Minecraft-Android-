@@ -869,10 +869,30 @@ pub async fn handle_java_connection(
                         let Some((cx, cz)) = pending_chunks.pop_front() else {
                             break;
                         };
-                        let cpkt_opt = crate::runtime::world_store()
+                        let cpkt_opt = crate::runtime::chunk_payload_cache()
                             .lock()
                             .ok()
-                            .map(|store| build_level_chunk_with_light_packet(cx, cz, &store));
+                            .and_then(|mut c| {
+                                c.get(0, cx, cz, crate::world::ChunkCacheFormat::Java)
+                            })
+                            .or_else(|| {
+                                let built = crate::runtime::world_store()
+                                    .lock()
+                                    .ok()
+                                    .map(|store| build_level_chunk_with_light_packet(cx, cz, &store));
+                                if let Some(ref bytes) = built {
+                                    if let Ok(mut c) = crate::runtime::chunk_payload_cache().lock() {
+                                        c.insert(
+                                            0,
+                                            cx,
+                                            cz,
+                                            crate::world::ChunkCacheFormat::Java,
+                                            bytes.clone(),
+                                        );
+                                    }
+                                }
+                                built
+                            });
                         if let Some(cpkt) = cpkt_opt {
                             if write_half.write_all(&cpkt).await.is_err() {
                                 break 'conn;

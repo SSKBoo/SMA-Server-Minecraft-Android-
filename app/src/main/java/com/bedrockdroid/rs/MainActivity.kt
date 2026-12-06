@@ -31,7 +31,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.bedrockdroid.rs.crash.CrashHandler
 import com.bedrockdroid.rs.engine.EngineLaunchPlanner
 import com.bedrockdroid.rs.model.HardwareScanReport
+import com.bedrockdroid.rs.model.HardwareTierQuota
 import com.bedrockdroid.rs.model.LauncherPrefs
+import com.bedrockdroid.rs.model.LauncherStartupUiState
 import com.bedrockdroid.rs.model.LogBuffer
 import com.bedrockdroid.rs.model.LogLevel
 import com.bedrockdroid.rs.model.NetworkProbeReport
@@ -196,6 +198,15 @@ class MainActivity : FragmentActivity() {
                     var latestCrashFile by remember { mutableStateOf<File?>(null) }
                     var latestCrashText by remember { mutableStateOf<String?>(null) }
 
+                    var startupUiState by remember {
+                        mutableStateOf(
+                            LauncherStartupUiState(
+                                isBlockingSplash = false,
+                                isHydratingBackground = true,
+                                quota = HardwareTierQuota.ECO
+                            )
+                        )
+                    }
                     LaunchedEffect(Unit) {
                         try {
                             CrashHandler.refreshState(this@MainActivity)
@@ -220,6 +231,7 @@ class MainActivity : FragmentActivity() {
                                 runCatching { EngineLaunchPlanner.scanDeviceHardware(this@MainActivity) }
                                 runCatching { EngineLaunchPlanner.probeNetwork(config) }
                             }
+                            startupUiState = startupUiState.copy(isHydratingBackground = false)
                         } catch (oom: OutOfMemoryError) {
                             CrashHandler.logCriticalThrowable(this@MainActivity, "MainActivity.LaunchedEffect", oom)
                         } catch (t: Throwable) {

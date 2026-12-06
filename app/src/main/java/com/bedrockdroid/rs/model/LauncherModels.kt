@@ -448,3 +448,28 @@ object ServerRuntimeState {
         LogBuffer.clear()
     }
 }
+
+enum class HardwareTierQuota(
+    val id: String,
+    val chunkCacheCapacity: Int,
+    val maxTickingAreas: Int
+) {
+    ECO("eco", 64, 2),
+    STANDARD("standard", 128, 4),
+    FULL("full", 256, 8);
+
+    companion object {
+        fun fromTierName(raw: String): HardwareTierQuota = when (raw.trim().lowercase()) {
+            "eco", "low", "1", "auto" -> ECO
+            "standard", "std", "mid", "medium", "2" -> STANDARD
+            "full", "high", "ultra", "3" -> FULL
+            else -> ECO
+        }
+    }
+}
+
+data class LauncherStartupUiState(
+    val isBlockingSplash: Boolean = false,
+    val isHydratingBackground: Boolean = true,
+    val quota: HardwareTierQuota = HardwareTierQuota.ECO
+)

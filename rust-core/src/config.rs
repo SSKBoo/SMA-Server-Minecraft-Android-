@@ -41,6 +41,24 @@ pub struct HardwareProfile {
     pub particle_budget_per_tick: usize,
 }
 
+impl HardwareProfile {
+    pub fn chunk_cache_capacity(self) -> usize {
+        match self.effective_tier {
+            HardwareTier::Eco | HardwareTier::Auto => 64,
+            HardwareTier::Standard => 128,
+            HardwareTier::Full => 256,
+        }
+    }
+
+    pub fn max_ticking_areas(self) -> usize {
+        match self.effective_tier {
+            HardwareTier::Eco | HardwareTier::Auto => 2,
+            HardwareTier::Standard => 4,
+            HardwareTier::Full => 8,
+        }
+    }
+}
+
 impl HardwareTier {
     pub fn from_str_lossy(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -459,7 +477,7 @@ pub fn required_op_level_for_command(cmd: &str) -> u8 {
         "/kick" | "/ban" | "/pardon" | "/op" | "/deop" | "/whitelist" | "/allowlist" => 3,
         "/gamemode" | "/tp" | "/give" | "/time" | "/weather" | "/summon" | "/effect"
         | "/setblock" | "/fill" | "/enchant" | "/anvil" | "/brew" | "/barter" | "/trade"
-        | "/advancement" | "/scoreboard" | "/locate" | "/function" | "/lab" => 2,
+        | "/advancement" | "/scoreboard" | "/locate" | "/function" | "/lab" | "/tickingarea" => 2,
         _ => 0,
     }
 }

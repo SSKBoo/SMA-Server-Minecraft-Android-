@@ -141,6 +141,8 @@ static BOSS_WORLD: OnceLock<Mutex<crate::bosses::BossWorld>> = OnceLock::new();
 static RAID_MANAGER: OnceLock<Mutex<crate::raids::RaidManager>> = OnceLock::new();
 static COPPER_WORLD: OnceLock<Mutex<crate::copper_sculk::CopperWorld>> = OnceLock::new();
 static SCULK_WORLD: OnceLock<Mutex<crate::copper_sculk::SculkWorld>> = OnceLock::new();
+static CHUNK_PAYLOAD_CACHE: OnceLock<Mutex<crate::world::ChunkPayloadCache>> = OnceLock::new();
+static TICKING_AREAS: OnceLock<Mutex<crate::world::TickingAreaManager>> = OnceLock::new();
 static NETHER_STORE: OnceLock<Mutex<crate::world::ChunkStore>> = OnceLock::new();
 static END_STORE: OnceLock<Mutex<crate::world::ChunkStore>> = OnceLock::new();
 static PACK_REGISTRY: OnceLock<Mutex<crate::packs::PackRegistry>> = OnceLock::new();
@@ -1031,6 +1033,7 @@ fn broadcast_redstone_updates(updates: Vec<crate::redstone::RedstoneUpdate>) {
                 z,
                 runtime_id,
             } => {
+                invalidate_chunk_cache_block(0, x, z);
                 publish_broadcast(build_v2225_update_block_bytes(
                     x,
                     y,
@@ -1194,6 +1197,71 @@ pub fn store_for_dimension(
         crate::dimensions::DimensionId::Nether => nether_store(),
         crate::dimensions::DimensionId::TheEnd => end_store(),
     }
+}
+
+pub fn chunk_payload_cache() -> &'static Mutex<crate::world::ChunkPayloadCache> {
+    CHUNK_PAYLOAD_CACHE.get_or_init(|| {
+        let tier = current_hardware_profile().effective_tier;
+        Mutex::new(crate::world::ChunkPayloadCache::for_tier(tier))
+    })
+}
+
+pub fn ticking_areas() -> &'static Mutex<crate::world::TickingAreaManager> {
+    TICKING_AREAS.get_or_init(|| {
+        let tier = current_hardware_profile().effective_tier;
+        Mutex::new(crate::world::TickingAreaManager::for_tier(tier))
+    })
+}
+
+pub fn invalidate_chunk_cache_block(dim_id: i32, bx: i32, bz: i32) {
+    if let Ok(mut cache) = chunk_payload_cache().lock() {
+        cache.invalidate_block(dim_id, bx, bz);
+    }
+}
+
+/// Precalienta el anillo 3×3 alrededor de `(center_x, center_z)` en `ChunkPayloadCache`.
+pub fn prewarm_spawn_ring(
+    dim: crate::dimensions::DimensionId,
+    center_x: i32,
+    center_z: i32,
+) -> usize {
+    let coords = crate::portals::prewarm_portal_ring_coords(center_x, center_z);
+    for &(cx, cz) in &coords {
+        ensure_chunk_structures_generated(dim, cx, cz);
+    }
+    let snaps: Vec<(i32, i32, crate::world::ChunkBuildSnapshot)> =
+        if let Ok(store) = store_for_dimension(dim).lock() {
+            coords
+                .iter()
+                .map(|&(cx, cz)| (cx, cz, store.snapshot_chunk_build(cx, cz)))
+                .collect()
+        } else {
+            return 0;
+        };
+    let dim_id = dim.as_i32();
+    let payloads: Vec<(i32, i32, Vec<u8>)> = snaps
+        .into_iter()
+        .map(|(cx, cz, snap)| {
+            (
+                cx,
+                cz,
+                snap.build_chunk_payload_for_dim(DEFAULT_SPAWN_BIOME_ID, dim_id),
+            )
+        })
+        .collect();
+    let count = payloads.len();
+    if let Ok(mut cache) = chunk_payload_cache().lock() {
+        for (cx, cz, bytes) in payloads {
+            cache.insert(
+                dim_id,
+                cx,
+                cz,
+                crate::world::ChunkCacheFormat::Bedrock,
+                bytes,
+            );
+        }
+    }
+    count
 }
 
 static GENERATED_STRUCTURE_CHUNKS: OnceLock<Mutex<std::collections::HashSet<(i32, i32, i32)>>> =
@@ -2330,6 +2398,7 @@ fn handle_world_command(message: &str, peer_addr: SocketAddr) -> bool {
                 };
                 let norm_id = normalize_override_runtime_id(id);
                 publish_broadcast(build_v2225_update_block_bytes(x, y, z, norm_id));
+                invalidate_chunk_cache_block(0, x, z);
                 crate::bridge::cross_play_bus().publish(crate::bridge::UnifiedEvent::BlockUpdate {
                     x,
                     y,
@@ -2338,6 +2407,7 @@ fn handle_world_command(message: &str, peer_addr: SocketAddr) -> bool {
                     java_state_id: crate::bridge::bedrock_to_java_block(norm_id),
                 });
                 broadcast_redstone_updates(rs_updates);
+                invalidate_chunk_cache_block(0, x, z);
                 let n = save_world_overrides(&world_base);
                 log::info!(
                     "[Bedrock World] /setblock ({},{},{}) -> {} ejecutado por {} ({} overrides guardados)",
@@ -2352,6 +2422,68 @@ fn handle_world_command(message: &str, peer_addr: SocketAddr) -> bool {
         } else {
             log::warn!("[Bedrock World] Uso: /setblock <x> <y> <z> <block_runtime_id>");
         }
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix("/tickingarea") {
+        let parts: Vec<_> = rest.split_whitespace().collect();
+        let reply = match parts.first().copied() {
+            Some("add") if parts.len() >= 6 => {
+                let name = parts[1];
+                let cx1 = parts[2].parse::<i32>().unwrap_or(0).div_euclid(16);
+                let cz1 = parts[3].parse::<i32>().unwrap_or(0).div_euclid(16);
+                let cx2 = parts[4].parse::<i32>().unwrap_or(0).div_euclid(16);
+                let cz2 = parts[5].parse::<i32>().unwrap_or(0).div_euclid(16);
+                match ticking_areas().lock() {
+                    Ok(mut mgr) => match mgr.add(name, 0, cx1, cz1, cx2, cz2) {
+                        Ok(area) => format!(
+                            "TickingArea '{}' agregada: chunks ({},{})..({},{})",
+                            area.name, area.min_cx, area.min_cz, area.max_cx, area.max_cz
+                        ),
+                        Err(e) => e,
+                    },
+                    Err(_) => "Error accediendo a tickingareas.".to_string(),
+                }
+            }
+            Some("remove") if parts.len() >= 2 => {
+                let removed = ticking_areas()
+                    .lock()
+                    .map(|mut mgr| mgr.remove(parts[1]))
+                    .unwrap_or(false);
+                if removed {
+                    format!("TickingArea '{}' eliminada.", parts[1])
+                } else {
+                    format!("No existe la TickingArea '{}'.", parts[1])
+                }
+            }
+            Some("list") | None => match ticking_areas().lock() {
+                Ok(mgr) => {
+                    let areas = mgr.list();
+                    if areas.is_empty() {
+                        format!("Sin TickingAreas activas (máx {}).", mgr.max_areas())
+                    } else {
+                        let items: Vec<String> = areas
+                            .iter()
+                            .map(|a| {
+                                format!(
+                                    "{}[dim={},({},{})..({},{})]",
+                                    a.name, a.dim_id, a.min_cx, a.min_cz, a.max_cx, a.max_cz
+                                )
+                            })
+                            .collect();
+                        format!(
+                            "TickingAreas ({}/{}): {}",
+                            areas.len(),
+                            mgr.max_areas(),
+                            items.join(", ")
+                        )
+                    }
+                }
+                Err(_) => "Error leyendo tickingareas.".to_string(),
+            },
+            _ => "Uso: /tickingarea <add <nombre> <x1> <z1> <x2> <z2> | remove <nombre> | list>"
+                .to_string(),
+        };
+        send_server_chat(peer_addr, &reply);
         return true;
     }
     if let Some((w_kind, w_dur)) = crate::weather::WeatherState::parse_weather_command(message) {
@@ -4789,7 +4921,9 @@ pub fn apply_block_place_in_dim(
     } else {
         effective_id
     };
+    invalidate_chunk_cache_block(dim.as_i32(), x, z);
     publish_broadcast(build_v2225_update_block_bytes(x, y, z, final_id));
+    invalidate_chunk_cache_block(dim.as_i32(), x, z);
     crate::bridge::cross_play_bus().publish(crate::bridge::UnifiedEvent::BlockUpdate {
         x,
         y,
@@ -4881,6 +5015,7 @@ pub fn apply_block_break_in_dim(
         publish_broadcast(crate::entities::build_v2225_add_actor_bytes(&falling_mob));
     }
     publish_broadcast(build_v2225_update_block_bytes(x, y, z, next_id));
+    invalidate_chunk_cache_block(dim.as_i32(), x, z);
     crate::bridge::cross_play_bus().publish(crate::bridge::UnifiedEvent::BlockUpdate {
         x,
         y,
@@ -6424,16 +6559,33 @@ pub fn pump_pending_chunks_batch(
             if use_dynamic_chunks {
                 ensure_chunk_structures_generated(progress.dimension, cx, cz);
             }
-            let chunk_payload = if use_dynamic_chunks {
-                let snap = store_for_dimension(progress.dimension)
-                    .lock()
-                    .ok()
-                    .map(|s| s.snapshot_chunk_build(cx, cz));
-                snap.map(|s| s.build_chunk_payload_for_dim(DEFAULT_SPAWN_BIOME_ID, dim_id))
-                    .unwrap_or_else(|| template.to_vec())
+            let chunk_payload = if let Ok(mut cache) = chunk_payload_cache().lock() {
+                cache.get(dim_id, cx, cz, crate::world::ChunkCacheFormat::Bedrock)
             } else {
-                template.to_vec()
-            };
+                None
+            }
+            .unwrap_or_else(|| {
+                let built = if use_dynamic_chunks {
+                    let snap = store_for_dimension(progress.dimension)
+                        .lock()
+                        .ok()
+                        .map(|s| s.snapshot_chunk_build(cx, cz));
+                    snap.map(|s| s.build_chunk_payload_for_dim(DEFAULT_SPAWN_BIOME_ID, dim_id))
+                        .unwrap_or_else(|| template.to_vec())
+                } else {
+                    template.to_vec()
+                };
+                if let Ok(mut cache) = chunk_payload_cache().lock() {
+                    cache.insert(
+                        dim_id,
+                        cx,
+                        cz,
+                        crate::world::ChunkCacheFormat::Bedrock,
+                        built.clone(),
+                    );
+                }
+                built
+            });
             if let Ok(chunk_bytes) =
                 build_v2225_level_chunk_packet_for_dim(cx, cz, dim_id, chunk_payload)
             {
@@ -6471,10 +6623,11 @@ pub fn pump_pending_chunks_batch(
             );
         }
 
-        // Esperar a entregar los 25 chunks (-2..=2, acorde a ChunkRadiusUpdated=2 / view_radius=32) antes de PlayStatus::PlayerSpawn.
+        // Fast-Spawn: emitir PlayStatus::PlayerSpawn inmediatamente al completar el anillo 3×3 (9 chunks),
+        // manteniendo el resto del radio de visión en streaming espiral progresivo.
         if progress.pending_spawn_finish
             && !progress.has_sent_player_spawn_status
-            && progress.pending_chunks.is_empty()
+            && (progress.chunks_sent_count >= 9 || progress.pending_chunks.is_empty())
         {
             send_spawn_finish_sequence(conn, session, progress, peer_addr, now);
         }
@@ -7383,9 +7536,10 @@ pub fn handle_bedrock_session_data(
                         let mut immediate_sent = 0usize;
                         if !progress.has_sent_initial_chunks {
                             progress.has_sent_initial_chunks = true;
+                            let _ = prewarm_spawn_ring(progress.dimension, 0, 0);
                             queued_total = queue_spawn_chunks(progress);
                             immediate_sent = pump_pending_chunks_batch(
-                                conn, session, progress, peer_addr, now, 4,
+                                conn, session, progress, peer_addr, now, 9,
                             );
                         }
 
@@ -7664,6 +7818,7 @@ pub fn handle_bedrock_session_data(
                                             &mut dst, tx, ty, tz, floor_id,
                                         );
                                     }
+                                    let _ = prewarm_spawn_ring(target_dim, tx, tz);
                                     progress.dimension = target_dim;
                                     progress.survival.dimension = target_dim.as_i32();
                                     progress.portal_cooldown_ticks = 80;
@@ -10819,7 +10974,8 @@ pub fn start_async_engine(
                         }
                     }
                     broadcast_redstone_updates(rs_updates);
-                    for fu in fluid_updates {
+                    for fu in &fluid_updates {
+                        invalidate_chunk_cache_block(0, fu.pos.0, fu.pos.2);
                         publish_broadcast(build_v2225_update_block_bytes(
                             fu.pos.0,
                             fu.pos.1,
