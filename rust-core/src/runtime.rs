@@ -1214,6 +1214,94 @@ pub fn store_for_dimension(
     }
 }
 
+/// Shard de estado mutable aislado por dimensión (Overworld / Nether / End) sin contención cruzada.
+pub struct DimensionShard {
+    pub dimension: crate::dimensions::DimensionId,
+    pub chunk_cache: Mutex<crate::world::ChunkPayloadCache>,
+    pub redstone: Mutex<crate::redstone::RedstoneEngine>,
+    pub fluids: Mutex<crate::fluids::FluidEngine>,
+    pub sculk: Mutex<crate::copper_sculk::SculkWorld>,
+    pub containers: Mutex<crate::containers::ContainerStore>,
+    pub entities: Mutex<crate::entities::EntityWorld>,
+    pub drops: Mutex<crate::drops::DropWorld>,
+    pub vehicles: Mutex<crate::vehicles::VehicleWorld>,
+    pub command_blocks: Mutex<crate::command_blocks::CommandBlockWorld>,
+}
+
+impl DimensionShard {
+    pub fn new(
+        dimension: crate::dimensions::DimensionId,
+        tier: crate::config::HardwareTier,
+    ) -> Self {
+        Self {
+            dimension,
+            chunk_cache: Mutex::new(crate::world::ChunkPayloadCache::for_tier(tier)),
+            redstone: Mutex::new(crate::redstone::RedstoneEngine::new()),
+            fluids: Mutex::new(crate::fluids::FluidEngine::new()),
+            sculk: Mutex::new(crate::copper_sculk::SculkWorld::new()),
+            containers: Mutex::new(crate::containers::ContainerStore::new()),
+            entities: Mutex::new(crate::entities::EntityWorld::new()),
+            drops: Mutex::new(crate::drops::DropWorld::new()),
+            vehicles: Mutex::new(crate::vehicles::VehicleWorld::new()),
+            command_blocks: Mutex::new(crate::command_blocks::CommandBlockWorld::default()),
+        }
+    }
+}
+
+/// Contenedor canónico de shards por dimensión con orden de bloqueo estricto `Overworld(0) -> Nether(1) -> TheEnd(2)`.
+pub struct DimensionShards {
+    pub overworld: DimensionShard,
+    pub nether: DimensionShard,
+    pub the_end: DimensionShard,
+}
+
+impl DimensionShards {
+    pub fn new(tier: crate::config::HardwareTier) -> Self {
+        Self {
+            overworld: DimensionShard::new(crate::dimensions::DimensionId::Overworld, tier),
+            nether: DimensionShard::new(crate::dimensions::DimensionId::Nether, tier),
+            the_end: DimensionShard::new(crate::dimensions::DimensionId::TheEnd, tier),
+        }
+    }
+
+    pub fn shard(&self, dim: crate::dimensions::DimensionId) -> &DimensionShard {
+        match dim {
+            crate::dimensions::DimensionId::Overworld => &self.overworld,
+            crate::dimensions::DimensionId::Nether => &self.nether,
+            crate::dimensions::DimensionId::TheEnd => &self.the_end,
+        }
+    }
+
+    pub fn for_each_ordered<F: FnMut(&DimensionShard)>(&self, mut f: F) {
+        f(&self.overworld);
+        f(&self.nether);
+        f(&self.the_end);
+    }
+
+    /// Orden determinista Overworld -> Nether -> End para operaciones de portal que toquen 2 dimensiones (0 deadlocks AB-BA).
+    pub fn with_two_ordered<R, F>(
+        &self,
+        a: crate::dimensions::DimensionId,
+        b: crate::dimensions::DimensionId,
+        f: F,
+    ) -> R
+    where
+        F: FnOnce(&DimensionShard, &DimensionShard) -> R,
+    {
+        if a.as_i32() <= b.as_i32() {
+            f(self.shard(a), self.shard(b))
+        } else {
+            f(self.shard(b), self.shard(a))
+        }
+    }
+}
+
+static DIMENSION_SHARDS: OnceLock<DimensionShards> = OnceLock::new();
+
+pub fn dimension_shards() -> &'static DimensionShards {
+    DIMENSION_SHARDS.get_or_init(|| DimensionShards::new(current_hardware_profile().effective_tier))
+}
+
 pub fn chunk_payload_cache() -> &'static Mutex<crate::world::ChunkPayloadCache> {
     CHUNK_PAYLOAD_CACHE.get_or_init(|| {
         let tier = current_hardware_profile().effective_tier;
@@ -13393,5 +13481,49 @@ mod tests {
         let mut sw = sculk_world().lock().expect("sw lock");
         sw.register_shrieker((20, -50, 20));
         assert!(sw.on_vibration_near_shrieker((21, -50, 21)).is_none());
+    }
+
+    #[test]
+    fn dimension_shards_isolate_overworld_nether_end_without_cross_lock() {
+        let shards = DimensionShards::new(crate::config::HardwareTier::Standard);
+        {
+            let ow = shards.shard(crate::dimensions::DimensionId::Overworld);
+            let mut ow_ent = ow.entities.lock().expect("ow entities");
+            let _ = ow_ent.spawn_mob("minecraft:pig", 0.0, 64.0, 0.0);
+        }
+        {
+            let ne = shards.shard(crate::dimensions::DimensionId::Nether);
+            let mut ne_ent = ne.entities.lock().expect("ne entities");
+            let _ = ne_ent.spawn_mob("minecraft:blaze", 4.0, 64.0, 4.0);
+            assert_eq!(ne_ent.list().len(), 1);
+        }
+        assert_eq!(
+            shards
+                .shard(crate::dimensions::DimensionId::Overworld)
+                .entities
+                .lock()
+                .expect("ow")
+                .list()
+                .len(),
+            1
+        );
+        assert_eq!(
+            shards
+                .shard(crate::dimensions::DimensionId::TheEnd)
+                .entities
+                .lock()
+                .expect("end")
+                .list()
+                .len(),
+            0
+        );
+
+        // Orden canónico Overworld -> Nether -> End aunque se solicite (End, Overworld)
+        let order = shards.with_two_ordered(
+            crate::dimensions::DimensionId::TheEnd,
+            crate::dimensions::DimensionId::Overworld,
+            |first, second| (first.dimension.as_i32(), second.dimension.as_i32()),
+        );
+        assert_eq!(order, (0, 2));
     }
 }

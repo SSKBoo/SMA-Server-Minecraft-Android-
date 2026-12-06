@@ -829,6 +829,45 @@ pub fn save_world_bundle(
     Ok(())
 }
 
+/// Carga contenedores desde LevelDB `0x31` BlockEntity NBT si existen, con fallback transparente a `containers.json`.
+pub fn load_containers_with_leveldb_fallback(
+    world_dir: &Path,
+    ldb: Option<&crate::leveldb_store::LevelDbStore>,
+    containers: &mut ContainerStore,
+) -> usize {
+    let mut loaded = 0usize;
+    if let Some(store) = ldb {
+        for cx in -32..=32 {
+            for cz in -32..=32 {
+                let key = crate::leveldb_store::encode_block_entities_key(cx, cz, 0);
+                if let Some(raw) = store.get(&key) {
+                    if let Ok(list) = crate::leveldb_store::decode_block_entities_nbt(raw) {
+                        for be in list {
+                            if be.id.eq_ignore_ascii_case("Chest") {
+                                let slots = containers.chest_mut((be.x, be.y, be.z));
+                                for (slot_idx, net_id, count) in be.items {
+                                    if usize::from(slot_idx) < slots.len() && count > 0 {
+                                        slots[usize::from(slot_idx)] = crate::inventory::InvSlot {
+                                            network_id: net_id,
+                                            count,
+                                            ..Default::default()
+                                        };
+                                    }
+                                }
+                                loaded += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if loaded == 0 {
+        containers.load_from_world_dir(world_dir);
+    }
+    loaded
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

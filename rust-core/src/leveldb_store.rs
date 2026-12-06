@@ -10,13 +10,23 @@ use std::path::{Component, Path, PathBuf};
 pub const MAX_MCWORLD_BYTES: usize = 512 * 1024 * 1024;
 pub const MAX_MCWORLD_ENTRIES: usize = 16_384;
 
+pub const LEVELDB_TAG_DATA3D: u8 = 0x2b;
 pub const LEVELDB_TAG_VERSION: u8 = 0x2c;
 pub const LEVELDB_TAG_SUBCHUNK: u8 = 0x2f;
+pub const LEVELDB_TAG_BLOCK_ENTITIES: u8 = 0x31;
+pub const LEVELDB_TAG_PENDING_TICKS: u8 = 0x33;
 pub const LEVELDB_TAG_LIQUID_LAYER1: u8 = 0x3f;
+pub const LEVELDB_DIGP_PREFIX: &[u8] = b"digp";
+pub const LEVELDB_ACTOR_PREFIX: &[u8] = b"actorprefix";
 pub const BEDROCK_CHUNK_VERSION_BYTE: u8 = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LevelDbChunkKey {
+    Data3D {
+        cx: i32,
+        cz: i32,
+        dim: i32,
+    },
     Version {
         cx: i32,
         cz: i32,
@@ -28,24 +38,82 @@ pub enum LevelDbChunkKey {
         dim: i32,
         sub_y: i8,
     },
+    BlockEntities {
+        cx: i32,
+        cz: i32,
+        dim: i32,
+    },
+    PendingTicks {
+        cx: i32,
+        cz: i32,
+        dim: i32,
+    },
     LiquidLayer1 {
         cx: i32,
         cz: i32,
         dim: i32,
         sub_y: i8,
     },
+    Digp {
+        cx: i32,
+        cz: i32,
+        dim: i32,
+    },
 }
 
-/// Codifica la clave oficial de versión de chunk `[cx: i32 LE][cz: i32 LE][dim: i32 LE si != 0][0x2c]`.
-pub fn encode_chunk_version_key(cx: i32, cz: i32, dim: i32) -> Vec<u8> {
+fn encode_chunk_tag_key(cx: i32, cz: i32, dim: i32, tag: u8) -> Vec<u8> {
     let mut k = Vec::with_capacity(13);
     k.extend_from_slice(&cx.to_le_bytes());
     k.extend_from_slice(&cz.to_le_bytes());
     if dim != 0 {
         k.extend_from_slice(&dim.to_le_bytes());
     }
-    k.push(LEVELDB_TAG_VERSION);
+    k.push(tag);
     k
+}
+
+pub fn encode_data3d_key(cx: i32, cz: i32, dim: i32) -> Vec<u8> {
+    encode_chunk_tag_key(cx, cz, dim, LEVELDB_TAG_DATA3D)
+}
+
+/// Codifica la clave oficial de versión de chunk `[cx: i32 LE][cz: i32 LE][dim: i32 LE si != 0][0x2c]`.
+pub fn encode_chunk_version_key(cx: i32, cz: i32, dim: i32) -> Vec<u8> {
+    encode_chunk_tag_key(cx, cz, dim, LEVELDB_TAG_VERSION)
+}
+
+pub fn encode_block_entities_key(cx: i32, cz: i32, dim: i32) -> Vec<u8> {
+    encode_chunk_tag_key(cx, cz, dim, LEVELDB_TAG_BLOCK_ENTITIES)
+}
+
+pub fn encode_pending_ticks_key(cx: i32, cz: i32, dim: i32) -> Vec<u8> {
+    encode_chunk_tag_key(cx, cz, dim, LEVELDB_TAG_PENDING_TICKS)
+}
+
+pub fn encode_digp_key(cx: i32, cz: i32, dim: i32) -> Vec<u8> {
+    let mut k = Vec::with_capacity(16);
+    k.extend_from_slice(LEVELDB_DIGP_PREFIX);
+    k.extend_from_slice(&cx.to_le_bytes());
+    k.extend_from_slice(&cz.to_le_bytes());
+    if dim != 0 {
+        k.extend_from_slice(&dim.to_le_bytes());
+    }
+    k
+}
+
+pub fn encode_actor_key(actor_id: i64) -> Vec<u8> {
+    let mut k = Vec::with_capacity(LEVELDB_ACTOR_PREFIX.len() + 8);
+    k.extend_from_slice(LEVELDB_ACTOR_PREFIX);
+    k.extend_from_slice(&actor_id.to_be_bytes());
+    k
+}
+
+pub fn decode_actor_key(key: &[u8]) -> Option<i64> {
+    if key.len() == LEVELDB_ACTOR_PREFIX.len() + 8 && key.starts_with(LEVELDB_ACTOR_PREFIX) {
+        let bytes: [u8; 8] = key[LEVELDB_ACTOR_PREFIX.len()..].try_into().ok()?;
+        Some(i64::from_be_bytes(bytes))
+    } else {
+        None
+    }
 }
 
 /// Codifica la clave oficial de subchunk `[cx: i32 LE][cz: i32 LE][dim: i32 LE si != 0][0x2f][subchunk_y: i8]`.
@@ -74,15 +142,36 @@ pub fn encode_liquid_layer1_key(cx: i32, cz: i32, dim: i32, sub_y: i8) -> Vec<u8
     k
 }
 
-/// Decodifica una clave binaria de `worlds/<level-name>/db/` (`0x2c` versión, `0x2f` subchunk o `0x3f` capa 1 líquidos).
+/// Decodifica una clave binaria de `worlds/<level-name>/db/` (`0x2b`, `0x2c`, `0x2f`, `0x31`, `0x33`, `0x3f`, `digp`).
 pub fn decode_chunk_key(key: &[u8]) -> Option<LevelDbChunkKey> {
+    if key.starts_with(LEVELDB_DIGP_PREFIX) {
+        let rest = &key[LEVELDB_DIGP_PREFIX.len()..];
+        if rest.len() == 8 {
+            let cx = i32::from_le_bytes(rest[0..4].try_into().ok()?);
+            let cz = i32::from_le_bytes(rest[4..8].try_into().ok()?);
+            return Some(LevelDbChunkKey::Digp { cx, cz, dim: 0 });
+        } else if rest.len() == 12 {
+            let cx = i32::from_le_bytes(rest[0..4].try_into().ok()?);
+            let cz = i32::from_le_bytes(rest[4..8].try_into().ok()?);
+            let dim = i32::from_le_bytes(rest[8..12].try_into().ok()?);
+            return Some(LevelDbChunkKey::Digp { cx, cz, dim });
+        }
+        return None;
+    }
     if key.len() < 9 {
         return None;
     }
     let cx = i32::from_le_bytes(key[0..4].try_into().ok()?);
     let cz = i32::from_le_bytes(key[4..8].try_into().ok()?);
     match key.len() {
+        9 if key[8] == LEVELDB_TAG_DATA3D => Some(LevelDbChunkKey::Data3D { cx, cz, dim: 0 }),
         9 if key[8] == LEVELDB_TAG_VERSION => Some(LevelDbChunkKey::Version { cx, cz, dim: 0 }),
+        9 if key[8] == LEVELDB_TAG_BLOCK_ENTITIES => {
+            Some(LevelDbChunkKey::BlockEntities { cx, cz, dim: 0 })
+        }
+        9 if key[8] == LEVELDB_TAG_PENDING_TICKS => {
+            Some(LevelDbChunkKey::PendingTicks { cx, cz, dim: 0 })
+        }
         10 if key[8] == LEVELDB_TAG_SUBCHUNK => Some(LevelDbChunkKey::SubChunk {
             cx,
             cz,
@@ -95,9 +184,21 @@ pub fn decode_chunk_key(key: &[u8]) -> Option<LevelDbChunkKey> {
             dim: 0,
             sub_y: key[9] as i8,
         }),
-        13 if key[12] == LEVELDB_TAG_VERSION => {
+        13 if matches!(
+            key[12],
+            LEVELDB_TAG_DATA3D
+                | LEVELDB_TAG_VERSION
+                | LEVELDB_TAG_BLOCK_ENTITIES
+                | LEVELDB_TAG_PENDING_TICKS
+        ) =>
+        {
             let dim = i32::from_le_bytes(key[8..12].try_into().ok()?);
-            Some(LevelDbChunkKey::Version { cx, cz, dim })
+            match key[12] {
+                LEVELDB_TAG_DATA3D => Some(LevelDbChunkKey::Data3D { cx, cz, dim }),
+                LEVELDB_TAG_VERSION => Some(LevelDbChunkKey::Version { cx, cz, dim }),
+                LEVELDB_TAG_BLOCK_ENTITIES => Some(LevelDbChunkKey::BlockEntities { cx, cz, dim }),
+                _ => Some(LevelDbChunkKey::PendingTicks { cx, cz, dim }),
+            }
         }
         14 if key[12] == LEVELDB_TAG_SUBCHUNK => {
             let dim = i32::from_le_bytes(key[8..12].try_into().ok()?);
@@ -132,9 +233,13 @@ fn key_belongs_to_dim(key: &[u8], dim_i32: i32) -> bool {
     matches!(
         decode_chunk_key(key),
         Some(
-            LevelDbChunkKey::Version { dim, .. }
+            LevelDbChunkKey::Data3D { dim, .. }
+                | LevelDbChunkKey::Version { dim, .. }
                 | LevelDbChunkKey::SubChunk { dim, .. }
+                | LevelDbChunkKey::BlockEntities { dim, .. }
+                | LevelDbChunkKey::PendingTicks { dim, .. }
                 | LevelDbChunkKey::LiquidLayer1 { dim, .. }
+                | LevelDbChunkKey::Digp { dim, .. }
         ) if dim == dim_i32
     )
 }
@@ -1097,6 +1202,506 @@ pub fn decode_bds_subchunk(data: &[u8]) -> Result<BdsSubChunk, String> {
     })
 }
 
+/// `0x2b` Data3D: heightmap (256 × i16 LE) + secciones paletizadas de biomas 3D.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BdsData3D {
+    pub heightmap: Vec<i16>,
+    pub biome_sections: Vec<Vec<u8>>,
+}
+
+pub fn encode_data3d(d: &BdsData3D) -> Vec<u8> {
+    let mut out = Vec::with_capacity(512 + d.biome_sections.len() * 16);
+    for i in 0..256 {
+        let h = d.heightmap.get(i).copied().unwrap_or(64);
+        out.extend_from_slice(&h.to_le_bytes());
+    }
+    for sec in &d.biome_sections {
+        out.extend_from_slice(&(sec.len() as u16).to_le_bytes());
+        out.extend_from_slice(sec);
+    }
+    out
+}
+
+pub fn decode_data3d(data: &[u8]) -> Result<BdsData3D, String> {
+    if data.len() < 512 {
+        return Err("Data3D (0x2b) truncado (< 512 bytes)".to_string());
+    }
+    let mut heightmap = Vec::with_capacity(256);
+    for i in 0..256 {
+        let off = i * 2;
+        heightmap.push(i16::from_le_bytes([data[off], data[off + 1]]));
+    }
+    let mut biome_sections = Vec::new();
+    let mut pos = 512usize;
+    while pos + 2 <= data.len() {
+        let slen = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
+        pos += 2;
+        if pos + slen > data.len() {
+            break;
+        }
+        biome_sections.push(data[pos..pos + slen].to_vec());
+        pos += slen;
+    }
+    Ok(BdsData3D {
+        heightmap,
+        biome_sections,
+    })
+}
+
+fn nbt_push_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+    out.extend_from_slice(b);
+}
+
+fn nbt_read_str(buf: &[u8], pos: &mut usize) -> Result<String, String> {
+    if *pos + 2 > buf.len() {
+        return Err("NBT string truncado".to_string());
+    }
+    let len = u16::from_le_bytes([buf[*pos], buf[*pos + 1]]) as usize;
+    *pos += 2;
+    if *pos + len > buf.len() {
+        return Err("NBT string fuera de rango".to_string());
+    }
+    let s = std::str::from_utf8(&buf[*pos..*pos + len])
+        .map_err(|_| "NBT string UTF-8 inválido".to_string())?
+        .to_string();
+    *pos += len;
+    Ok(s)
+}
+
+fn nbt_push_tag_str(out: &mut Vec<u8>, name: &str, val: &str) {
+    out.push(0x08);
+    nbt_push_str(out, name);
+    nbt_push_str(out, val);
+}
+
+fn nbt_push_tag_i32(out: &mut Vec<u8>, name: &str, val: i32) {
+    out.push(0x03);
+    nbt_push_str(out, name);
+    out.extend_from_slice(&val.to_le_bytes());
+}
+
+fn nbt_push_tag_i64(out: &mut Vec<u8>, name: &str, val: i64) {
+    out.push(0x04);
+    nbt_push_str(out, name);
+    out.extend_from_slice(&val.to_le_bytes());
+}
+
+fn nbt_push_tag_f32(out: &mut Vec<u8>, name: &str, val: f32) {
+    out.push(0x05);
+    nbt_push_str(out, name);
+    out.extend_from_slice(&val.to_le_bytes());
+}
+
+fn nbt_push_tag_byte(out: &mut Vec<u8>, name: &str, val: u8) {
+    out.push(0x01);
+    nbt_push_str(out, name);
+    out.push(val);
+}
+
+fn nbt_push_tag_i16(out: &mut Vec<u8>, name: &str, val: i16) {
+    out.push(0x02);
+    nbt_push_str(out, name);
+    out.extend_from_slice(&val.to_le_bytes());
+}
+
+fn nbt_skip_payload(tag: u8, buf: &[u8], pos: &mut usize, depth: usize) -> Result<(), String> {
+    if depth > 32 {
+        return Err("NBT profundidad excedida".to_string());
+    }
+    match tag {
+        0x00 => Ok(()),
+        0x01 => {
+            *pos = pos.checked_add(1).ok_or("overflow")?;
+            (*pos <= buf.len())
+                .then_some(())
+                .ok_or_else(|| "eof".to_string())
+        }
+        0x02 => {
+            *pos = pos.checked_add(2).ok_or("overflow")?;
+            (*pos <= buf.len())
+                .then_some(())
+                .ok_or_else(|| "eof".to_string())
+        }
+        0x03 | 0x05 => {
+            *pos = pos.checked_add(4).ok_or("overflow")?;
+            (*pos <= buf.len())
+                .then_some(())
+                .ok_or_else(|| "eof".to_string())
+        }
+        0x04 | 0x06 => {
+            *pos = pos.checked_add(8).ok_or("overflow")?;
+            (*pos <= buf.len())
+                .then_some(())
+                .ok_or_else(|| "eof".to_string())
+        }
+        0x08 => {
+            let _ = nbt_read_str(buf, pos)?;
+            Ok(())
+        }
+        0x09 => {
+            if *pos + 5 > buf.len() {
+                return Err("NBT list truncada".to_string());
+            }
+            let etype = buf[*pos];
+            let count = i32::from_le_bytes(buf[*pos + 1..*pos + 5].try_into().map_err(|_| "len")?);
+            *pos += 5;
+            let count = usize::try_from(count).map_err(|_| "neg list".to_string())?;
+            for _ in 0..count {
+                nbt_skip_payload(etype, buf, pos, depth + 1)?;
+            }
+            Ok(())
+        }
+        0x0a => {
+            while *pos < buf.len() {
+                let t = buf[*pos];
+                *pos += 1;
+                if t == 0x00 {
+                    return Ok(());
+                }
+                let _ = nbt_read_str(buf, pos)?;
+                nbt_skip_payload(t, buf, pos, depth + 1)?;
+            }
+            Err("NBT compound sin TAG_End".to_string())
+        }
+        _ => Err(format!("NBT tag desconocido: 0x{:02x}", tag)),
+    }
+}
+
+/// `0x31` BlockEntity BDS (cofre, barril, tolva, horno, shulker, crafter, letrero).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BdsBlockEntity {
+    pub id: String,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub custom_name: String,
+    pub items: Vec<(u8, i32, u16)>, // (slot, network_id, count)
+    pub sign_text: String,
+}
+
+pub fn encode_block_entities_nbt(entities: &[BdsBlockEntity]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(entities.len() * 64);
+    for be in entities {
+        out.push(0x0a);
+        nbt_push_str(&mut out, "");
+        nbt_push_tag_str(&mut out, "id", &be.id);
+        nbt_push_tag_i32(&mut out, "x", be.x);
+        nbt_push_tag_i32(&mut out, "y", be.y);
+        nbt_push_tag_i32(&mut out, "z", be.z);
+        if !be.custom_name.is_empty() {
+            nbt_push_tag_str(&mut out, "CustomName", &be.custom_name);
+        }
+        if !be.sign_text.is_empty() {
+            nbt_push_tag_str(&mut out, "Text", &be.sign_text);
+        }
+        if !be.items.is_empty() {
+            out.push(0x09);
+            nbt_push_str(&mut out, "Items");
+            out.push(0x0a); // TAG_Compound
+            out.extend_from_slice(&(be.items.len() as i32).to_le_bytes());
+            for &(slot, net_id, count) in &be.items {
+                nbt_push_tag_byte(&mut out, "Slot", slot);
+                nbt_push_tag_i32(&mut out, "NetId", net_id);
+                nbt_push_tag_i16(&mut out, "Count", count as i16);
+                out.push(0x00);
+            }
+        }
+        out.push(0x00);
+    }
+    out
+}
+
+pub fn decode_block_entities_nbt(data: &[u8]) -> Result<Vec<BdsBlockEntity>, String> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let root_tag = data[pos];
+        pos += 1;
+        if root_tag != 0x0a {
+            return Err("BlockEntity raíz no es TAG_Compound".to_string());
+        }
+        let _ = nbt_read_str(data, &mut pos)?;
+        let mut be = BdsBlockEntity::default();
+        while pos < data.len() {
+            let t = data[pos];
+            pos += 1;
+            if t == 0x00 {
+                break;
+            }
+            let key = nbt_read_str(data, &mut pos)?;
+            match (t, key.as_str()) {
+                (0x08, "id") => be.id = nbt_read_str(data, &mut pos)?,
+                (0x08, "CustomName") => be.custom_name = nbt_read_str(data, &mut pos)?,
+                (0x08, "Text") => be.sign_text = nbt_read_str(data, &mut pos)?,
+                (0x03, "x") if pos + 4 <= data.len() => {
+                    be.x = i32::from_le_bytes(data[pos..pos + 4].try_into().map_err(|_| "x")?);
+                    pos += 4;
+                }
+                (0x03, "y") if pos + 4 <= data.len() => {
+                    be.y = i32::from_le_bytes(data[pos..pos + 4].try_into().map_err(|_| "y")?);
+                    pos += 4;
+                }
+                (0x03, "z") if pos + 4 <= data.len() => {
+                    be.z = i32::from_le_bytes(data[pos..pos + 4].try_into().map_err(|_| "z")?);
+                    pos += 4;
+                }
+                (0x09, "Items") if pos + 5 <= data.len() => {
+                    let etype = data[pos];
+                    let cnt =
+                        i32::from_le_bytes(data[pos + 1..pos + 5].try_into().map_err(|_| "cnt")?);
+                    pos += 5;
+                    if etype == 0x0a && cnt >= 0 {
+                        for _ in 0..cnt {
+                            let (mut slot, mut net_id, mut count) = (0u8, 0i32, 0u16);
+                            while pos < data.len() {
+                                let st = data[pos];
+                                pos += 1;
+                                if st == 0x00 {
+                                    break;
+                                }
+                                let sk = nbt_read_str(data, &mut pos)?;
+                                match (st, sk.as_str()) {
+                                    (0x01, "Slot") if pos < data.len() => {
+                                        slot = data[pos];
+                                        pos += 1;
+                                    }
+                                    (0x03, "NetId") if pos + 4 <= data.len() => {
+                                        net_id = i32::from_le_bytes(
+                                            data[pos..pos + 4].try_into().map_err(|_| "nid")?,
+                                        );
+                                        pos += 4;
+                                    }
+                                    (0x02, "Count") if pos + 2 <= data.len() => {
+                                        count = i16::from_le_bytes(
+                                            data[pos..pos + 2].try_into().map_err(|_| "c")?,
+                                        )
+                                        .max(0)
+                                            as u16;
+                                        pos += 2;
+                                    }
+                                    _ => nbt_skip_payload(st, data, &mut pos, 2)?,
+                                }
+                            }
+                            be.items.push((slot, net_id, count));
+                        }
+                    }
+                }
+                _ => nbt_skip_payload(t, data, &mut pos, 1)?,
+            }
+        }
+        out.push(be);
+    }
+    Ok(out)
+}
+
+/// `0x33` PendingTicks NBT para Redstone/fluidos programados.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BdsPendingTick {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub time: i64,
+    pub block_name: String,
+    pub priority: i32,
+}
+
+pub fn encode_pending_ticks_nbt(ticks: &[BdsPendingTick]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32 + ticks.len() * 48);
+    out.push(0x0a);
+    nbt_push_str(&mut out, "");
+    out.push(0x09);
+    nbt_push_str(&mut out, "tickList");
+    out.push(0x0a);
+    out.extend_from_slice(&(ticks.len() as i32).to_le_bytes());
+    for tk in ticks {
+        nbt_push_tag_i32(&mut out, "x", tk.x);
+        nbt_push_tag_i32(&mut out, "y", tk.y);
+        nbt_push_tag_i32(&mut out, "z", tk.z);
+        nbt_push_tag_i64(&mut out, "t", tk.time);
+        nbt_push_tag_i32(&mut out, "p", tk.priority);
+        nbt_push_tag_str(&mut out, "block", &tk.block_name);
+        out.push(0x00);
+    }
+    out.push(0x00);
+    out
+}
+
+pub fn decode_pending_ticks_nbt(data: &[u8]) -> Result<Vec<BdsPendingTick>, String> {
+    let mut pos = 0usize;
+    if data.is_empty() || data[pos] != 0x0a {
+        return Err("PendingTicks raíz no es TAG_Compound".to_string());
+    }
+    pos += 1;
+    let _ = nbt_read_str(data, &mut pos)?;
+    let mut out = Vec::new();
+    while pos < data.len() {
+        let t = data[pos];
+        pos += 1;
+        if t == 0x00 {
+            break;
+        }
+        let key = nbt_read_str(data, &mut pos)?;
+        if t == 0x09 && key == "tickList" && pos + 5 <= data.len() {
+            let etype = data[pos];
+            let cnt = i32::from_le_bytes(data[pos + 1..pos + 5].try_into().map_err(|_| "cnt")?);
+            pos += 5;
+            if etype == 0x0a && cnt >= 0 {
+                for _ in 0..cnt {
+                    let mut tk = BdsPendingTick::default();
+                    while pos < data.len() {
+                        let st = data[pos];
+                        pos += 1;
+                        if st == 0x00 {
+                            break;
+                        }
+                        let sk = nbt_read_str(data, &mut pos)?;
+                        match (st, sk.as_str()) {
+                            (0x03, "x") if pos + 4 <= data.len() => {
+                                tk.x = i32::from_le_bytes(
+                                    data[pos..pos + 4].try_into().map_err(|_| "x")?,
+                                );
+                                pos += 4;
+                            }
+                            (0x03, "y") if pos + 4 <= data.len() => {
+                                tk.y = i32::from_le_bytes(
+                                    data[pos..pos + 4].try_into().map_err(|_| "y")?,
+                                );
+                                pos += 4;
+                            }
+                            (0x03, "z") if pos + 4 <= data.len() => {
+                                tk.z = i32::from_le_bytes(
+                                    data[pos..pos + 4].try_into().map_err(|_| "z")?,
+                                );
+                                pos += 4;
+                            }
+                            (0x04, "t") if pos + 8 <= data.len() => {
+                                tk.time = i64::from_le_bytes(
+                                    data[pos..pos + 8].try_into().map_err(|_| "t")?,
+                                );
+                                pos += 8;
+                            }
+                            (0x03, "p") if pos + 4 <= data.len() => {
+                                tk.priority = i32::from_le_bytes(
+                                    data[pos..pos + 4].try_into().map_err(|_| "p")?,
+                                );
+                                pos += 4;
+                            }
+                            (0x08, "block") => tk.block_name = nbt_read_str(data, &mut pos)?,
+                            _ => nbt_skip_payload(st, data, &mut pos, 2)?,
+                        }
+                    }
+                    out.push(tk);
+                }
+            }
+        } else {
+            nbt_skip_payload(t, data, &mut pos, 1)?;
+        }
+    }
+    Ok(out)
+}
+
+pub fn encode_digp_actor_ids(ids: &[i64]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(ids.len() * 8);
+    for &id in ids {
+        out.extend_from_slice(&id.to_le_bytes());
+    }
+    out
+}
+
+pub fn decode_digp_actor_ids(data: &[u8]) -> Result<Vec<i64>, String> {
+    if !data.len().is_multiple_of(8) {
+        return Err("digp payload debe ser múltiplo de 8 bytes".to_string());
+    }
+    let mut out = Vec::with_capacity(data.len() / 8);
+    for &chunk in data.as_chunks::<8>().0 {
+        out.push(i64::from_le_bytes(chunk));
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BdsActorNbt {
+    pub unique_id: i64,
+    pub identifier: String,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub health: f32,
+}
+
+pub fn encode_actor_nbt(a: &BdsActorNbt) -> Vec<u8> {
+    let mut out = Vec::with_capacity(96);
+    out.push(0x0a);
+    nbt_push_str(&mut out, "");
+    nbt_push_tag_i64(&mut out, "UniqueID", a.unique_id);
+    nbt_push_tag_str(&mut out, "identifier", &a.identifier);
+    nbt_push_tag_f32(&mut out, "x", a.x);
+    nbt_push_tag_f32(&mut out, "y", a.y);
+    nbt_push_tag_f32(&mut out, "z", a.z);
+    nbt_push_tag_f32(&mut out, "yaw", a.yaw);
+    nbt_push_tag_f32(&mut out, "pitch", a.pitch);
+    nbt_push_tag_f32(&mut out, "Health", a.health);
+    out.push(0x00);
+    out
+}
+
+pub fn decode_actor_nbt(data: &[u8]) -> Result<BdsActorNbt, String> {
+    let mut pos = 0usize;
+    if data.is_empty() || data[pos] != 0x0a {
+        return Err("Actor NBT raíz no es TAG_Compound".to_string());
+    }
+    pos += 1;
+    let _ = nbt_read_str(data, &mut pos)?;
+    let mut actor = BdsActorNbt::default();
+    while pos < data.len() {
+        let t = data[pos];
+        pos += 1;
+        if t == 0x00 {
+            break;
+        }
+        let key = nbt_read_str(data, &mut pos)?;
+        match (t, key.as_str()) {
+            (0x04, "UniqueID") if pos + 8 <= data.len() => {
+                actor.unique_id =
+                    i64::from_le_bytes(data[pos..pos + 8].try_into().map_err(|_| "uid")?);
+                pos += 8;
+            }
+            (0x08, "identifier") => actor.identifier = nbt_read_str(data, &mut pos)?,
+            (0x05, "x") if pos + 4 <= data.len() => {
+                actor.x = f32::from_le_bytes(data[pos..pos + 4].try_into().map_err(|_| "x")?);
+                pos += 4;
+            }
+            (0x05, "y") if pos + 4 <= data.len() => {
+                actor.y = f32::from_le_bytes(data[pos..pos + 4].try_into().map_err(|_| "y")?);
+                pos += 4;
+            }
+            (0x05, "z") if pos + 4 <= data.len() => {
+                actor.z = f32::from_le_bytes(data[pos..pos + 4].try_into().map_err(|_| "z")?);
+                pos += 4;
+            }
+            (0x05, "yaw") if pos + 4 <= data.len() => {
+                actor.yaw = f32::from_le_bytes(data[pos..pos + 4].try_into().map_err(|_| "yaw")?);
+                pos += 4;
+            }
+            (0x05, "pitch") if pos + 4 <= data.len() => {
+                actor.pitch =
+                    f32::from_le_bytes(data[pos..pos + 4].try_into().map_err(|_| "pitch")?);
+                pos += 4;
+            }
+            (0x05, "Health") if pos + 4 <= data.len() => {
+                actor.health = f32::from_le_bytes(data[pos..pos + 4].try_into().map_err(|_| "hp")?);
+                pos += 4;
+            }
+            _ => nbt_skip_payload(t, data, &mut pos, 1)?,
+        }
+    }
+    Ok(actor)
+}
+
 fn sanitize_mcworld_entry_path(raw: &str) -> Result<PathBuf, String> {
     if raw.is_empty() || raw.contains('\0') || raw.contains('\\') || raw.starts_with('/') {
         return Err(format!("Ruta .mcworld inválida: {}", raw));
@@ -1635,8 +2240,14 @@ pub fn inspect_mcworld_plan(
                                     .filter(|(k, _)| {
                                         matches!(
                                             decode_chunk_key(k),
-                                            Some(LevelDbChunkKey::SubChunk { .. })
-                                        )
+                                            Some(
+                                                LevelDbChunkKey::SubChunk { .. }
+                                                    | LevelDbChunkKey::Data3D { .. }
+                                                    | LevelDbChunkKey::BlockEntities { .. }
+                                                    | LevelDbChunkKey::PendingTicks { .. }
+                                                    | LevelDbChunkKey::Digp { .. }
+                                            )
+                                        ) || decode_actor_key(k).is_some()
                                     })
                                     .count();
                             }
@@ -2142,5 +2753,96 @@ mod tests {
         assert!(plan.chunks_detected >= 2);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn leveldb_data3d_block_entities_and_pending_ticks_roundtrip() {
+        let mut store = LevelDbStore::in_memory();
+
+        let d3d = BdsData3D {
+            heightmap: vec![64i16; 256],
+            biome_sections: vec![vec![0x01, 0x02], vec![0x01, 0x04]],
+        };
+        let d3d_key = encode_data3d_key(3, -2, 0);
+        store.put(d3d_key.clone(), encode_data3d(&d3d));
+        let d3d_dec = decode_data3d(store.get(&d3d_key).unwrap()).unwrap();
+        assert_eq!(d3d_dec.heightmap.len(), 256);
+        assert_eq!(d3d_dec.heightmap[0], 64);
+        assert_eq!(d3d_dec.biome_sections.len(), 2);
+
+        let bes = vec![
+            BdsBlockEntity {
+                id: "Chest".to_string(),
+                x: 10,
+                y: 64,
+                z: 10,
+                custom_name: "Botín".to_string(),
+                items: vec![(0, 264, 12), (5, 265, 3)],
+                sign_text: String::new(),
+            },
+            BdsBlockEntity {
+                id: "Sign".to_string(),
+                x: 11,
+                y: 64,
+                z: 10,
+                custom_name: String::new(),
+                items: Vec::new(),
+                sign_text: "Hola Bedrock".to_string(),
+            },
+        ];
+        let be_key = encode_block_entities_key(0, 0, 0);
+        store.put(be_key.clone(), encode_block_entities_nbt(&bes));
+        let be_dec = decode_block_entities_nbt(store.get(&be_key).unwrap()).unwrap();
+        assert_eq!(be_dec.len(), 2);
+        assert_eq!(be_dec[0].id, "Chest");
+        assert_eq!(be_dec[0].custom_name, "Botín");
+        assert_eq!(be_dec[0].items, vec![(0, 264, 12), (5, 265, 3)]);
+        assert_eq!(be_dec[1].sign_text, "Hola Bedrock");
+
+        let ticks = vec![BdsPendingTick {
+            x: 1,
+            y: 65,
+            z: 2,
+            time: 1042,
+            block_name: "minecraft:powered_repeater".to_string(),
+            priority: 1,
+        }];
+        let pt_key = encode_pending_ticks_key(0, 0, 1);
+        store.put(pt_key.clone(), encode_pending_ticks_nbt(&ticks));
+        let pt_dec = decode_pending_ticks_nbt(store.get(&pt_key).unwrap()).unwrap();
+        assert_eq!(pt_dec.len(), 1);
+        assert_eq!(pt_dec[0].time, 1042);
+        assert_eq!(pt_dec[0].block_name, "minecraft:powered_repeater");
+    }
+
+    #[test]
+    fn leveldb_digp_actorprefix_entities_roundtrip() {
+        let mut store = LevelDbStore::in_memory();
+        let digp_key = encode_digp_key(2, -1, 0);
+        let ids = vec![1001i64, -2002i64];
+        store.put(digp_key.clone(), encode_digp_actor_ids(&ids));
+        assert_eq!(
+            decode_digp_actor_ids(store.get(&digp_key).unwrap()).unwrap(),
+            ids
+        );
+
+        let actor = BdsActorNbt {
+            unique_id: 1001,
+            identifier: "minecraft:villager_v2".to_string(),
+            x: 34.5,
+            y: 64.0,
+            z: -12.25,
+            yaw: 90.0,
+            pitch: 0.0,
+            health: 20.0,
+        };
+        let akey = encode_actor_key(actor.unique_id);
+        assert_eq!(decode_actor_key(&akey), Some(1001));
+        store.put(akey.clone(), encode_actor_nbt(&actor));
+        let dec = decode_actor_nbt(store.get(&akey).unwrap()).unwrap();
+        assert_eq!(dec.unique_id, 1001);
+        assert_eq!(dec.identifier, "minecraft:villager_v2");
+        assert!((dec.x - 34.5).abs() < 1e-4);
+        assert!((dec.health - 20.0).abs() < 1e-4);
     }
 }
