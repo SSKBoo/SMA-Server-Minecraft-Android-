@@ -1,6 +1,7 @@
-use crate::redstone::block_state_hash_nbtx_props;
+use crate::redstone::{block_state_hash_nbtx_props, NbtProp};
 use crate::world::ChunkStore;
 use std::collections::{HashMap, VecDeque};
+use std::sync::OnceLock;
 
 pub const MAX_LIGHT_LEVEL: u8 = 15;
 pub const LIGHT_BFS_RADIUS: i32 = 15;
@@ -11,6 +12,85 @@ pub struct LightEmitters {
     pub lit_lamp_id: u32,
     pub lava_id: u32,
     pub lit_redstone_torch_id: u32,
+}
+
+struct VanillaLightTables {
+    emissions: HashMap<u32, u8>,
+    opacities: HashMap<u32, u8>,
+}
+
+fn vanilla_light_tables() -> &'static VanillaLightTables {
+    static TABLES: OnceLock<VanillaLightTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut emissions = HashMap::new();
+        let mut opacities = HashMap::new();
+
+        for (name, lvl) in [
+            ("minecraft:torch", 14u8),
+            ("minecraft:soul_torch", 10),
+            ("minecraft:redstone_torch", 7),
+            ("minecraft:glowstone", 15),
+            ("minecraft:sea_lantern", 15),
+            ("minecraft:shroomlight", 15),
+            ("minecraft:beacon", 15),
+            ("minecraft:lit_redstone_lamp", 15),
+            ("minecraft:lava", 15),
+            ("minecraft:flowing_lava", 15),
+            ("minecraft:lantern", 15),
+            ("minecraft:soul_lantern", 10),
+            ("minecraft:campfire", 15),
+            ("minecraft:soul_campfire", 10),
+            ("minecraft:end_rod", 14),
+            ("minecraft:jack_o_lantern", 15),
+            ("minecraft:lit_pumpkin", 15),
+            ("minecraft:magma", 3),
+            ("minecraft:amethyst_cluster", 5),
+        ] {
+            let id = block_state_hash_nbtx_props(name, &[]);
+            emissions.insert(id, lvl);
+            opacities.insert(id, 1);
+        }
+
+        for (bulb_name, lvl) in [
+            ("minecraft:copper_bulb", 15u8),
+            ("minecraft:exposed_copper_bulb", 12),
+            ("minecraft:weathered_copper_bulb", 8),
+            ("minecraft:oxidized_copper_bulb", 4),
+            ("minecraft:waxed_copper_bulb", 15),
+            ("minecraft:waxed_exposed_copper_bulb", 12),
+            ("minecraft:waxed_weathered_copper_bulb", 8),
+            ("minecraft:waxed_oxidized_copper_bulb", 4),
+        ] {
+            let lit_id = block_state_hash_nbtx_props(bulb_name, &[NbtProp::Byte("lit", 1)]);
+            emissions.insert(lit_id, lvl);
+            opacities.insert(lit_id, 1);
+        }
+
+        for trans_name in [
+            "minecraft:water",
+            "minecraft:flowing_water",
+            "minecraft:ice",
+            "minecraft:packed_ice",
+            "minecraft:blue_ice",
+            "minecraft:oak_leaves",
+            "minecraft:spruce_leaves",
+            "minecraft:birch_leaves",
+            "minecraft:jungle_leaves",
+            "minecraft:acacia_leaves",
+            "minecraft:dark_oak_leaves",
+            "minecraft:mangrove_leaves",
+            "minecraft:cherry_leaves",
+            "minecraft:pale_oak_leaves",
+            "minecraft:azalea_leaves",
+        ] {
+            opacities.insert(block_state_hash_nbtx_props(trans_name, &[]), 2);
+        }
+
+        VanillaLightTables {
+            emissions,
+            opacities,
+        }
+    })
 }
 
 impl Default for LightEmitters {
@@ -37,20 +117,197 @@ impl LightEmitters {
         } else if block_id == self.lit_redstone_torch_id {
             7
         } else {
-            0
+            vanilla_light_tables()
+                .emissions
+                .get(&block_id)
+                .copied()
+                .unwrap_or(0)
+        }
+    }
+
+    /// Opacidad real del bloque (`1` aire/emisores, `2` agua/hielo/hojas, `15` sólido opaco).
+    pub fn light_opacity(&self, store: &ChunkStore, block_id: u32) -> u8 {
+        if block_id == 0 || block_id == store.air_id() || self.emission_level(block_id) > 0 {
+            return 1;
+        }
+        vanilla_light_tables()
+            .opacities
+            .get(&block_id)
+            .copied()
+            .unwrap_or(MAX_LIGHT_LEVEL)
+    }
+}
+
+/// Mapa de luz cacheado por subchunk (4096 entradas para block-light y sky-light).
+#[derive(Debug, Clone)]
+pub struct SubChunkLightMap {
+    pub block_light: [u8; 4096],
+    pub sky_light: [u8; 4096],
+}
+
+impl Default for SubChunkLightMap {
+    fn default() -> Self {
+        Self {
+            block_light: [0u8; 4096],
+            sky_light: [0u8; 4096],
         }
     }
 }
 
-fn is_transparent_for_light(
-    store: &ChunkStore,
-    emitters: &LightEmitters,
-    x: i32,
-    y: i32,
-    z: i32,
-) -> bool {
-    let bid = store.get_block(x, y, z);
-    bid == 0 || bid == store.air_id() || emitters.emission_level(bid) > 0
+impl SubChunkLightMap {
+    #[inline]
+    fn idx(lx: usize, ly: usize, lz: usize) -> usize {
+        (lx << 8) | (lz << 4) | ly
+    }
+
+    pub fn get_block(&self, lx: usize, ly: usize, lz: usize) -> u8 {
+        self.block_light[Self::idx(lx, ly, lz)]
+    }
+
+    pub fn set_block(&mut self, lx: usize, ly: usize, lz: usize, lvl: u8) {
+        self.block_light[Self::idx(lx, ly, lz)] = lvl.min(MAX_LIGHT_LEVEL);
+    }
+
+    pub fn get_sky(&self, lx: usize, ly: usize, lz: usize) -> u8 {
+        self.sky_light[Self::idx(lx, ly, lz)]
+    }
+
+    pub fn set_sky(&mut self, lx: usize, ly: usize, lz: usize, lvl: u8) {
+        self.sky_light[Self::idx(lx, ly, lz)] = lvl.min(MAX_LIGHT_LEVEL);
+    }
+}
+
+/// Motor de iluminación incremental cacheada por subchunk.
+#[derive(Debug, Default)]
+pub struct LightEngine {
+    pub subchunks: HashMap<(i32, i32, i32), SubChunkLightMap>,
+    pub emitters: LightEmitters,
+}
+
+impl LightEngine {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    fn split_coords(pos: (i32, i32, i32)) -> ((i32, i32, i32), (usize, usize, usize)) {
+        let sc = (
+            pos.0.div_euclid(16),
+            pos.1.div_euclid(16),
+            pos.2.div_euclid(16),
+        );
+        let local = (
+            pos.0.rem_euclid(16) as usize,
+            pos.1.rem_euclid(16) as usize,
+            pos.2.rem_euclid(16) as usize,
+        );
+        (sc, local)
+    }
+
+    pub fn get_block_light(&self, pos: (i32, i32, i32)) -> u8 {
+        let (sc, (lx, ly, lz)) = Self::split_coords(pos);
+        self.subchunks
+            .get(&sc)
+            .map(|m| m.get_block(lx, ly, lz))
+            .unwrap_or(0)
+    }
+
+    pub fn set_block_light(&mut self, pos: (i32, i32, i32), lvl: u8) {
+        let (sc, (lx, ly, lz)) = Self::split_coords(pos);
+        self.subchunks
+            .entry(sc)
+            .or_default()
+            .set_block(lx, ly, lz, lvl);
+    }
+
+    /// Propagación incremental de luz de bloque al añadir un emisor.
+    pub fn on_block_light_added(&mut self, store: &ChunkStore, pos: (i32, i32, i32), level: u8) {
+        let lvl = level.min(MAX_LIGHT_LEVEL);
+        if lvl == 0 {
+            return;
+        }
+        let mut queue = VecDeque::new();
+        if self.get_block_light(pos) < lvl {
+            self.set_block_light(pos, lvl);
+            queue.push_back((pos, lvl));
+        }
+        self.propagate_block_queue(store, &mut queue);
+    }
+
+    /// Remoción incremental + re-propagación de bordes al retirar un emisor o bloquear luz.
+    pub fn on_block_light_removed(&mut self, store: &ChunkStore, pos: (i32, i32, i32)) {
+        let old = self.get_block_light(pos);
+        if old == 0 {
+            return;
+        }
+        let mut remove_q = VecDeque::new();
+        let mut reprop_q = VecDeque::new();
+        self.set_block_light(pos, 0);
+        remove_q.push_back((pos, old));
+
+        while let Some(((cx, cy, cz), clvl)) = remove_q.pop_front() {
+            for (ox, oy, oz) in [
+                (1, 0, 0),
+                (-1, 0, 0),
+                (0, 1, 0),
+                (0, -1, 0),
+                (0, 0, 1),
+                (0, 0, -1),
+            ] {
+                let nb = (cx + ox, cy + oy, cz + oz);
+                let nb_lvl = self.get_block_light(nb);
+                if nb_lvl == 0 {
+                    continue;
+                }
+                if nb_lvl < clvl {
+                    self.set_block_light(nb, 0);
+                    remove_q.push_back((nb, nb_lvl));
+                    let em = self
+                        .emitters
+                        .emission_level(store.get_block(nb.0, nb.1, nb.2));
+                    if em > 0 {
+                        self.set_block_light(nb, em);
+                        reprop_q.push_back((nb, em));
+                    }
+                } else {
+                    reprop_q.push_back((nb, nb_lvl));
+                }
+            }
+        }
+        self.propagate_block_queue(store, &mut reprop_q);
+    }
+
+    fn propagate_block_queue(
+        &mut self,
+        store: &ChunkStore,
+        queue: &mut VecDeque<((i32, i32, i32), u8)>,
+    ) {
+        while let Some(((cx, cy, cz), lvl)) = queue.pop_front() {
+            if lvl <= 1 {
+                continue;
+            }
+            for (ox, oy, oz) in [
+                (1, 0, 0),
+                (-1, 0, 0),
+                (0, 1, 0),
+                (0, -1, 0),
+                (0, 0, 1),
+                (0, 0, -1),
+            ] {
+                let nb = (cx + ox, cy + oy, cz + oz);
+                let bid = store.get_block(nb.0, nb.1, nb.2);
+                let opacity = self.emitters.light_opacity(store, bid);
+                if opacity >= lvl {
+                    continue;
+                }
+                let next_lvl = lvl - opacity;
+                if self.get_block_light(nb) < next_lvl {
+                    self.set_block_light(nb, next_lvl);
+                    queue.push_back((nb, next_lvl));
+                }
+            }
+        }
+    }
 }
 
 /// Calcula `block_light` (0..=15) en `(x, y, z)` mediante BFS acotado desde emisores cercanos.
@@ -87,7 +344,6 @@ pub fn block_light_at_with(
         if lvl <= 1 {
             continue;
         }
-        let next_lvl = lvl - 1;
         for (ox, oy, oz) in [
             (1, 0, 0),
             (-1, 0, 0),
@@ -102,9 +358,11 @@ pub fn block_light_at_with(
             if (nx - x).abs() + (ny - y).abs() + (nz - z).abs() > LIGHT_BFS_RADIUS {
                 continue;
             }
-            if !is_transparent_for_light(store, emitters, nx, ny, nz) {
+            let opacity = emitters.light_opacity(store, store.get_block(nx, ny, nz));
+            if opacity >= lvl {
                 continue;
             }
+            let next_lvl = lvl - opacity;
             if best.get(&(nx, ny, nz)).copied().unwrap_or(0) < next_lvl {
                 best.insert((nx, ny, nz), next_lvl);
                 queue.push_back(((nx, ny, nz), next_lvl));
@@ -323,5 +581,64 @@ mod tests {
         }
         assert_eq!(sky_light_at(&store, 20, 31, 20), 0);
         assert_eq!(block_light_at_with(&store, &emitters, 20, 31, 20), 0);
+    }
+
+    #[test]
+    fn incremental_light_add_and_remove_updates_subchunk_cache() {
+        let mut store = ChunkStore::flat_for_test(0, 1, 2);
+        let mut engine = LightEngine::new();
+        let torch = block_state_hash_nbtx_props("minecraft:torch", &[]);
+        store.set_block(4, 64, 4, torch);
+        engine.on_block_light_added(&store, (4, 64, 4), 14);
+        assert_eq!(engine.get_block_light((4, 64, 4)), 14);
+        assert_eq!(engine.get_block_light((7, 64, 4)), 11);
+
+        // Quitar la antorcha limpia el subchunk cacheado incrementalmente
+        store.set_block(4, 64, 4, 0);
+        engine.on_block_light_removed(&store, (4, 64, 4));
+        assert_eq!(engine.get_block_light((4, 64, 4)), 0);
+        assert_eq!(engine.get_block_light((7, 64, 4)), 0);
+    }
+
+    #[test]
+    fn lighting_1_26_emitters_and_water_leaves_attenuation_work() {
+        let mut store = ChunkStore::flat_for_test(0, 1, 2);
+        let emitters = LightEmitters::new();
+
+        assert_eq!(
+            emitters.emission_level(block_state_hash_nbtx_props("minecraft:soul_torch", &[])),
+            10
+        );
+        assert_eq!(
+            emitters.emission_level(block_state_hash_nbtx_props("minecraft:shroomlight", &[])),
+            15
+        );
+        assert_eq!(
+            emitters.emission_level(block_state_hash_nbtx_props(
+                "minecraft:amethyst_cluster",
+                &[]
+            )),
+            5
+        );
+        assert_eq!(
+            emitters.emission_level(block_state_hash_nbtx_props(
+                "minecraft:weathered_copper_bulb",
+                &[NbtProp::Byte("lit", 1)]
+            )),
+            8
+        );
+
+        let sea_lantern = block_state_hash_nbtx_props("minecraft:sea_lantern", &[]);
+        let water = block_state_hash_nbtx_props("minecraft:water", &[]);
+        let leaves = block_state_hash_nbtx_props("minecraft:oak_leaves", &[]);
+
+        store.set_block(0, 64, 0, sea_lantern);
+        store.set_block(1, 64, 0, water);
+        store.set_block(2, 64, 0, leaves);
+        let mut engine = LightEngine::new();
+        engine.on_block_light_added(&store, (0, 64, 0), 15);
+        // Agua atenúa 2 (15 -> 13) y hojas atenúan 2 (13 -> 11)
+        assert_eq!(engine.get_block_light((1, 64, 0)), 13);
+        assert_eq!(engine.get_block_light((2, 64, 0)), 11);
     }
 }

@@ -4213,11 +4213,17 @@ fn append_surface_subchunk_v9(out: &mut Vec<u8>, sub_y: i8, stone_hash: u32, gra
 }
 
 fn append_overworld_biomes_and_borders(out: &mut Vec<u8>) {
-    // Bedrock 1.18+/1.26 eliminó el heightmap 2D heredado del payload de red al introducir biomas 3D.
-    // Overworld abarca 24 secciones de bioma (-64..319); paleta uniforme network = DEFAULT_SPAWN_BIOME_ID (1 = Plains).
-    for _ in 0..24 {
+    // Bedrock 1.18+/1.26 usa 24 secciones de bioma 3D (-64..319): muestrear bioma de cueva por altura Y (< 48) vs superficie (>= 48).
+    for sec_idx in 0..24i32 {
+        let mid_y = (-4 + sec_idx) * 16 + 8;
+        let biome_id = if mid_y < 48 {
+            crate::world::OverworldGenerator::cave_biome_at_seed(12345, 0, mid_y, 0)
+                .bedrock_id(DEFAULT_SPAWN_BIOME_ID)
+        } else {
+            DEFAULT_SPAWN_BIOME_ID
+        };
         out.push(0x01);
-        encode_varuint32(zigzag32(DEFAULT_SPAWN_BIOME_ID), out);
+        encode_varuint32(zigzag32(biome_id), out);
     }
     out.push(0x00); // border_blocks = 0
 }

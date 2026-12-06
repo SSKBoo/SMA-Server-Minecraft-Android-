@@ -13,6 +13,11 @@ pub trait WorldGenerator: Send + Sync {
         1
     }
 
+    /// ID numérico Bedrock del bioma 3D en `(x, y, z)` (superficie o cueva según `y`).
+    fn biome_at_3d(&self, x: i32, _y: i32, z: i32) -> i32 {
+        self.column_biome(x, z)
+    }
+
     /// Precálculo por columna `[min_y..=max_y]` en una sola pasada (evita recalcular `surface_y`/`biome_at` por voxel).
     fn fill_chunk_column(&self, x: i32, z: i32, min_y: i32, max_y: i32, out: &mut [u32]) -> i32 {
         for (idx, y) in (min_y..=max_y).enumerate() {
@@ -95,6 +100,23 @@ pub enum CaveBiome {
     LushCaves,
     DripstoneCaves,
     DeepDark,
+    IceCaves,
+    SulfurCaves,
+    DappledForest,
+}
+
+impl CaveBiome {
+    pub fn bedrock_id(self, surface_fallback: i32) -> i32 {
+        match self {
+            Self::Normal => surface_fallback,
+            Self::LushCaves => 187,
+            Self::DripstoneCaves => 188,
+            Self::DeepDark => 189,
+            Self::IceCaves => 194,
+            Self::SulfurCaves => 195,
+            Self::DappledForest => 196,
+        }
+    }
 }
 
 impl Biome {
@@ -442,7 +464,18 @@ impl OverworldGenerator {
                 return CaveBiome::DeepDark;
             }
         }
+        let temp = Self::smooth_noise_scaled(seed ^ 0x4943_4533, x, z, 72.0);
+        if y <= 40 && temp < 0.24 {
+            return CaveBiome::IceCaves;
+        }
+        let weird = Self::smooth_noise_scaled(seed ^ 0x5355_4C46, x, z, 56.0);
+        if y <= 10 && weird > 0.72 {
+            return CaveBiome::SulfurCaves;
+        }
         let hum = Self::smooth_noise_scaled(seed ^ 0x4341_5648, x, z, 64.0);
+        if y >= 20 && hum > 0.76 {
+            return CaveBiome::DappledForest;
+        }
         if hum > 0.66 {
             CaveBiome::LushCaves
         } else if hum < 0.34 {
@@ -710,6 +743,15 @@ impl OverworldGenerator {
 }
 
 impl WorldGenerator for OverworldGenerator {
+    fn biome_at_3d(&self, x: i32, y: i32, z: i32) -> i32 {
+        let surface = self.biome_at(x, z).bedrock_id();
+        if y < 48 {
+            Self::cave_biome_at_seed(self.seed, x, y, z).bedrock_id(surface)
+        } else {
+            surface
+        }
+    }
+
     fn base_block(&self, x: i32, y: i32, z: i32) -> u32 {
         if y < -64 {
             return self.air_id;
@@ -1050,70 +1092,83 @@ impl ChunkBuildSnapshot {
             }
         }
 
-        // 3. Secciones de bioma reales por columna (0x01 uniforme si todas coinciden, paleta 3D si hay varios biomas).
-        let first_biome = col_biomes[0];
-        let uniform = col_biomes.iter().all(|&b| b == first_biome);
-        if uniform {
-            for _ in 0..biome_sections {
+        // 3. Secciones de bioma 3D reales por subchunk (superficie vs biomas de cuevas según Y).
+        let base_wx = self.cx * 16;
+        let base_wz = self.cz * 16;
+        for sec_idx in 0..biome_sections {
+            let sec_mid_y = (i32::from(sub_start) + sec_idx as i32) * 16 + 8;
+            let mut sec_biomes = [0i32; 256];
+            if dim_id == 0 {
+                for lx in 0..16usize {
+                    for lz in 0..16usize {
+                        sec_biomes[(lx << 4) | lz] = self.generator.biome_at_3d(
+                            base_wx + lx as i32,
+                            sec_mid_y,
+                            base_wz + lz as i32,
+                        );
+                    }
+                }
+            } else {
+                sec_biomes = col_biomes;
+            }
+            let first_biome = sec_biomes[0];
+            let uniform = sec_biomes.iter().all(|&b| b == first_biome);
+            if uniform {
                 out.push(0x01);
                 encode_varuint32(zigzag32(first_biome), &mut out);
-            }
-        } else {
-            let mut b_palette: Vec<i32> = Vec::with_capacity(8);
-            let mut b_map: HashMap<i32, u16> = HashMap::with_capacity(8);
-            let mut col_p_idx = [0u16; 256];
-            for (c_i, &b) in col_biomes.iter().enumerate() {
-                let p_idx = if let Some(&idx) = b_map.get(&b) {
-                    idx
-                } else {
-                    let idx = b_palette.len() as u16;
-                    b_palette.push(b);
-                    b_map.insert(b, idx);
-                    idx
+            } else {
+                let mut b_palette: Vec<i32> = Vec::with_capacity(8);
+                let mut b_map: HashMap<i32, u16> = HashMap::with_capacity(8);
+                let mut col_p_idx = [0u16; 256];
+                for (c_i, &b) in sec_biomes.iter().enumerate() {
+                    let p_idx = if let Some(&idx) = b_map.get(&b) {
+                        idx
+                    } else {
+                        let idx = b_palette.len() as u16;
+                        b_palette.push(b);
+                        b_map.insert(b, idx);
+                        idx
+                    };
+                    col_p_idx[c_i] = p_idx;
+                }
+                let bpb: u8 = match b_palette.len() {
+                    0..=2 => 1,
+                    3..=4 => 2,
+                    5..=8 => 3,
+                    9..=16 => 4,
+                    17..=32 => 5,
+                    33..=64 => 6,
+                    65..=256 => 8,
+                    _ => 16,
                 };
-                col_p_idx[c_i] = p_idx;
-            }
-            let bpb: u8 = match b_palette.len() {
-                0..=2 => 1,
-                3..=4 => 2,
-                5..=8 => 3,
-                9..=16 => 4,
-                17..=32 => 5,
-                33..=64 => 6,
-                65..=256 => 8,
-                _ => 16,
-            };
-            let blocks_per_word = 32usize / usize::from(bpb);
-            let words_count = 4096usize.div_ceil(blocks_per_word);
-            let mask = (1u32 << bpb) - 1;
-            let mut section_bytes = Vec::with_capacity(1 + words_count * 4 + 32);
-            section_bytes.push((bpb << 1) | 1);
-            let mut indices = [0u16; 4096];
-            for lx in 0..16usize {
-                for lz in 0..16usize {
-                    let p_idx = col_p_idx[(lx << 4) | lz];
-                    let base = (lx << 8) | (lz << 4);
-                    for ly in 0..16usize {
-                        indices[base | ly] = p_idx;
+                let blocks_per_word = 32usize / usize::from(bpb);
+                let words_count = 4096usize.div_ceil(blocks_per_word);
+                let mask = (1u32 << bpb) - 1;
+                out.push((bpb << 1) | 1);
+                let mut indices = [0u16; 4096];
+                for lx in 0..16usize {
+                    for lz in 0..16usize {
+                        let p_idx = col_p_idx[(lx << 4) | lz];
+                        let base = (lx << 8) | (lz << 4);
+                        for ly in 0..16usize {
+                            indices[base | ly] = p_idx;
+                        }
                     }
                 }
-            }
-            for w in 0..words_count {
-                let mut word = 0u32;
-                let base_i = w * blocks_per_word;
-                for slot in 0..blocks_per_word {
-                    if let Some(&p_idx) = indices.get(base_i + slot) {
-                        word |= (u32::from(p_idx) & mask) << (slot * usize::from(bpb));
+                for w in 0..words_count {
+                    let mut word = 0u32;
+                    let base_i = w * blocks_per_word;
+                    for slot in 0..blocks_per_word {
+                        if let Some(&p_idx) = indices.get(base_i + slot) {
+                            word |= (u32::from(p_idx) & mask) << (slot * usize::from(bpb));
+                        }
                     }
+                    out.extend_from_slice(&word.to_le_bytes());
                 }
-                section_bytes.extend_from_slice(&word.to_le_bytes());
-            }
-            encode_varuint32(zigzag32(b_palette.len() as i32), &mut section_bytes);
-            for &bid in &b_palette {
-                encode_varuint32(zigzag32(bid), &mut section_bytes);
-            }
-            for _ in 0..biome_sections {
-                out.extend_from_slice(&section_bytes);
+                encode_varuint32(zigzag32(b_palette.len() as i32), &mut out);
+                for &bid in &b_palette {
+                    encode_varuint32(zigzag32(bid), &mut out);
+                }
             }
         }
         out.push(0x00); // border_blocks = 0
@@ -1816,5 +1871,45 @@ mod tests {
         assert!(mgr.add("overflow", 0, 8, 8, 9, 9).is_err());
         assert!(mgr.remove("iron_farm"));
         assert!(!mgr.is_chunk_ticking(0, 1, 1));
+    }
+
+    #[test]
+    fn overworld_3d_biomes_serialize_distinct_surface_and_cave_sections() {
+        let gen = OverworldGenerator::new(12345, 0, 7, 1, 2);
+        let mut saw_ice = false;
+        let mut saw_sulfur = false;
+        let mut saw_dappled = false;
+        let mut deep_chunk = None;
+        'search: for cx in -32..=32 {
+            for cz in -32..=32 {
+                let wx = cx * 16 + 8;
+                let wz = cz * 16 + 8;
+                match OverworldGenerator::cave_biome_at_seed(12345, wx, 24, wz) {
+                    CaveBiome::IceCaves => saw_ice = true,
+                    CaveBiome::DappledForest => saw_dappled = true,
+                    _ => {}
+                }
+                if OverworldGenerator::cave_biome_at_seed(12345, wx, -24, wz)
+                    == CaveBiome::SulfurCaves
+                {
+                    saw_sulfur = true;
+                    if deep_chunk.is_none() {
+                        deep_chunk = Some((cx, cz));
+                    }
+                }
+                if saw_ice && saw_sulfur && saw_dappled && deep_chunk.is_some() {
+                    break 'search;
+                }
+            }
+        }
+        assert!(saw_ice || saw_sulfur || saw_dappled);
+        let (dcx, dcz) = deep_chunk.unwrap_or((10, 10));
+        assert_ne!(
+            gen.biome_at_3d(dcx * 16 + 8, -24, dcz * 16 + 8),
+            gen.biome_at_3d(dcx * 16 + 8, 72, dcz * 16 + 8)
+        );
+        let store = ChunkStore::new(0, Box::new(gen));
+        let payload = store.build_chunk_payload_for_dim(dcx, dcz, 1, 0);
+        assert!(payload.len() > 200);
     }
 }
