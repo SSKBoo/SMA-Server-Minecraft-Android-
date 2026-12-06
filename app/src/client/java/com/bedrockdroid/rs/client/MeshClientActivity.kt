@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -103,13 +104,36 @@ private fun MeshClientScreen(initialInvite: String = "") {
     var lanBridge by remember { mutableStateOf(true) }
     var localError by remember { mutableStateOf("") }
 
+    fun connectWithInvite(raw: String) {
+        val clean = raw.removePrefix("bedrockdroid://mesh?invite=").trim()
+        inviteText = clean
+        MeshInviteValidator.validateBase64(clean).onSuccess { inv ->
+            localError = ""
+            val startIntent = Intent(context, MeshClientService::class.java).apply {
+                putExtra(MeshClientService.EXTRA_INVITE_B64, clean)
+                putExtra(MeshClientService.EXTRA_ROOM_ID, inv.roomId)
+                putExtra(MeshClientService.EXTRA_LAN_BRIDGE, lanBridge)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ContextCompat.startForegroundService(context, startIntent)
+            } else {
+                context.startService(startIntent)
+            }
+        }
+    }
+
+    LaunchedEffect(initialInvite) {
+        if (initialInvite.isNotBlank()) {
+            connectWithInvite(initialInvite)
+        }
+    }
+
     val qrScannerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val scanned = result.data?.getStringExtra("SCAN_RESULT")?.trim().orEmpty()
         if (scanned.isNotBlank()) {
-            inviteText = scanned.removePrefix("bedrockdroid://mesh?invite=").trim()
-            localError = ""
+            connectWithInvite(scanned)
         }
     }
 
@@ -290,11 +314,14 @@ private fun MeshClientScreen(initialInvite: String = "") {
                                     putExtra("SCAN_MODE", "QR_CODE_MODE")
                                 }
                                 runCatching { qrScannerLauncher.launch(scanIntent) }.onFailure {
-                                    Toast.makeText(
-                                        context,
-                                        "Usa la cámara del sistema o pega la invitación",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                                    val camIntent = Intent("android.media.action.STILL_IMAGE_CAMERA")
+                                    runCatching { context.startActivity(camIntent) }.onFailure {
+                                        Toast.makeText(
+                                            context,
+                                            "Abre la cámara del sistema y apunta al QR o pega la invitación",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f)

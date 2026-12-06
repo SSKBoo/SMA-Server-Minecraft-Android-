@@ -466,7 +466,7 @@ fun PanelScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     MeshInviteQrCanvas(
-                                        payload = revealedInvite,
+                                        payload = "bedrockdroid://mesh?invite=$revealedInvite",
                                         modifier = Modifier
                                             .size(210.dp)
                                             .background(Color.White, RoundedCornerShape(10.dp))
