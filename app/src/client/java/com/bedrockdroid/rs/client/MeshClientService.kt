@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.bedrockdroid.rs.nativebridge.RustCoreBridge
@@ -50,17 +51,25 @@ object MeshClientRuntimeState {
 class MeshClientService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISCONNECT) {
+            clearStickyConfig()
             disconnectAndStop()
             return START_NOT_STICKY
         }
 
-        val inviteB64 = intent?.getStringExtra(EXTRA_INVITE_B64).orEmpty()
-        val roomId = intent?.getStringExtra(EXTRA_ROOM_ID).orEmpty().ifBlank { "bedrockdroid-room" }
-        val lanBridge = intent?.getBooleanExtra(EXTRA_LAN_BRIDGE, true) ?: true
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val inviteB64 = intent?.getStringExtra(EXTRA_INVITE_B64)
+            ?: prefs.getString(EXTRA_INVITE_B64, "").orEmpty()
+        val roomId = (intent?.getStringExtra(EXTRA_ROOM_ID)
+            ?: prefs.getString(EXTRA_ROOM_ID, "bedrockdroid-room").orEmpty())
+            .ifBlank { "bedrockdroid-room" }
+        val lanBridge = intent?.getBooleanExtra(EXTRA_LAN_BRIDGE, true)
+            ?: prefs.getBoolean(EXTRA_LAN_BRIDGE, true)
 
         ensureChannel()
         val notif = buildNotification("Conectando a $roomId...", lanBridge)
@@ -82,6 +91,12 @@ class MeshClientService : Service() {
             return START_NOT_STICKY
         }
 
+        prefs.edit()
+            .putString(EXTRA_INVITE_B64, inviteB64)
+            .putString(EXTRA_ROOM_ID, roomId)
+            .putBoolean(EXTRA_LAN_BRIDGE, lanBridge)
+            .apply()
+
         MeshClientRuntimeState.update(
             MeshClientUiStatus(
                 connected = false,
@@ -91,11 +106,7 @@ class MeshClientService : Service() {
             )
         )
 
-        if (lanBridge) {
-            acquireMulticastLock()
-        } else {
-            releaseMulticastLock()
-        }
+        acquireAntiKillLocks(lanBridge)
 
         pollJob?.cancel()
         pollJob = serviceScope.launch {
@@ -159,30 +170,88 @@ class MeshClientService : Service() {
             }
         }
 
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        clearStickyConfig()
         disconnectAndStop()
     }
 
     override fun onDestroy() {
         pollJob?.cancel()
         runCatching { RustCoreBridge.setMeshRoleJsonSafe("{\"role\":\"off\"}") }
-        releaseMulticastLock()
+        releaseAntiKillLocks()
         serviceScope.cancel()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun clearStickyConfig() {
+        runCatching {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+        }
+    }
+
     private fun disconnectAndStop() {
         pollJob?.cancel()
         runCatching { RustCoreBridge.setMeshRoleJsonSafe("{\"role\":\"off\"}") }
-        releaseMulticastLock()
+        releaseAntiKillLocks()
         MeshClientRuntimeState.update(MeshClientUiStatus(connected = false, connecting = false))
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireAntiKillLocks(lanBridge: Boolean) {
+        if (wakeLock?.isHeld != true) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            wakeLock = runCatching {
+                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BedrockDroidMesh::TunnelWakeLock")
+                    ?.apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+            }.getOrNull()
+        }
+
+        if (wifiLock?.isHeld != true) {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = runCatching {
+                wm?.createWifiLock(mode, "BedrockDroidMesh::LowLatencyWifiLock")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }.getOrNull()
+        }
+
+        if (lanBridge) {
+            acquireMulticastLock()
+        } else {
+            releaseMulticastLock()
+        }
+    }
+
+    private fun releaseAntiKillLocks() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
+        wakeLock = null
+        runCatching {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        }
+        wifiLock = null
+        releaseMulticastLock()
     }
 
     private fun acquireMulticastLock() {
@@ -244,6 +313,7 @@ class MeshClientService : Service() {
     }
 
     companion object {
+        const val PREFS_NAME = "bedrockdroid_mesh_client_prefs"
         const val CHANNEL_ID = "bedrockdroid_mesh_client"
         const val NOTIF_ID = 4101
         const val ACTION_DISCONNECT = "com.bedrockdroid.rs.client.DISCONNECT"
