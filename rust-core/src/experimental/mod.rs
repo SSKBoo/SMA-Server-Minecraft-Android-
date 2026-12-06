@@ -1,6 +1,8 @@
+pub mod asset_catalog;
 pub mod bench_arena;
 pub mod chat_bridge;
 pub mod guard;
+pub mod packs;
 pub mod workflow;
 
 use crate::config::HardwareProfile;
@@ -89,6 +91,7 @@ pub struct ExperimentalLab {
     pub thermal_guard: ThermalTpsGuard,
     pub vesta: VestaFilter,
     pub consent: ConsentStore,
+    pub creative_packs: packs::CreativePacksRegistry,
     pub loaded_world: Option<String>,
 }
 
@@ -103,9 +106,26 @@ impl ExperimentalLab {
         let dir = experimental_world_dir(world_base, world_id)?;
         if self.loaded_world.as_deref() != Some(world_id) {
             self.workflow.load_wal(&dir);
+            self.creative_packs = packs::CreativePacksRegistry::load_from_world_dir(&dir);
             self.loaded_world = Some(world_id.to_string());
         }
         Ok(dir)
+    }
+
+    pub fn ensure_or_create_exp_dir(
+        &mut self,
+        world_base: &str,
+        world_id: &str,
+    ) -> Result<PathBuf, String> {
+        let wid = if world_id.trim().is_empty() {
+            "LabDefault"
+        } else {
+            world_id.trim()
+        };
+        if !is_experimental_world(world_base, wid) {
+            let _ = create_experimental_world(world_base, wid)?;
+        }
+        self.ensure_loaded(world_base, wid)
     }
 
     pub fn dispatch_lab_command(

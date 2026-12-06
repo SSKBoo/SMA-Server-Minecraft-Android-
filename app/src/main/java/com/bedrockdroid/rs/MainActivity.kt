@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
@@ -43,6 +44,7 @@ import com.bedrockdroid.rs.ui.BedrockDroidTheme
 import com.bedrockdroid.rs.ui.ConsoleScreen
 import com.bedrockdroid.rs.ui.CrashScreen
 import com.bedrockdroid.rs.ui.EnginesScreen
+import com.bedrockdroid.rs.ui.ExperimentalLabScreen
 import com.bedrockdroid.rs.ui.PanelScreen
 import com.bedrockdroid.rs.ui.SettingsScreen
 import com.bedrockdroid.rs.ui.SurvivalNetworkScreen
@@ -58,6 +60,7 @@ private enum class AppTab(val label: String) {
     CONSOLE("Consola"),
     PANEL("Panel"),
     WORLDS("Mundos"),
+    LAB("Lab"),
     ENGINES("Motores"),
     SURVIVAL("24/7 y Red"),
     SETTINGS("Ajustes"),
@@ -286,6 +289,12 @@ class MainActivity : FragmentActivity() {
                                     label = { Text("Mundos") }
                                 )
                                 NavigationBarItem(
+                                    selected = currentTab == AppTab.LAB,
+                                    onClick = { currentTab = AppTab.LAB },
+                                    icon = { Icon(Icons.Default.Science, contentDescription = null) },
+                                    label = { Text("Lab") }
+                                )
+                                NavigationBarItem(
                                     selected = currentTab == AppTab.ENGINES,
                                     onClick = { currentTab = AppTab.ENGINES },
                                     icon = { Icon(Icons.Default.Build, contentDescription = null) },
@@ -346,6 +355,10 @@ class MainActivity : FragmentActivity() {
                             )
                             AppTab.WORLDS -> WorldsAdminScreen(
                                 config = config,
+                                hardwareReport = hardwareReport,
+                                modifier = contentModifier
+                            )
+                            AppTab.LAB -> ExperimentalLabScreen(
                                 hardwareReport = hardwareReport,
                                 modifier = contentModifier
                             )

@@ -11830,6 +11830,104 @@ pub fn list_online_players_json() -> String {
     serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
 }
 
+pub fn get_experimental_packs_json(world_id: &str) -> String {
+    let wb = current_world_base();
+    let hw = current_hardware_profile();
+    let Ok(mut lab) = experimental_lab().lock() else {
+        return "[]".to_string();
+    };
+    if lab.ensure_or_create_exp_dir(&wb, world_id).is_err() {
+        return "[]".to_string();
+    }
+    let items = lab.creative_packs.descriptors(hw.effective_tier);
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn set_experimental_pack_enabled(world_id: &str, pack_id: &str, enabled: bool) -> bool {
+    let wb = current_world_base();
+    let Ok(mut lab) = experimental_lab().lock() else {
+        return false;
+    };
+    let Ok(dir) = lab.ensure_or_create_exp_dir(&wb, world_id) else {
+        return false;
+    };
+    if !lab.creative_packs.set_enabled(pack_id, enabled) {
+        return false;
+    }
+    lab.creative_packs.save_to_world_dir(&dir).is_ok()
+}
+
+pub fn get_optional_asset_catalog_json(world_id: &str) -> String {
+    let wb = current_world_base();
+    let Ok(mut lab) = experimental_lab().lock() else {
+        return "[]".to_string();
+    };
+    let Ok(dir) = lab.ensure_or_create_exp_dir(&wb, world_id) else {
+        return "[]".to_string();
+    };
+    let items = crate::experimental::asset_catalog::list_catalog_for_world(&dir);
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn register_optional_asset_pack(world_id: &str, pack_id: &str, local_path: &str) -> String {
+    let wb = current_world_base();
+    let Ok(mut lab) = experimental_lab().lock() else {
+        return serde_json::json!({ "ok": false, "error": "lock" }).to_string();
+    };
+    let Ok(dir) = lab.ensure_or_create_exp_dir(&wb, world_id) else {
+        return serde_json::json!({ "ok": false, "error": "invalid_world" }).to_string();
+    };
+    match crate::experimental::asset_catalog::register_optional_pack(
+        &dir,
+        pack_id,
+        std::path::Path::new(local_path),
+    ) {
+        Ok(manifest) => serde_json::json!({ "ok": true, "manifest": manifest }).to_string(),
+        Err(err) => serde_json::json!({ "ok": false, "error": err }).to_string(),
+    }
+}
+
+pub fn remove_optional_asset_pack(world_id: &str, pack_id: &str) -> bool {
+    let wb = current_world_base();
+    let Ok(mut lab) = experimental_lab().lock() else {
+        return false;
+    };
+    let Ok(dir) = lab.ensure_or_create_exp_dir(&wb, world_id) else {
+        return false;
+    };
+    crate::experimental::asset_catalog::remove_optional_pack(&dir, pack_id).unwrap_or(false)
+}
+
+pub fn set_cicada_language(player_id: &str, lang: &str, opt_in: bool) -> bool {
+    let wb = current_world_base();
+    let wid = active_world_id_for_runtime();
+    let Ok(mut lab) = experimental_lab().lock() else {
+        return false;
+    };
+    let Ok(dir) = lab.ensure_or_create_exp_dir(&wb, &wid) else {
+        return false;
+    };
+    let profile = crate::experimental::chat_bridge::PlayerConsentProfile {
+        player_id: player_id.trim().to_string(),
+        preferred_lang: crate::experimental::chat_bridge::Lang::from_code(lang),
+        voice_opt_in: opt_in,
+        profile_opt_in: opt_in,
+    };
+    lab.consent.save_profile(&dir, profile).is_ok()
+}
+
+pub fn purge_voice_consent(player_id: &str) -> bool {
+    let wb = current_world_base();
+    let wid = active_world_id_for_runtime();
+    let Ok(mut lab) = experimental_lab().lock() else {
+        return false;
+    };
+    let Ok(dir) = lab.ensure_or_create_exp_dir(&wb, &wid) else {
+        return false;
+    };
+    lab.consent.revoke_and_purge(&dir, player_id.trim())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

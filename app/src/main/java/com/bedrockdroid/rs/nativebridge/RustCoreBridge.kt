@@ -282,6 +282,69 @@ object RustCoreBridge {
         }
     }
 
+    fun getExperimentalPacksJsonSafe(worldId: String): String {
+        if (!nativeLoaded) return "[]"
+        return try {
+            getExperimentalPacksJson(worldId)
+        } catch (_: Throwable) {
+            "[]"
+        }
+    }
+
+    fun setExperimentalPackEnabledSafe(worldId: String, packId: String, enabled: Boolean): Boolean {
+        if (!nativeLoaded) return false
+        return try {
+            setExperimentalPackEnabled(worldId, packId, enabled)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun getOptionalAssetCatalogJsonSafe(worldId: String): String {
+        if (!nativeLoaded) return "[]"
+        return try {
+            getOptionalAssetCatalogJson(worldId)
+        } catch (_: Throwable) {
+            "[]"
+        }
+    }
+
+    fun registerOptionalAssetPackSafe(worldId: String, packId: String, localPath: String): String {
+        if (!nativeLoaded) return "{\"ok\":false,\"error\":\"JNI no disponible\"}"
+        return try {
+            registerOptionalAssetPack(worldId, packId, localPath)
+        } catch (t: Throwable) {
+            "{\"ok\":false,\"error\":\"${t.message}\"}"
+        }
+    }
+
+    fun removeOptionalAssetPackSafe(worldId: String, packId: String): Boolean {
+        if (!nativeLoaded) return false
+        return try {
+            removeOptionalAssetPack(worldId, packId)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun setCicadaLanguageSafe(playerId: String, lang: String, optIn: Boolean): Boolean {
+        if (!nativeLoaded) return false
+        return try {
+            setCicadaLanguage(playerId, lang, optIn)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun purgeVoiceConsentSafe(playerId: String): Boolean {
+        if (!nativeLoaded) return false
+        return try {
+            purgeVoiceConsent(playerId)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun pollServerMetricsJsonSafe(): String {
         if (!nativeLoaded) return "{}"
         return try {
@@ -540,4 +603,25 @@ object RustCoreBridge {
 
     @JvmStatic
     external fun listOnlinePlayersJson(): String
+
+    @JvmStatic
+    external fun getExperimentalPacksJson(worldId: String): String
+
+    @JvmStatic
+    external fun setExperimentalPackEnabled(worldId: String, packId: String, enabled: Boolean): Boolean
+
+    @JvmStatic
+    external fun getOptionalAssetCatalogJson(worldId: String): String
+
+    @JvmStatic
+    external fun registerOptionalAssetPack(worldId: String, packId: String, localPath: String): String
+
+    @JvmStatic
+    external fun removeOptionalAssetPack(worldId: String, packId: String): Boolean
+
+    @JvmStatic
+    external fun setCicadaLanguage(playerId: String, lang: String, optIn: Boolean): Boolean
+
+    @JvmStatic
+    external fun purgeVoiceConsent(playerId: String): Boolean
 }

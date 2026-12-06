@@ -895,3 +895,129 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setM
         JNI_FALSE
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getExperimentalPacksJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_id: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wid = get_jstring_safe(&mut env, &world_id).unwrap_or_else(|| "LabDefault".to_string());
+        runtime::get_experimental_packs_json(&wid)
+    }))
+    .unwrap_or_else(|_| "[]".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setExperimentalPackEnabled(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_id: JString,
+    pack_id: JString,
+    enabled: jboolean,
+) -> jboolean {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wid = get_jstring_safe(&mut env, &world_id).unwrap_or_else(|| "LabDefault".to_string());
+        let pid = get_jstring_safe(&mut env, &pack_id).unwrap_or_default();
+        runtime::set_experimental_pack_enabled(&wid, &pid, enabled == JNI_TRUE)
+    }))
+    .unwrap_or(false);
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getOptionalAssetCatalogJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_id: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wid = get_jstring_safe(&mut env, &world_id).unwrap_or_else(|| "LabDefault".to_string());
+        runtime::get_optional_asset_catalog_json(&wid)
+    }))
+    .unwrap_or_else(|_| "[]".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_registerOptionalAssetPack(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_id: JString,
+    pack_id: JString,
+    local_path: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wid = get_jstring_safe(&mut env, &world_id).unwrap_or_else(|| "LabDefault".to_string());
+        let pid = get_jstring_safe(&mut env, &pack_id).unwrap_or_default();
+        let lp = get_jstring_safe(&mut env, &local_path).unwrap_or_default();
+        runtime::register_optional_asset_pack(&wid, &pid, &lp)
+    }))
+    .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_removeOptionalAssetPack(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_id: JString,
+    pack_id: JString,
+) -> jboolean {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wid = get_jstring_safe(&mut env, &world_id).unwrap_or_else(|| "LabDefault".to_string());
+        let pid = get_jstring_safe(&mut env, &pack_id).unwrap_or_default();
+        runtime::remove_optional_asset_pack(&wid, &pid)
+    }))
+    .unwrap_or(false);
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setCicadaLanguage(
+    mut env: JNIEnv,
+    _class: JClass,
+    player_id: JString,
+    lang: JString,
+    opt_in: jboolean,
+) -> jboolean {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let pid = get_jstring_safe(&mut env, &player_id).unwrap_or_default();
+        let l = get_jstring_safe(&mut env, &lang).unwrap_or_else(|| "es".to_string());
+        runtime::set_cicada_language(&pid, &l, opt_in == JNI_TRUE)
+    }))
+    .unwrap_or(false);
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_purgeVoiceConsent(
+    mut env: JNIEnv,
+    _class: JClass,
+    player_id: JString,
+) -> jboolean {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let pid = get_jstring_safe(&mut env, &player_id).unwrap_or_default();
+        runtime::purge_voice_consent(&pid)
+    }))
+    .unwrap_or(false);
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
