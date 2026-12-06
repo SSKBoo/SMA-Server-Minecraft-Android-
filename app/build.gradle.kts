@@ -17,6 +17,20 @@ android {
         versionName = "0.20.0"
     }
 
+    flavorDimensions += "mode"
+    productFlavors {
+        create("server") {
+            dimension = "mode"
+            applicationId = "com.bedrockdroid.rs"
+            resValue("string", "app_name", "BedrockDroid RS")
+        }
+        create("client") {
+            dimension = "mode"
+            applicationId = "com.bedrockdroid.rs.client"
+            resValue("string", "app_name", "BedrockDroid Mesh")
+        }
+    }
+
     splits {
         abi {
             isEnable = true

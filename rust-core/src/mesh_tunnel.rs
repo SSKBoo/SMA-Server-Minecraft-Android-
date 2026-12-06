@@ -390,6 +390,18 @@ impl MeshInvite {
     }
 }
 
+/// Valida fail-closed una invitación Mesh en Base64: Base64, JSON, host_pubkey 32B, psk 32B y direct_addr válido.
+pub fn validate_invite_b64(b64: &str) -> Result<MeshInvite, String> {
+    let inv = MeshInvite::decode_base64(b64)?;
+    let _ = inv.host_pubkey_bytes()?;
+    let _ = inv.psk_bytes()?;
+    inv.direct_addr
+        .trim()
+        .parse::<SocketAddr>()
+        .map_err(|e| format!("direct_addr inválido: {}", e))?;
+    Ok(inv)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MeshRoleConfig {
     pub role: MeshRole,
@@ -407,6 +419,8 @@ pub struct MeshRoleConfig {
     pub direct_addr: String,
     #[serde(default)]
     pub room_id: String,
+    #[serde(default)]
+    pub lan_bridge: bool,
 }
 
 fn default_mesh_port() -> u16 {
@@ -578,29 +592,43 @@ pub fn set_mesh_role_json(config_json: &str) -> Result<MeshStatusSnapshot, Strin
         }
         MeshRole::Client => {
             let rt = mesh_rt()?;
-            let inv = MeshInvite::decode_base64(&cfg.invite_b64)?;
+            let inv = validate_invite_b64(&cfg.invite_b64)?;
             let host_pub = inv.host_pubkey_bytes()?;
             let inv_psk = inv.psk_bytes()?;
             let host_addr: SocketAddr = inv
                 .direct_addr
+                .trim()
                 .parse()
                 .map_err(|e| format!("direct_addr inválido: {}", e))?;
+            if let Ok(mut mgr) = mesh_manager().lock() {
+                if !inv.room_id.is_empty() {
+                    mgr.status.room_id = inv.room_id.clone();
+                }
+            }
+            let bind_ip = if cfg.lan_bridge {
+                "0.0.0.0"
+            } else {
+                "127.0.0.1"
+            };
             let udp_proxy = rt
                 .block_on(UdpSocket::bind(format!(
-                    "127.0.0.1:{}",
-                    cfg.local_bedrock_port
+                    "{}:{}",
+                    bind_ip, cfg.local_bedrock_port
                 )))
                 .map_err(|e| format!("client udp proxy bind: {}", e))?;
+            if cfg.lan_bridge {
+                let _ = udp_proxy.set_broadcast(true);
+            }
             let be_tcp_proxy = rt
                 .block_on(TcpListener::bind(format!(
-                    "127.0.0.1:{}",
-                    cfg.local_bedrock_port
+                    "{}:{}",
+                    bind_ip, cfg.local_bedrock_port
                 )))
                 .map_err(|e| format!("client bedrock tcp bind: {}", e))?;
             let je_tcp_proxy = rt
                 .block_on(TcpListener::bind(format!(
-                    "127.0.0.1:{}",
-                    cfg.local_java_port
+                    "{}:{}",
+                    bind_ip, cfg.local_java_port
                 )))
                 .map_err(|e| format!("client java tcp bind: {}", e))?;
 
@@ -633,7 +661,7 @@ async fn run_mesh_host(
 ) {
     struct HostPeer {
         session: NoiseTunnelSession,
-        udp_tx: Option<mpsc::Sender<Vec<u8>>>,
+        udp_streams: HashMap<u32, mpsc::Sender<Vec<u8>>>,
         tcp_streams: HashMap<u32, mpsc::Sender<Vec<u8>>>,
     }
 
@@ -681,7 +709,7 @@ async fn run_mesh_host(
                         if let Ok(t) = resp.into_stateless_transport_mode() {
                             peers.insert(src, HostPeer {
                                 session: NoiseTunnelSession::from_transport(t),
-                                udp_tx: None,
+                                udp_streams: HashMap::new(),
                                 tcp_streams: HashMap::new(),
                             });
                             if let Ok(mut mgr) = mesh_manager().lock() {
@@ -708,13 +736,18 @@ async fn run_mesh_host(
                                 }
                             }
                             FRAME_KIND_UDP_BEDROCK => {
-                                if peer.udp_tx.is_none() {
+                                let sid = frame.stream_id;
+                                peer.udp_streams.retain(|_, tx| !tx.is_closed());
+                                if !peer.udp_streams.contains_key(&sid) {
+                                    if peer.udp_streams.len() >= MAX_MESH_PEERS {
+                                        continue;
+                                    }
                                     if let Ok(lsock) = UdpSocket::bind("127.0.0.1:0").await {
                                         let target =
                                             SocketAddr::from(([127, 0, 0, 1], local_bedrock_port));
                                         let lsock = Arc::new(lsock);
                                         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(128);
-                                        peer.udp_tx = Some(tx);
+                                        peer.udp_streams.insert(sid, tx);
                                         let out_tx_c = out_tx.clone();
                                         let lsock_r = Arc::clone(&lsock);
                                         let cancel_c = cancel.clone();
@@ -731,7 +764,7 @@ async fn run_mesh_host(
                                                             let _ = out_tx_c.send((src, MuxFrame {
                                                                 kind: FRAME_KIND_UDP_BEDROCK,
                                                                 flags: 0,
-                                                                stream_id: frame.stream_id,
+                                                                stream_id: sid,
                                                                 payload: b[..n].to_vec(),
                                                             })).await;
                                                         }
@@ -741,7 +774,7 @@ async fn run_mesh_host(
                                         });
                                     }
                                 }
-                                if let Some(tx) = &peer.udp_tx {
+                                if let Some(tx) = peer.udp_streams.get(&sid) {
                                     let _ = tx.try_send(frame.payload);
                                 }
                             }
@@ -809,6 +842,48 @@ async fn run_mesh_host(
     }
 }
 
+async fn perform_client_handshake(
+    mesh_sock: &UdpSocket,
+    keypair: &MeshKeypair,
+    host_pub: &[u8; 32],
+    psk: &[u8; 32],
+    host_addr: SocketAddr,
+    cancel: &CancellationToken,
+) -> Option<NoiseTunnelSession> {
+    let params = NOISE_PARAMS.parse().ok()?;
+    let mut init = Builder::new(params)
+        .local_private_key(&keypair.secret)
+        .ok()?
+        .remote_public_key(host_pub)
+        .ok()?
+        .psk(2, psk)
+        .ok()?
+        .build_initiator()
+        .ok()?;
+    let mut hs1 = vec![PACKET_TYPE_HANDSHAKE_INIT; 256];
+    let l1 = init.write_message(&[], &mut hs1[1..]).ok()?;
+    hs1.truncate(1 + l1);
+    let _ = mesh_sock.send_to(&hs1, host_addr).await;
+
+    let mut rbuf = vec![0u8; 65535];
+    let recv_res = tokio::select! {
+        _ = cancel.cancelled() => return None,
+        r = tokio::time::timeout(Duration::from_secs(3), mesh_sock.recv_from(&mut rbuf)) => r,
+    };
+    let Ok(Ok((n, _))) = recv_res else {
+        return None;
+    };
+    if n < 2 || rbuf[0] != PACKET_TYPE_HANDSHAKE_RESP {
+        return None;
+    }
+    let mut dummy = vec![0u8; 256];
+    if init.read_message(&rbuf[1..n], &mut dummy).is_err() {
+        return None;
+    }
+    let t = init.into_stateless_transport_mode().ok()?;
+    Some(NoiseTunnelSession::from_transport(t))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_mesh_client(
     keypair: MeshKeypair,
@@ -825,45 +900,21 @@ async fn run_mesh_client(
     };
     let mesh_sock = Arc::new(mesh_sock);
 
-    let Ok(params) = NOISE_PARAMS.parse() else {
-        return;
+    let mut session = loop {
+        if cancel.is_cancelled() {
+            return;
+        }
+        if let Some(s) =
+            perform_client_handshake(&mesh_sock, &keypair, &host_pub, &psk, host_addr, &cancel)
+                .await
+        {
+            break s;
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
     };
-    let Ok(b1) = Builder::new(params).local_private_key(&keypair.secret) else {
-        return;
-    };
-    let Ok(b2) = b1.remote_public_key(&host_pub) else {
-        return;
-    };
-    let Ok(b3) = b2.psk(2, &psk) else {
-        return;
-    };
-    let Ok(mut init) = b3.build_initiator() else {
-        return;
-    };
-    let mut hs1 = vec![PACKET_TYPE_HANDSHAKE_INIT; 256];
-    let Ok(l1) = init.write_message(&[], &mut hs1[1..]) else {
-        return;
-    };
-    hs1.truncate(1 + l1);
-    let _ = mesh_sock.send_to(&hs1, host_addr).await;
-
-    let mut rbuf = vec![0u8; 65535];
-    let Ok(Ok((n, _))) =
-        tokio::time::timeout(Duration::from_secs(3), mesh_sock.recv_from(&mut rbuf)).await
-    else {
-        return;
-    };
-    if n < 2 || rbuf[0] != PACKET_TYPE_HANDSHAKE_RESP {
-        return;
-    }
-    let mut dummy = vec![0u8; 256];
-    if init.read_message(&rbuf[1..n], &mut dummy).is_err() {
-        return;
-    }
-    let Ok(t) = init.into_stateless_transport_mode() else {
-        return;
-    };
-    let mut session = NoiseTunnelSession::from_transport(t);
     if let Ok(mut mgr) = mesh_manager().lock() {
         mgr.status.connected_peers = 1;
         mgr.status.route = MeshRoute::DirectP2p;
@@ -871,7 +922,9 @@ async fn run_mesh_client(
 
     let (to_tunnel_tx, mut to_tunnel_rx) = mpsc::channel::<MuxFrame>(256);
     let mut tcp_streams: HashMap<u32, mpsc::Sender<Vec<u8>>> = HashMap::new();
-    let mut last_udp_client: Option<SocketAddr> = None;
+    let mut udp_addr_to_sid: HashMap<SocketAddr, u32> = HashMap::new();
+    let mut udp_sid_to_addr: HashMap<u32, SocketAddr> = HashMap::new();
+    let mut next_udp_stream_id: u32 = 1;
     let mut next_stream_id: u32 = 1;
     let mut ping_interval = tokio::time::interval(Duration::from_secs(2));
     ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -904,6 +957,21 @@ async fn run_mesh_client(
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = ping_interval.tick() => {
+                if session.needs_rekey() {
+                    if let Some(new_sess) = perform_client_handshake(
+                        &mesh_sock,
+                        &keypair,
+                        &host_pub,
+                        &psk,
+                        host_addr,
+                        &cancel,
+                    )
+                    .await
+                    {
+                        session = new_sess;
+                        last_pong = Instant::now();
+                    }
+                }
                 if last_pong.elapsed().as_secs() > STALE_DIRECT_SECS {
                     if let Ok(mut mgr) = mesh_manager().lock() {
                         mgr.status.route = MeshRoute::DerpNm2;
@@ -924,6 +992,20 @@ async fn run_mesh_client(
                 }
             }
             Some(frame) = to_tunnel_rx.recv() => {
+                if session.needs_rekey() {
+                    if let Some(new_sess) = perform_client_handshake(
+                        &mesh_sock,
+                        &keypair,
+                        &host_pub,
+                        &psk,
+                        host_addr,
+                        &cancel,
+                    )
+                    .await
+                    {
+                        session = new_sess;
+                    }
+                }
                 if let Ok(enc) = session.encrypt_frame(&frame.encode()) {
                     let _ = mesh_sock.send_to(&enc, host_addr).await;
                 }
@@ -939,11 +1021,21 @@ async fn run_mesh_client(
                         let _ = udp_proxy.send_to(&pong, caddr).await;
                         continue;
                     }
-                    last_udp_client = Some(caddr);
+                    let sid = if let Some(&existing) = udp_addr_to_sid.get(&caddr) {
+                        existing
+                    } else if udp_addr_to_sid.len() < MAX_MESH_PEERS {
+                        let assigned = next_udp_stream_id;
+                        next_udp_stream_id = next_udp_stream_id.wrapping_add(1).max(1);
+                        udp_addr_to_sid.insert(caddr, assigned);
+                        udp_sid_to_addr.insert(assigned, caddr);
+                        assigned
+                    } else {
+                        continue;
+                    };
                     let f = MuxFrame {
                         kind: FRAME_KIND_UDP_BEDROCK,
                         flags: 0,
-                        stream_id: 1,
+                        stream_id: sid,
                         payload: udp_buf[..len].to_vec(),
                     };
                     if let Ok(enc) = session.encrypt_frame(&f.encode()) {
@@ -997,7 +1089,7 @@ async fn run_mesh_client(
                             }
                         }
                         FRAME_KIND_UDP_BEDROCK => {
-                            if let Some(caddr) = last_udp_client {
+                            if let Some(&caddr) = udp_sid_to_addr.get(&frame.stream_id) {
                                 let _ = udp_proxy.send_to(&frame.payload, caddr).await;
                             }
                         }
@@ -1154,5 +1246,182 @@ mod tests {
     fn java_lan_multicast_datagram_matches_official_format() {
         let msg = build_java_lan_announcement("BedrockDroid Mesh", 25565);
         assert_eq!(msg, "[MOTD]BedrockDroid Mesh[/MOTD][AD]25565[/AD]");
+    }
+
+    #[test]
+    fn mesh_invite_validation_rejects_corrupt_b64_and_bad_lengths() {
+        assert!(validate_invite_b64("!!!not-base64!!!").is_err());
+
+        let bad_pubkey = MeshInvite {
+            host_pubkey: B64.encode([1u8; 16]),
+            psk: B64.encode([2u8; 32]),
+            relay_url: String::new(),
+            direct_addr: "127.0.0.1:19150".to_string(),
+            room_id: "sala-bad".to_string(),
+        };
+        assert!(validate_invite_b64(&bad_pubkey.encode_base64().unwrap()).is_err());
+
+        let bad_psk = MeshInvite {
+            host_pubkey: B64.encode([1u8; 32]),
+            psk: B64.encode([2u8; 10]),
+            relay_url: String::new(),
+            direct_addr: "127.0.0.1:19150".to_string(),
+            room_id: "sala-bad".to_string(),
+        };
+        assert!(validate_invite_b64(&bad_psk.encode_base64().unwrap()).is_err());
+
+        let bad_addr = MeshInvite {
+            host_pubkey: B64.encode([1u8; 32]),
+            psk: B64.encode([2u8; 32]),
+            relay_url: String::new(),
+            direct_addr: "not-a-socket-addr".to_string(),
+            room_id: "sala-bad".to_string(),
+        };
+        assert!(validate_invite_b64(&bad_addr.encode_base64().unwrap()).is_err());
+
+        let valid = MeshInvite {
+            host_pubkey: B64.encode([1u8; 32]),
+            psk: B64.encode([2u8; 32]),
+            relay_url: String::new(),
+            direct_addr: "127.0.0.1:19150".to_string(),
+            room_id: "sala-ok".to_string(),
+        };
+        let parsed = validate_invite_b64(&valid.encode_base64().unwrap()).unwrap();
+        assert_eq!(parsed.room_id, "sala-ok");
+    }
+
+    #[test]
+    fn mesh_client_connects_to_host_and_rekeys_cleanly() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let host_kp = MeshKeypair::generate();
+            let client_kp = MeshKeypair::generate();
+            let psk = [0x5Au8; 32];
+            let host_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let host_addr = host_sock.local_addr().unwrap();
+            let client_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let cancel = CancellationToken::new();
+
+            let host_cancel = cancel.clone();
+            let host_sock_c = Arc::clone(&host_sock);
+            let host_kp_c = host_kp.clone();
+            tokio::spawn(async move {
+                run_mesh_host(host_sock_c, host_kp_c, psk, 0, 0, host_cancel).await;
+            });
+
+            let mut s1 = perform_client_handshake(
+                &client_sock,
+                &client_kp,
+                &host_kp.public,
+                &psk,
+                host_addr,
+                &cancel,
+            )
+            .await
+            .expect("primer handshake cliente");
+            s1.msg_count = REKEY_MAX_MESSAGES;
+            assert!(s1.needs_rekey());
+            assert!(s1.encrypt_frame(b"stale").is_err());
+
+            // Rekey limpio sin cerrar client_sock
+            let mut s2 = perform_client_handshake(
+                &client_sock,
+                &client_kp,
+                &host_kp.public,
+                &psk,
+                host_addr,
+                &cancel,
+            )
+            .await
+            .expect("rekey handshake cliente");
+            assert!(!s2.needs_rekey());
+            assert!(s2.encrypt_frame(b"fresh").is_ok());
+            cancel.cancel();
+        });
+    }
+
+    #[test]
+    fn mesh_udp_multiplex_isolates_multiple_lan_console_clients() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let host_kp = MeshKeypair::generate();
+            let client_kp = MeshKeypair::generate();
+            let psk = [0x77u8; 32];
+
+            // Echo server simulando el servidor Bedrock en Host
+            let echo_srv = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let echo_port = echo_srv.local_addr().unwrap().port();
+            let cancel = CancellationToken::new();
+            let echo_cancel = cancel.clone();
+            let echo_srv_c = Arc::clone(&echo_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 256];
+                loop {
+                    tokio::select! {
+                        _ = echo_cancel.cancelled() => break,
+                        r = echo_srv_c.recv_from(&mut buf) => {
+                            if let Ok((n, src)) = r {
+                                let _ = echo_srv_c.send_to(&buf[..n], src).await;
+                            }
+                        }
+                    }
+                }
+            });
+
+            let host_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let host_addr = host_sock.local_addr().unwrap();
+            tokio::spawn(run_mesh_host(
+                host_sock,
+                host_kp.clone(),
+                psk,
+                echo_port,
+                0,
+                cancel.clone(),
+            ));
+
+            let udp_proxy = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let proxy_addr = udp_proxy.local_addr().unwrap();
+            let be_tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let je_tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tokio::spawn(run_mesh_client(
+                client_kp,
+                host_kp.public,
+                psk,
+                host_addr,
+                udp_proxy,
+                be_tcp,
+                je_tcp,
+                cancel.clone(),
+            ));
+
+            tokio::time::sleep(Duration::from_millis(80)).await;
+
+            // Dos consolas LAN distintas en paralelo
+            let xbox = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let switch_c = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            xbox.send_to(b"pkt-xbox", proxy_addr).await.unwrap();
+            switch_c.send_to(b"pkt-switch", proxy_addr).await.unwrap();
+
+            let mut bx = [0u8; 64];
+            let mut bs = [0u8; 64];
+            let (nx, _) = tokio::time::timeout(Duration::from_secs(2), xbox.recv_from(&mut bx))
+                .await
+                .unwrap()
+                .unwrap();
+            let (ns, _) = tokio::time::timeout(Duration::from_secs(2), switch_c.recv_from(&mut bs))
+                .await
+                .unwrap()
+                .unwrap();
+
+            assert_eq!(&bx[..nx], b"pkt-xbox");
+            assert_eq!(&bs[..ns], b"pkt-switch");
+            cancel.cancel();
+        });
     }
 }

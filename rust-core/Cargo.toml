@@ -8,6 +8,10 @@ rust-version = "1.98"
 name = "bedrock_android_core"
 crate-type = ["cdylib", "rlib"]
 
+[[bin]]
+name = "bedrockdroid-mesh-client"
+path = "src/bin/mesh_client_cli.rs"
+
 [features]
 # Fase 3: protocol-core + transport-nethernet (acacia-nethernet 0.1.0 + acacia-session 0.1.0) activos por defecto
 default = ["protocol-core", "transport-nethernet"]

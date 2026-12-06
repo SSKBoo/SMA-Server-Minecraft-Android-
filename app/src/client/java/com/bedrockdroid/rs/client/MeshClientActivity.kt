@@ -1,0 +1,325 @@
+package com.bedrockdroid.rs.client
+
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.bedrockdroid.rs.model.MeshInviteValidator
+import kotlinx.coroutines.launch
+
+class MeshClientActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(
+                colorScheme = lightColorScheme(
+                    primary = Color(0xFF0F766E),
+                    background = Color(0xFFF8FAFC),
+                    surface = Color.White
+                )
+            ) {
+                MeshClientScreen()
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeshClientScreen() {
+    val context = LocalContext.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val status by MeshClientRuntimeState.status.collectAsState()
+
+    var inviteText by remember { mutableStateOf("") }
+    var lanBridge by remember { mutableStateOf(true) }
+    var localError by remember { mutableStateOf("") }
+
+    val isActive = status.connected || status.connecting
+    val pillColor = when {
+        status.connected -> Color(0xFF047857)
+        status.connecting -> Color(0xFFD97706)
+        else -> Color(0xFF64748B)
+    }
+    val pillText = when {
+        status.connected -> "Conectado"
+        status.connecting -> "Conectando..."
+        else -> "Desconectado"
+    }
+
+    Scaffold(
+        containerColor = Color(0xFFF8FAFC)
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(20.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "BedrockDroid Mesh",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF0F172A)
+                )
+                Surface(
+                    color = pillColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(pillColor)
+                        )
+                        Text(
+                            text = pillText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = pillColor
+                        )
+                    }
+                }
+            }
+
+            ElevatedCard(
+                colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Invitación del anfitrión",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = Color(0xFF1E293B)
+                    )
+                    OutlinedTextField(
+                        value = inviteText,
+                        onValueChange = {
+                            inviteText = it
+                            localError = ""
+                        },
+                        enabled = !isActive,
+                        label = { Text("Código Base64") },
+                        singleLine = false,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Modo Consolas (Puente LAN Wi-Fi)",
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.sp,
+                                color = Color(0xFF0F172A)
+                            )
+                            Text(
+                                text = "Permite a Xbox/PS/Switch unirse en el mismo Wi-Fi",
+                                fontSize = 11.sp,
+                                color = Color(0xFF64748B)
+                            )
+                        }
+                        Switch(
+                            checked = lanBridge,
+                            onCheckedChange = { if (!isActive) lanBridge = it }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            enabled = !isActive,
+                            onClick = {
+                                scope.launch {
+                                    val entry = clipboard.getClipEntry()
+                                    val text = entry?.clipData?.getItemAt(0)?.text?.toString().orEmpty()
+                                    if (text.isNotBlank()) {
+                                        inviteText = text.trim()
+                                        localError = ""
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Pegar")
+                        }
+                        Button(
+                            onClick = {
+                                if (isActive) {
+                                    val stopIntent = Intent(context, MeshClientService::class.java).apply {
+                                        action = MeshClientService.ACTION_DISCONNECT
+                                    }
+                                    context.startService(stopIntent)
+                                } else {
+                                    val parsed = MeshInviteValidator.validateBase64(inviteText)
+                                    parsed.onSuccess { inv ->
+                                        localError = ""
+                                        val startIntent = Intent(context, MeshClientService::class.java).apply {
+                                            putExtra(MeshClientService.EXTRA_INVITE_B64, inviteText.trim())
+                                            putExtra(MeshClientService.EXTRA_ROOM_ID, inv.roomId)
+                                            putExtra(MeshClientService.EXTRA_LAN_BRIDGE, lanBridge)
+                                        }
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            ContextCompat.startForegroundService(context, startIntent)
+                                        } else {
+                                            context.startService(startIntent)
+                                        }
+                                    }.onFailure { err ->
+                                        localError = err.message ?: "Invitación inválida"
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isActive) Color(0xFFB91C1C) else Color(0xFF0F766E)
+                            ),
+                            modifier = Modifier.weight(1.4f)
+                        ) {
+                            Text(if (isActive) "Desconectar" else "Conectar")
+                        }
+                    }
+
+                    val shownErr = localError.ifBlank { status.error }
+                    if (shownErr.isNotBlank()) {
+                        Text(
+                            text = shownErr,
+                            color = Color(0xFFB91C1C),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+
+            ElevatedCard(
+                colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Estado de conexión",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = Color(0xFF1E293B)
+                    )
+                    Text(
+                        text = "Sala: ${status.roomId.ifBlank { "—" }}",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "Ruta: ${status.route} · RTT: ${status.rttMs} ms",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Cómo entrar:\n• Xbox / PS / Switch: Amigos -> Partidas LAN (mismo Wi-Fi)\n• Este teléfono / Bedrock: 127.0.0.1:19132\n• Java Edition: 127.0.0.1:25565",
+                        fontSize = 12.sp,
+                        color = Color(0xFF475569)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    clipboard.setClipEntry(
+                                        ClipEntry(ClipData.newPlainText("mesh_addr", "127.0.0.1:19132"))
+                                    )
+                                }
+                                Toast.makeText(context, "Dirección 127.0.0.1:19132 copiada", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Copiar dirección")
+                        }
+                        Button(
+                            onClick = {
+                                val launch = Intent(Intent.ACTION_VIEW, Uri.parse("minecraft://"))
+                                runCatching { context.startActivity(launch) }.onFailure {
+                                    Toast.makeText(context, "Minecraft no encontrado", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Abrir Minecraft")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
