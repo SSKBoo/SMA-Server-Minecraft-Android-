@@ -578,6 +578,12 @@ impl WardenState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BossDimensionStepOutcome {
+    pub player_damage: f32,
+    pub apply_darkness: bool,
+}
+
 #[derive(Default)]
 pub struct BossWorld {
     next_id: u64,
@@ -640,18 +646,63 @@ impl BossWorld {
         Some(outcome)
     }
 
-    pub fn step_dimension(&mut self, dim: DimensionId, player_pos: (f32, f32, f32)) {
+    pub fn step_dimension(
+        &mut self,
+        dim: DimensionId,
+        player_pos: (f32, f32, f32),
+    ) -> BossDimensionStepOutcome {
+        let mut out = BossDimensionStepOutcome::default();
         if dim == DimensionId::TheEnd {
             if let Some(d) = &mut self.dragon {
-                let _ = d.step(player_pos);
+                let d_out = d.step(player_pos);
+                if d_out.breath_active {
+                    out.player_damage += 3.0;
+                }
             }
         }
         for w in self.withers.values_mut() {
-            let _ = w.step(player_pos);
+            let w_out = w.step(player_pos);
+            if w_out.initial_explosion {
+                out.player_damage += 12.0;
+            }
+            if w_out.fired_skull_with_wither {
+                out.player_damage += 8.0;
+            }
         }
         for w in self.wardens.values_mut() {
-            let _ = w.step(player_pos);
+            let wd_out = w.step(player_pos);
+            if wd_out.apply_darkness {
+                out.apply_darkness = true;
+            }
+            out.player_damage += wd_out.melee_damage + wd_out.sonic_boom_damage;
         }
+        out
+    }
+
+    pub fn damage_boss(&mut self, dim: DimensionId, runtime_id: u64, dmg: f32) -> Option<u32> {
+        if dmg <= 0.0 || !dmg.is_finite() {
+            return None;
+        }
+        if dim == DimensionId::TheEnd {
+            if let Some(d) = &mut self.dragon {
+                if d.runtime_id == runtime_id {
+                    return Some(d.damage(dmg).map(|o| o.xp).unwrap_or(0));
+                }
+            }
+        }
+        if let Some(w) = self.withers.get_mut(&runtime_id) {
+            let outcome = w.damage(dmg, false);
+            return Some(if outcome.killed_drop_nether_star {
+                outcome.xp
+            } else {
+                0
+            });
+        }
+        if let Some(w) = self.wardens.get_mut(&runtime_id) {
+            let killed = w.damage(dmg);
+            return Some(if killed { 5 } else { 0 });
+        }
+        None
     }
 
     pub fn boss_bar_status(&self, dim: DimensionId) -> Option<String> {
@@ -898,5 +949,10 @@ mod tests {
         assert_eq!(pkt[0], 0x4a);
         let snap_none = BossWorld::new().boss_bar_snapshot(DimensionId::Overworld);
         assert!(snap_none.is_none());
+
+        let mut bw = BossWorld::new();
+        let w = bw.spawn_wither(0.0, 64.0, 0.0).unwrap();
+        let hit = bw.damage_boss(DimensionId::Overworld, w.runtime_id, 10.0);
+        assert_eq!(hit, Some(0));
     }
 }

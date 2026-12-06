@@ -210,11 +210,12 @@ fn slot_slice_mut<'a>(
     container_slots: Option<&'a mut [InvSlot]>,
     container_id: u8,
 ) -> Option<&'a mut [InvSlot]> {
-    // 7 = LevelEntity (Chest), 8 = FurnaceIngredient/Fuel/Result, 13 = Container
-    if matches!(container_id, 7 | 8 | 13) {
-        container_slots
-    } else {
-        Some(&mut inv.slots)
+    // 6 = Armor, 7 = LevelEntity (Chest), 8 = Furnace, 13 = Container, 33 = Offhand
+    match container_id {
+        6 => Some(&mut inv.armor),
+        7 | 8 | 13 => container_slots,
+        33 => Some(std::slice::from_mut(&mut inv.offhand)),
+        _ => Some(&mut inv.slots),
     }
 }
 
@@ -255,8 +256,18 @@ fn try_apply_stack_actions(
                 }
                 let s_idx = src_slot as usize;
                 let d_idx = dst_slot as usize;
-                let src_is_ext = matches!(sc, 7 | 8 | 13);
-                let dst_is_ext = matches!(dc, 7 | 8 | 13);
+                let src_bucket = match sc {
+                    6 => 1u8,
+                    7 | 8 | 13 => 2u8,
+                    33 => 3u8,
+                    _ => 0u8,
+                };
+                let dst_bucket = match dc {
+                    6 => 1u8,
+                    7 | 8 | 13 => 2u8,
+                    33 => 3u8,
+                    _ => 0u8,
+                };
 
                 let src = {
                     let Some(s_slice) = slot_slice_mut(inv, container_slots.as_deref_mut(), sc)
@@ -287,12 +298,14 @@ fn try_apply_stack_actions(
                 if !dst.is_empty()
                     && (dst.network_id != src.network_id
                         || dst.block_runtime_id != src.block_runtime_id
+                        || dst.damage != src.damage
+                        || dst.enchants != src.enchants
                         || (dst_sid != 0 && dst.stack_network_id != dst_sid)
                         || dst.count + (cnt as u16) > 64)
                 {
                     return false;
                 }
-                if src_is_ext == dst_is_ext && s_idx == d_idx {
+                if src_bucket == dst_bucket && s_idx == d_idx {
                     return true;
                 }
                 if let Some(s_slice) = slot_slice_mut(inv, container_slots.as_deref_mut(), sc) {
@@ -331,8 +344,18 @@ fn try_apply_stack_actions(
                 };
                 let s_idx = src_slot as usize;
                 let d_idx = dst_slot as usize;
-                let src_is_ext = matches!(sc, 7 | 8 | 13);
-                let dst_is_ext = matches!(dc, 7 | 8 | 13);
+                let src_bucket = match sc {
+                    6 => 1u8,
+                    7 | 8 | 13 => 2u8,
+                    33 => 3u8,
+                    _ => 0u8,
+                };
+                let dst_bucket = match dc {
+                    6 => 1u8,
+                    7 | 8 | 13 => 2u8,
+                    33 => 3u8,
+                    _ => 0u8,
+                };
                 let src = {
                     let Some(s_slice) = slot_slice_mut(inv, container_slots.as_deref_mut(), sc)
                     else {
@@ -358,7 +381,7 @@ fn try_apply_stack_actions(
                 {
                     return false;
                 }
-                if src_is_ext == dst_is_ext {
+                if src_bucket == dst_bucket {
                     if let Some(slice) = slot_slice_mut(inv, container_slots.as_deref_mut(), sc) {
                         slice.swap(s_idx, d_idx);
                     }
@@ -600,5 +623,61 @@ mod tests {
         let resp = handle_item_stack_request_bytes(&mut inv, &req).expect("response");
         assert_eq!(resp[3], 0x01); // Status Error
         assert_eq!(resp[4], 0x01); // request_id -1
+    }
+
+    #[test]
+    fn item_stack_request_blocks_stacking_different_damage_or_enchants_and_supports_armor_offhand()
+    {
+        let mut inv = PlayerInventory::default();
+        inv.slots[0] = InvSlot {
+            network_id: 257,
+            count: 1,
+            block_runtime_id: 0,
+            stack_network_id: 10,
+            damage: 5,
+            enchants: [None; 3],
+        };
+        inv.slots[1] = InvSlot {
+            network_id: 257,
+            count: 1,
+            block_runtime_id: 0,
+            stack_network_id: 11,
+            damage: 12,
+            enchants: [None; 3],
+        };
+        let mut bad_req = Vec::new();
+        encode_varuint32(1, &mut bad_req);
+        encode_varuint32(1, &mut bad_req);
+        bad_req.push(1);
+        bad_req.push(0); // Take
+        bad_req.push(1);
+        bad_req.push(28);
+        bad_req.push(0); // has_dynamic = false
+        bad_req.push(0);
+        encode_varuint32(zigzag32(10), &mut bad_req);
+        bad_req.push(28);
+        bad_req.push(0); // has_dynamic = false
+        bad_req.push(1);
+        encode_varuint32(zigzag32(11), &mut bad_req);
+        let resp = handle_item_stack_request_bytes(&mut inv, &bad_req).unwrap();
+        assert_eq!(resp[3], 0x01);
+
+        let mut ok_req = Vec::new();
+        encode_varuint32(1, &mut ok_req);
+        encode_varuint32(2, &mut ok_req);
+        ok_req.push(1);
+        ok_req.push(0);
+        ok_req.push(1);
+        ok_req.push(28);
+        ok_req.push(0); // has_dynamic = false
+        ok_req.push(0);
+        encode_varuint32(zigzag32(10), &mut ok_req);
+        ok_req.push(33); // offhand
+        ok_req.push(0); // has_dynamic = false
+        ok_req.push(0);
+        encode_varuint32(0, &mut ok_req);
+        let resp2 = handle_item_stack_request_bytes(&mut inv, &ok_req).unwrap();
+        assert_eq!(resp2[3], 0x00);
+        assert_eq!(inv.offhand.network_id, 257);
     }
 }

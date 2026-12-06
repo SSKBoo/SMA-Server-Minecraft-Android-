@@ -136,7 +136,7 @@ static PROJECTILE_WORLD: OnceLock<Mutex<crate::projectiles::ProjectileWorld>> = 
 static FALLING_BLOCKS: OnceLock<Mutex<crate::falling_blocks::FallingBlockWorld>> = OnceLock::new();
 static VEHICLE_WORLD: OnceLock<Mutex<crate::vehicles::VehicleWorld>> = OnceLock::new();
 static FISHING_WORLD: OnceLock<Mutex<crate::fishing::FishingWorld>> = OnceLock::new();
-static VILLAGER_MERCHANT: OnceLock<Mutex<crate::trading::VillagerMerchant>> = OnceLock::new();
+static TRADE_REGISTRY: OnceLock<Mutex<crate::trading::VillagerTradeRegistry>> = OnceLock::new();
 static BOSS_WORLD: OnceLock<Mutex<crate::bosses::BossWorld>> = OnceLock::new();
 static RAID_MANAGER: OnceLock<Mutex<crate::raids::RaidManager>> = OnceLock::new();
 static COPPER_WORLD: OnceLock<Mutex<crate::copper_sculk::CopperWorld>> = OnceLock::new();
@@ -344,8 +344,8 @@ pub fn fishing_world() -> &'static Mutex<crate::fishing::FishingWorld> {
     FISHING_WORLD.get_or_init(|| Mutex::new(crate::fishing::FishingWorld::new()))
 }
 
-pub fn villager_merchant() -> &'static Mutex<crate::trading::VillagerMerchant> {
-    VILLAGER_MERCHANT.get_or_init(|| Mutex::new(crate::trading::VillagerMerchant::new()))
+pub fn trade_registry() -> &'static Mutex<crate::trading::VillagerTradeRegistry> {
+    TRADE_REGISTRY.get_or_init(|| Mutex::new(crate::trading::VillagerTradeRegistry::new()))
 }
 
 pub fn boss_world() -> &'static Mutex<crate::bosses::BossWorld> {
@@ -1058,7 +1058,10 @@ pub fn world_store() -> &'static Mutex<crate::world::ChunkStore> {
                     .with_biome_blocks(
                         block_state_hash_nbtx("minecraft:sand"),
                         block_state_hash_nbtx("minecraft:sandstone"),
-                        block_state_hash_nbtx("minecraft:water"),
+                        crate::redstone::block_state_hash_nbtx_props(
+                            "minecraft:water",
+                            &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
+                        ),
                     )
                     .with_marine_blocks(
                         block_state_hash_nbtx("minecraft:kelp"),
@@ -1117,8 +1120,11 @@ pub fn nether_store() -> &'static Mutex<crate::world::ChunkStore> {
         let air = air_block_runtime_id();
         let bedrock = block_state_hash_nbtx("minecraft:bedrock");
         let netherrack = block_state_hash_nbtx("minecraft:netherrack");
-        let lava = block_state_hash_nbtx("minecraft:lava");
-        let quartz = block_state_hash_nbtx("minecraft:quartz_ore");
+        let lava = crate::redstone::block_state_hash_nbtx_props(
+            "minecraft:lava",
+            &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
+        );
+        let quartz = block_state_hash_nbtx("minecraft:nether_quartz_ore");
         let seed = server_config()
             .lock()
             .map(|c| c.level_seed)
@@ -1440,37 +1446,32 @@ fn save_world_overrides(base: &str) -> usize {
     count
 }
 
-fn is_peer_op(world_base: &str, peer_addr: SocketAddr) -> bool {
+fn peer_op_level(world_base: &str, peer_addr: SocketAddr) -> u8 {
     let player_name = spawned_players()
         .lock()
         .ok()
         .and_then(|m| m.get(&peer_addr).map(|p| p.name.clone()));
-    let ops_path = PathBuf::from(world_base).join("ops.json");
-    if let Ok(raw) = std::fs::read_to_string(&ops_path) {
-        let clean = raw.trim_start_matches('\u{feff}');
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(clean) {
-            if let Some(arr) = val.as_array() {
-                let Some(ref name) = player_name else {
-                    return false;
-                };
-                return arr.iter().any(|entry| {
-                    entry
-                        .as_str()
-                        .or_else(|| entry.get("name").and_then(|v| v.as_str()))
-                        .map(|s| s.eq_ignore_ascii_case(name))
-                        .unwrap_or(false)
-                });
-            }
-        }
-        return false;
+    let ops_path = crate::config::OpList::ops_path(world_base);
+    if ops_path.exists() {
+        let ops = crate::config::OpList::load(world_base);
+        return player_name.as_deref().map(|n| ops.level_of(n)).unwrap_or(0);
     }
     // Si no existe ops.json aún, permitir únicamente administración desde loopback local.
-    match peer_addr.ip() {
+    let is_loopback = match peer_addr.ip() {
         std::net::IpAddr::V4(v4) => v4.is_loopback(),
         std::net::IpAddr::V6(v6) => {
             v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
         }
+    };
+    if is_loopback {
+        4
+    } else {
+        0
     }
+}
+
+fn is_peer_op(world_base: &str, peer_addr: SocketAddr) -> bool {
+    peer_op_level(world_base, peer_addr) >= 2
 }
 
 /// Maneja comandos de supervivencia (`/heal`, `/kill`) con acceso directo a `SessionProgress`.
@@ -1578,11 +1579,33 @@ fn handle_player_survival_command(
         }
         return true;
     }
+    if let Some(rest) = trimmed.strip_prefix("/gamemode") {
+        let world_base = current_world_base();
+        if peer_op_level(&world_base, peer_addr)
+            < crate::config::required_op_level_for_command("/gamemode")
+        {
+            send_server_chat(peer_addr, "Permiso denegado: requiere nivel OP 2.");
+            return true;
+        }
+        if let Some(gm) = crate::config::GameMode::from_str_name(rest) {
+            progress.game_mode = gm;
+            send_server_chat(peer_addr, &format!("Gamemode actualizado a {:?}.", gm));
+        } else {
+            send_server_chat(
+                peer_addr,
+                "Uso: /gamemode <survival|creative|adventure|spectator>",
+            );
+        }
+        return true;
+    }
     if let Some(rest) = trimmed.strip_prefix("/trade") {
         let idx: usize = rest.trim().parse().unwrap_or(0);
-        let trade_res = villager_merchant()
+        let trade_res = trade_registry()
             .lock()
-            .map(|mut vm| vm.trade(&mut progress.inventory, idx))
+            .map(|mut reg| {
+                reg.session_mut(peer_addr, 0)
+                    .trade(&mut progress.inventory, idx)
+            })
             .unwrap_or(crate::trading::TradeResult::InvalidOffer);
         if trade_res == crate::trading::TradeResult::Success {
             if let Some(msg) = progress.survival.advancements.grant(
@@ -2084,10 +2107,12 @@ fn handle_player_survival_command(
         return true;
     }
     if trimmed == "/reload" {
-        if !is_peer_op(&current_world_base(), peer_addr) {
+        if peer_op_level(&current_world_base(), peer_addr)
+            < crate::config::required_op_level_for_command("/reload")
+        {
             send_server_chat(
                 peer_addr,
-                "Permiso denegado: se requiere operador (ops.json).",
+                "Permiso denegado: se requiere operador nivel 4 (ops.json).",
             );
             return true;
         }
@@ -2154,6 +2179,17 @@ fn handle_world_command(message: &str, peer_addr: SocketAddr) -> bool {
         || trimmed.starts_with("/summon")
         || trimmed.starts_with("/weather")
         || trimmed.starts_with("/allowlist");
+    let req_lvl = crate::config::required_op_level_for_command(trimmed);
+    if req_lvl > 0 && peer_op_level(&world_base, peer_addr) < req_lvl {
+        send_server_chat(
+            peer_addr,
+            &format!(
+                "Permiso denegado: requiere operador nivel {} (ops.json).",
+                req_lvl
+            ),
+        );
+        return true;
+    }
     if is_admin_cmd && !is_peer_op(&world_base, peer_addr) {
         send_server_chat(
             peer_addr,
@@ -2607,6 +2643,7 @@ pub struct SessionProgress {
     pub shield: crate::combat_mobility::ShieldState,
     pub crossbow: crate::projectiles::CrossbowState,
     pub look_dir: (f32, f32, f32),
+    pub game_mode: crate::config::GameMode,
 }
 
 fn apply_player_damage_with_shield_and_totem(
@@ -4575,6 +4612,14 @@ pub fn apply_block_place_in_dim(
             if let Ok(mut cp) = conduit_positions().lock() {
                 cp.insert((x, y, z));
             }
+        } else if effective_id == block_state_hash_nbtx("minecraft:sculk_shrieker") {
+            if let Ok(mut sw) = sculk_world().lock() {
+                sw.register_shrieker((x, y, z));
+            }
+        } else if effective_id == block_state_hash_nbtx("minecraft:copper_block") {
+            if let Ok(mut cw) = copper_world().lock() {
+                cw.register((x, y, z), "copper_block");
+            }
         } else if effective_id == block_state_hash_nbtx("minecraft:lightning_rod") {
             if let Ok(mut ws) = weather_state().lock() {
                 ws.register_lightning_rod((x, y, z));
@@ -4779,13 +4824,16 @@ pub fn handle_auth_input_block_actions(
                         let mut cb = RuntimeWasmCallbacks;
                         ph.dispatch_block_break(a.x, a.y, a.z, 0, &mut cb);
                     }
-                    if let (Ok(mut sw), Ok(store)) = (sculk_world().lock(), world_store().lock()) {
-                        if !sw.sensors.is_empty() {
-                            let _ = sw.emit_vibration(
-                                &store,
-                                (a.x, a.y, a.z),
-                                crate::copper_sculk::VibrationKind::BlockDestroy,
-                            );
+                    // Orden canónico de locks: world_store() -> sculk_world() (nunca sculk_world() antes que world_store())
+                    if let Ok(store) = world_store().lock() {
+                        if let Ok(mut sw) = sculk_world().lock() {
+                            if !sw.sensors.is_empty() {
+                                let _ = sw.emit_vibration(
+                                    &store,
+                                    (a.x, a.y, a.z),
+                                    crate::copper_sculk::VibrationKind::BlockDestroy,
+                                );
+                            }
                         }
                     }
                     if let Ok(sh) = script_host().lock() {
@@ -6998,18 +7046,20 @@ pub fn handle_bedrock_session_data(
                         notify_player_login(&player_name);
                     }
 
-                    let play_status = PlayStatus {
-                        status: PlayStatusStatus::LoginSuccess,
-                    };
-                    let mut status_buf = BytesMut::new();
-                    encode_packet(&play_status, &mut status_buf);
-                    let status_batch = session.encode(&[status_buf.freeze()]);
-                    conn.send(status_batch, now);
-                    progress.has_sent_login_success = true;
-                    log::info!(
-                        "[Bedrock Login] PlayStatus (0x02, status=0 / LoginSuccess) enviado a {}",
-                        peer_addr
-                    );
+                    if progress.pending_session_crypto.is_none() {
+                        let play_status = PlayStatus {
+                            status: PlayStatusStatus::LoginSuccess,
+                        };
+                        let mut status_buf = BytesMut::new();
+                        encode_packet(&play_status, &mut status_buf);
+                        let status_batch = session.encode(&[status_buf.freeze()]);
+                        conn.send(status_batch, now);
+                        progress.has_sent_login_success = true;
+                        log::info!(
+                            "[Bedrock Login] PlayStatus (0x02, status=0 / LoginSuccess) enviado a {}",
+                            peer_addr
+                        );
+                    }
                 }
 
                 // Respuesta del cliente al ServerToClientHandshake (0x04 ClientToServerHandshake) -> ResourcePacksInfo (0x06)
@@ -7029,8 +7079,7 @@ pub fn handle_bedrock_session_data(
                         };
                         let mut status_buf = BytesMut::new();
                         encode_packet(&play_status, &mut status_buf);
-                        let status_batch = session.encode(&[status_buf.freeze()]);
-                        conn.send(status_batch, now);
+                        send_session_batch(conn, session, progress, &[status_buf.freeze()], now);
                         progress.has_sent_login_success = true;
                     }
 
@@ -8065,7 +8114,8 @@ pub fn handle_bedrock_session_data(
                                 })
                                 .unwrap_or(false);
                             if is_villager {
-                                if let Ok(vm) = villager_merchant().lock() {
+                                if let Ok(mut reg) = trade_registry().lock() {
+                                    let vm = reg.session_mut(peer_addr, target);
                                     let trade_pkt = crate::trading::build_v2225_update_trade_bytes(
                                         target as i64,
                                         progress.remote_entity_id.max(1) as i64,
@@ -10287,6 +10337,19 @@ pub fn start_async_engine(
                     } else {
                         Vec::new()
                     };
+                    let active_dims_and_pos: Vec<(crate::dimensions::DimensionId, (f32, f32, f32))> =
+                        if let Ok(guard) = peers.lock() {
+                            guard
+                                .values()
+                                .map(|p| (p.progress.dimension, p.progress.last_position))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                    // Orden canónico de locks:
+                    // 1) peers (recolección rápida y liberación)
+                    // 2) world_store() -> motores locales (nunca peers ni sculk_world dentro de world_store())
+                    // 3) sculk_world() / boss_world() / raid_manager() -> peers
                     let (rs_updates, fluid_updates, drop_res, falling_res, bubble_deltas, conduit_targets) =
                         if let Ok(mut store) = world_store().lock() {
                         let rsu = if let (Ok(mut cs), Ok(mut dw), Ok(mut pw), Ok(mut rs)) = (
@@ -10332,16 +10395,16 @@ pub fn start_async_engine(
                             .load(std::sync::atomic::Ordering::Relaxed)
                             .max(0) as u64)
                             / 24_000;
-                        if let Ok(mut vm) = villager_merchant().lock() {
-                            let _ = vm.restock_if_due(world_day);
+                        if let Ok(mut reg) = trade_registry().lock() {
+                            reg.restock_all_if_due(world_day);
                             let wt = WORLD_TIME.load(std::sync::atomic::Ordering::Relaxed);
                             let activity =
                                 crate::trading::VillagerScheduleActivity::activity_for_time(wt);
-                            let sched_target = match activity {
+                            let sched_target = reg.iter_values().find_map(|vm| match activity {
                                 crate::trading::VillagerScheduleActivity::Work => vm.workstation,
                                 crate::trading::VillagerScheduleActivity::Sleep => vm.bed,
                                 _ => None,
-                            };
+                            });
                             if let Some((tx, ty, tz)) = sched_target {
                                 if let Ok(mut ew) = entity_world().lock() {
                                     let vids: Vec<u64> = ew
@@ -10365,9 +10428,6 @@ pub fn start_async_engine(
                             if !cw.blocks.is_empty() {
                                 let _ = cw.tick_oxidation(&mut store, 24_000);
                             }
-                        }
-                        if let Ok(mut sw) = sculk_world().lock() {
-                            sw.tick();
                         }
                         if let Ok(mut ws) = weather_state().lock() {
                             for wpkt in ws.tick() {
@@ -10394,39 +10454,6 @@ pub fn start_async_engine(
                                     dispatch_datapack_command(cmd);
                                     true
                                 });
-                            }
-                        }
-                        let active_dims_and_pos: Vec<(crate::dimensions::DimensionId, (f32, f32, f32))> =
-                            peers
-                                .lock()
-                                .map(|guard| {
-                                    guard
-                                        .values()
-                                        .map(|p| (p.progress.dimension, p.progress.last_position))
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                        if let Ok(mut bw) = boss_world().lock() {
-                            for (dim, pos) in &active_dims_and_pos {
-                                bw.step_dimension(*dim, *pos);
-                            }
-                            let t = WORLD_TIME.load(std::sync::atomic::Ordering::Relaxed);
-                            if t % 20 == 0 {
-                                if let Some((dim, _)) = active_dims_and_pos.first() {
-                                    if let Some((bid, title, pct)) = bw.boss_bar_snapshot(*dim) {
-                                        publish_broadcast(
-                                            crate::bosses::build_v2225_boss_event_bytes(
-                                                bid as i64,
-                                                0,
-                                                title,
-                                                pct,
-                                            ),
-                                        );
-                                    }
-                                    if let Some(status) = bw.boss_bar_status(*dim) {
-                                        log::debug!("[BossBar] {}", status);
-                                    }
-                                }
                             }
                         }
                         if let Ok(dp) = datapack_registry().lock() {
@@ -10523,7 +10550,70 @@ pub fn start_async_engine(
                             }
                         }
                     }
-                    // Ejecutar hooks WASM / scripts / Raids fuera del lock de world_store() para evitar deadlocks
+                    // Ejecutar hooks WASM / scripts / Sculk / BossWorld (1x por dimensión) / Raids fuera del lock de world_store()
+                    if let Ok(mut sw) = sculk_world().lock() {
+                        sw.tick();
+                    }
+                    let mut unique_dims: Vec<(crate::dimensions::DimensionId, (f32, f32, f32))> =
+                        Vec::new();
+                    for &(dim, pos) in &active_dims_and_pos {
+                        if !unique_dims.iter().any(|&(d, _)| d == dim) {
+                            unique_dims.push((dim, pos));
+                        }
+                    }
+                    let mut boss_outcomes: Vec<(
+                        crate::dimensions::DimensionId,
+                        crate::bosses::BossDimensionStepOutcome,
+                    )> = Vec::new();
+                    if let Ok(mut bw) = boss_world().lock() {
+                        let t = WORLD_TIME.load(std::sync::atomic::Ordering::Relaxed);
+                        for &(dim, pos) in &unique_dims {
+                            let out = bw.step_dimension(dim, pos);
+                            if out.player_damage > 0.0 || out.apply_darkness {
+                                boss_outcomes.push((dim, out));
+                            }
+                            if t % 20 == 0 {
+                                if let Some((bid, title, pct)) = bw.boss_bar_snapshot(dim) {
+                                    publish_broadcast(
+                                        crate::bosses::build_v2225_boss_event_bytes(
+                                            bid as i64,
+                                            0,
+                                            title,
+                                            pct,
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if !boss_outcomes.is_empty() {
+                        if let Ok(mut guard) = peers.lock() {
+                            for p in guard.values_mut() {
+                                for &(dim, out) in &boss_outcomes {
+                                    if p.progress.dimension == dim {
+                                        if out.player_damage > 0.0 {
+                                            let px = p.progress.last_position.0;
+                                            let pz = p.progress.last_position.2;
+                                            let _ = apply_player_damage_with_shield_and_totem(
+                                                &mut p.progress,
+                                                (px, pz),
+                                                out.player_damage,
+                                                false,
+                                                true,
+                                            );
+                                        }
+                                        if out.apply_darkness {
+                                            let _ = p.progress.survival.effects.apply(
+                                                crate::effects::EffectKind::Darkness,
+                                                0,
+                                                200,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let raid_hero_level = if let (Ok(mut rm), Ok(mut ew)) =
                         (raid_manager().lock(), entity_world().lock())
                     {
@@ -12260,7 +12350,9 @@ mod tests {
         assert!(barter.is_some());
 
         // Restock de aldeano
-        let mut vm = villager_merchant().lock().expect("villager_merchant lock");
+        let addr_test: SocketAddr = "127.0.0.1:19132".parse().expect("addr");
+        let mut reg = trade_registry().lock().expect("trade_registry lock");
+        let vm = reg.session_mut(addr_test, 1);
         assert!(!vm.offers.is_empty());
         vm.offers[0].uses = 1;
         assert!(vm.restock_if_due(0));
@@ -12560,7 +12652,9 @@ mod tests {
 
     #[test]
     fn ola33_villages_professions_schedules_and_curing_work() {
-        let mut vm = villager_merchant().lock().expect("vm lock");
+        let addr_test: SocketAddr = "127.0.0.1:19132".parse().expect("addr");
+        let mut reg = trade_registry().lock().expect("tr lock");
+        let vm = reg.session_mut(addr_test, 77);
         vm.set_profession(
             crate::trading::VillagerProfession::Toolsmith,
             Some((6, 64, 6)),

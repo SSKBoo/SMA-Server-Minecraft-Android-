@@ -660,21 +660,58 @@ pub fn build_remove_entities_packet(entity_id: i32) -> Vec<u8> {
     encode_packet(0x47, &p)
 }
 
+/// Decodifica incrementalmente un frame `[VarInt len][VarInt pkt_id][payload]` desde `buf`.
+/// Devuelve `Ok(None)` sin consumir bytes si el paquete aún está incompleto (100% cancel-safe).
+pub fn try_decode_packet(buf: &mut Vec<u8>) -> Result<Option<(i32, Vec<u8>)>, String> {
+    let mut pos = 0usize;
+    let mut len_val = 0i32;
+    let mut shift = 0u32;
+    loop {
+        let Some(&b) = buf.get(pos) else {
+            return Ok(None);
+        };
+        pos += 1;
+        len_val |= i32::from(b & 0x7F) << shift;
+        if (b & 0x80) == 0 {
+            break;
+        }
+        shift += 7;
+        if shift >= 32 {
+            return Err("VarInt de longitud Java > 32 bits".to_string());
+        }
+    }
+    if len_val <= 0 || len_val as usize > MAX_JAVA_PACKET_BYTES {
+        return Err(format!("Longitud de paquete Java inválida: {}", len_val));
+    }
+    let total_len = pos + (len_val as usize);
+    if buf.len() < total_len {
+        return Ok(None);
+    }
+    let frame = &buf[pos..total_len];
+    let mut fpos = 0usize;
+    let pkt_id = read_varint(frame, &mut fpos)?;
+    let payload = frame[fpos..].to_vec();
+    buf.drain(..total_len);
+    Ok(Some((pkt_id, payload)))
+}
+
 /// Maneja una sesión TCP Java completa (Handshaking -> Status/Login -> Configuration -> Play).
 pub async fn handle_java_connection(
-    mut stream: tokio::net::TcpStream,
+    stream: tokio::net::TcpStream,
     peer_addr: SocketAddr,
     motd: String,
     max_players: usize,
     view_distance: u8,
 ) {
     let _ = stream.set_nodelay(true);
+    let (mut read_half, mut write_half) = stream.into_split();
+    let mut rx_buf: Vec<u8> = Vec::with_capacity(4096);
     let mut state = JavaConnState::Handshaking;
     let mut username = String::new();
     let mut uuid = [0u8; 16];
     let mut login_started = false;
     let mut pending_verify_token: Option<[u8; 4]> = None;
-    let mut pending_online_pubkey: Vec<u8> = Vec::new();
+    let pending_online_pubkey: Vec<u8> = Vec::new();
     let mut _aes_cfb8_key: Option<[u8; 16]> = None;
     let entity_id_u64 = crate::bridge::allocate_player_entity_id();
     let entity_id = entity_id_u64 as i32;
@@ -688,6 +725,59 @@ pub async fn handle_java_connection(
 
     'conn: loop {
         if state == JavaConnState::Play {
+            while let Ok(Some((pkt_id, payload))) = try_decode_packet(&mut rx_buf) {
+                let mut pos = 0usize;
+                match pkt_id {
+                    0x00 => {
+                        let _ = read_varint(&payload, &mut pos);
+                    }
+                    0x07 => {
+                        if let Ok(msg) = read_string(&payload, &mut pos, 256) {
+                            log::info!("[Java Play] <{}> {}", username, msg);
+                            crate::bridge::cross_play_bus().publish(
+                                crate::bridge::UnifiedEvent::Chat {
+                                    sender: username.clone(),
+                                    edition: crate::bridge::ClientEdition::Java,
+                                    message: msg,
+                                },
+                            );
+                        }
+                    }
+                    0x1a => {
+                        let _ = read_i64_be(&payload, &mut pos);
+                    }
+                    0x1c | 0x1d => {
+                        if let (Ok(x), Ok(y), Ok(z)) = (
+                            read_f64_be(&payload, &mut pos),
+                            read_f64_be(&payload, &mut pos),
+                            read_f64_be(&payload, &mut pos),
+                        ) {
+                            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                                break 'conn;
+                            }
+                            if let Ok(mut map) = java_players().lock() {
+                                if let Some(p) = map.get_mut(&peer_addr) {
+                                    p.x = x;
+                                    p.y = y;
+                                    p.z = z;
+                                }
+                            }
+                            crate::bridge::cross_play_bus().publish(
+                                crate::bridge::UnifiedEvent::PlayerMove {
+                                    entity_id: entity_id_u64,
+                                    x,
+                                    y,
+                                    z,
+                                    yaw: 0.0,
+                                    pitch: 0.0,
+                                    edition: crate::bridge::ClientEdition::Java,
+                                },
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
             tokio::select! {
                 _ = chunk_tick.tick(), if !pending_chunks.is_empty() => {
                     for _ in 0..4 {
@@ -699,7 +789,7 @@ pub async fn handle_java_connection(
                             .ok()
                             .map(|store| build_level_chunk_with_light_packet(cx, cz, &store));
                         if let Some(cpkt) = cpkt_opt {
-                            if stream.write_all(&cpkt).await.is_err() {
+                            if write_half.write_all(&cpkt).await.is_err() {
                                 break 'conn;
                             }
                         }
@@ -710,7 +800,7 @@ pub async fn handle_java_connection(
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_millis() as i64)
                         .unwrap_or(1);
-                    if stream.write_all(&build_keep_alive_packet(ka_id)).await.is_err() {
+                    if write_half.write_all(&build_keep_alive_packet(ka_id)).await.is_err() {
                         break;
                     }
                 }
@@ -723,97 +813,60 @@ pub async fn handle_java_connection(
                                     crate::bridge::ClientEdition::Java => "[JE]",
                                 };
                                 let line = format!("{} <{}> {}", prefix, sender, message);
-                                if stream.write_all(&build_system_chat_packet(&line)).await.is_err() {
+                                if write_half.write_all(&build_system_chat_packet(&line)).await.is_err() {
                                     break;
                                 }
                             }
                             crate::bridge::UnifiedEvent::BlockUpdate { x, y, z, java_state_id, .. } => {
-                                if stream.write_all(&build_block_update_packet(x, y, z, java_state_id)).await.is_err() {
+                                if write_half.write_all(&build_block_update_packet(x, y, z, java_state_id)).await.is_err() {
                                     break;
                                 }
                             }
                             crate::bridge::UnifiedEvent::PlayerJoin { entity_id: eid, uuid: u, username: uname, x, y, z, .. } if eid != entity_id_u64 => {
-                                let _ = stream.write_all(&build_player_info_update_add_packet(&u, &uname)).await;
-                                let _ = stream.write_all(&build_add_player_entity_packet(eid as i32, &u, x, y, z)).await;
+                                let _ = write_half.write_all(&build_player_info_update_add_packet(&u, &uname)).await;
+                                let _ = write_half.write_all(&build_add_player_entity_packet(eid as i32, &u, x, y, z)).await;
                             }
                             crate::bridge::UnifiedEvent::PlayerMove { entity_id: eid, x, y, z, yaw, pitch, .. } if eid != entity_id_u64 => {
-                                let _ = stream.write_all(&build_teleport_entity_packet(eid as i32, x, y, z, yaw, pitch)).await;
+                                let _ = write_half.write_all(&build_teleport_entity_packet(eid as i32, x, y, z, yaw, pitch)).await;
                             }
                             crate::bridge::UnifiedEvent::PlayerLeave { entity_id: eid, .. } if eid != entity_id_u64 => {
-                                let _ = stream.write_all(&build_remove_entities_packet(eid as i32)).await;
+                                let _ = write_half.write_all(&build_remove_entities_packet(eid as i32)).await;
                             }
                             _ => {}
                         }
                     }
                 }
-                pkt_res = tokio::time::timeout(
+                read_res = tokio::time::timeout(
                     std::time::Duration::from_secs(30),
-                    read_packet(&mut stream),
+                    read_half.read_buf(&mut rx_buf),
                 ) => {
-                    let Ok(Ok((pkt_id, payload))) = pkt_res else {
-                        break 'conn;
-                    };
-                    let mut pos = 0usize;
-                    match pkt_id {
-                        0x00 => {
-                            let _ = read_varint(&payload, &mut pos);
-                        }
-                        0x07 => {
-                            if let Ok(msg) = read_string(&payload, &mut pos, 256) {
-                                log::info!("[Java Play] <{}> {}", username, msg);
-                                crate::bridge::cross_play_bus().publish(
-                                    crate::bridge::UnifiedEvent::Chat {
-                                        sender: username.clone(),
-                                        edition: crate::bridge::ClientEdition::Java,
-                                        message: msg,
-                                    },
-                                );
-                            }
-                        }
-                        0x1a => {
-                            let _ = read_i64_be(&payload, &mut pos);
-                        }
-                        0x1c | 0x1d => {
-                            if let (Ok(x), Ok(y), Ok(z)) = (
-                                read_f64_be(&payload, &mut pos),
-                                read_f64_be(&payload, &mut pos),
-                                read_f64_be(&payload, &mut pos),
-                            ) {
-                                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-                                    break 'conn;
-                                }
-                                if let Ok(mut map) = java_players().lock() {
-                                    if let Some(p) = map.get_mut(&peer_addr) {
-                                        p.x = x;
-                                        p.y = y;
-                                        p.z = z;
-                                    }
-                                }
-                                crate::bridge::cross_play_bus().publish(
-                                    crate::bridge::UnifiedEvent::PlayerMove {
-                                        entity_id: entity_id_u64,
-                                        x,
-                                        y,
-                                        z,
-                                        yaw: 0.0,
-                                        pitch: 0.0,
-                                        edition: crate::bridge::ClientEdition::Java,
-                                    },
-                                );
-                            }
-                        }
-                        _ => {}
+                    match read_res {
+                        Ok(Ok(n)) if n > 0 => {}
+                        _ => break 'conn,
                     }
                 }
             }
             continue;
         }
 
-        let Ok(Ok((pkt_id, payload))) =
-            tokio::time::timeout(std::time::Duration::from_secs(30), read_packet(&mut stream))
-                .await
-        else {
-            break 'conn;
+        let (pkt_id, payload) = loop {
+            match try_decode_packet(&mut rx_buf) {
+                Ok(Some(pkt)) => break pkt,
+                Ok(None) => {
+                    let Ok(Ok(n)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(30),
+                        read_half.read_buf(&mut rx_buf),
+                    )
+                    .await
+                    else {
+                        break 'conn;
+                    };
+                    if n == 0 {
+                        break 'conn;
+                    }
+                }
+                Err(_) => break 'conn,
+            }
         };
         let mut pos = 0usize;
 
@@ -844,7 +897,7 @@ pub async fn handle_java_connection(
                 0x00 => {
                     let online = java_online_count();
                     let resp = build_status_response_packet(&motd, max_players, online);
-                    if stream.write_all(&resp).await.is_err() {
+                    if write_half.write_all(&resp).await.is_err() {
                         break;
                     }
                 }
@@ -852,7 +905,7 @@ pub async fn handle_java_connection(
                     let Ok(ts) = read_i64_be(&payload, &mut pos) else {
                         break;
                     };
-                    let _ = stream.write_all(&build_pong_packet(ts)).await;
+                    let _ = write_half.write_all(&build_pong_packet(ts)).await;
                     break;
                 }
                 _ => break,
@@ -880,7 +933,7 @@ pub async fn handle_java_connection(
                         };
                         let mut dp = Vec::with_capacity(reason.len() + 8);
                         write_string(reason, &mut dp);
-                        let _ = stream.write_all(&encode_packet(0x00, &dp)).await;
+                        let _ = write_half.write_all(&encode_packet(0x00, &dp)).await;
                         break 'conn;
                     }
                     let valid_name = (3..=16).contains(&name.len())
@@ -890,30 +943,25 @@ pub async fn handle_java_connection(
                             r#"{"text":"Nombre de usuario Java inválido para online_mode."}"#;
                         let mut dp = Vec::with_capacity(reason.len() + 8);
                         write_string(reason, &mut dp);
-                        let _ = stream.write_all(&encode_packet(0x00, &dp)).await;
+                        let _ = write_half.write_all(&encode_packet(0x00, &dp)).await;
                         break 'conn;
                     }
                     username = name;
                     uuid = offline_uuid_v3(&username);
                     if online_mode {
-                        let mut tok = [0u8; 4];
-                        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut tok);
-                        let pub_der = vec![0x30, 0x81, 0x9f, 0x01, 0x02];
-                        pending_verify_token = Some(tok);
-                        pending_online_pubkey = pub_der.clone();
-                        let req = EncryptionRequest {
-                            server_id: String::new(),
-                            public_key_der: pub_der,
-                            verify_token: tok.to_vec(),
-                            should_authenticate: true,
-                        };
-                        if stream.write_all(&req.encode()).await.is_err() {
-                            break 'conn;
-                        }
+                        log::warn!(
+                            "[Java Auth] online_mode rechazado (fail-closed): handshake RSA/AES-CFB8 completo requerido para {}",
+                            username
+                        );
+                        let reason = r#"{"text":"online_mode Java requiere handshake RSA/AES-CFB8 completo."}"#;
+                        let mut dp = Vec::with_capacity(reason.len() + 8);
+                        write_string(reason, &mut dp);
+                        let _ = write_half.write_all(&encode_packet(0x00, &dp)).await;
+                        break 'conn;
                     } else {
                         login_started = true;
                         let resp = build_login_finished_packet(&uuid, &username);
-                        if stream.write_all(&resp).await.is_err() {
+                        if write_half.write_all(&resp).await.is_err() {
                             break 'conn;
                         }
                     }
@@ -929,7 +977,7 @@ pub async fn handle_java_connection(
                         let reason = r#"{"text":"Verificación de cifrado Java fallida."}"#;
                         let mut dp = Vec::with_capacity(reason.len() + 8);
                         write_string(reason, &mut dp);
-                        let _ = stream.write_all(&encode_packet(0x00, &dp)).await;
+                        let _ = write_half.write_all(&encode_packet(0x00, &dp)).await;
                         break 'conn;
                     }
                     if verify_mojang_online_mode_hook(
@@ -948,7 +996,7 @@ pub async fn handle_java_connection(
                     _aes_cfb8_key = Some(k);
                     login_started = true;
                     let resp = build_login_finished_packet(&uuid, &username);
-                    if stream.write_all(&resp).await.is_err() {
+                    if write_half.write_all(&resp).await.is_err() {
                         break 'conn;
                     }
                 }
@@ -957,22 +1005,26 @@ pub async fn handle_java_connection(
                         break 'conn;
                     }
                     state = JavaConnState::Configuration;
-                    if stream
+                    if write_half
                         .write_all(&build_brand_custom_payload_packet("BedrockDroid-RS"))
                         .await
                         .is_err()
                     {
                         break 'conn;
                     }
-                    if stream.write_all(&build_known_packs_packet()).await.is_err() {
+                    if write_half
+                        .write_all(&build_known_packs_packet())
+                        .await
+                        .is_err()
+                    {
                         break 'conn;
                     }
                     for reg_pkt in build_registry_data_packets() {
-                        if stream.write_all(&reg_pkt).await.is_err() {
+                        if write_half.write_all(&reg_pkt).await.is_err() {
                             break 'conn;
                         }
                     }
-                    if stream
+                    if write_half
                         .write_all(&build_finish_configuration_packet())
                         .await
                         .is_err()
@@ -998,7 +1050,7 @@ pub async fn handle_java_connection(
                             },
                         );
                     }
-                    if stream
+                    if write_half
                         .write_all(&build_login_play_packet(
                             entity_id,
                             max_players,
@@ -1009,21 +1061,27 @@ pub async fn handle_java_connection(
                     {
                         break;
                     }
-                    if stream
+                    if write_half
                         .write_all(&build_sync_player_position_packet(1, 0.0, 64.0, 0.0))
                         .await
                         .is_err()
                     {
                         break;
                     }
-                    if stream.write_all(&build_keep_alive_packet(1)).await.is_err() {
+                    if write_half
+                        .write_all(&build_keep_alive_packet(1))
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
-                    let _ = stream.write_all(&build_game_event_packet(13, 0.0)).await;
-                    let _ = stream
+                    let _ = write_half
+                        .write_all(&build_game_event_packet(13, 0.0))
+                        .await;
+                    let _ = write_half
                         .write_all(&build_set_chunk_cache_center_packet(0, 0))
                         .await;
-                    let _ = stream
+                    let _ = write_half
                         .write_all(&build_set_default_spawn_position_packet(0, 64, 0))
                         .await;
                     for cx in -2..=2 {
@@ -1033,13 +1091,13 @@ pub async fn handle_java_connection(
                     }
                     for existing in crate::bridge::list_online_players() {
                         if existing.entity_id != entity_id_u64 {
-                            let _ = stream
+                            let _ = write_half
                                 .write_all(&build_player_info_update_add_packet(
                                     &existing.uuid,
                                     &existing.username,
                                 ))
                                 .await;
-                            let _ = stream
+                            let _ = write_half
                                 .write_all(&build_add_player_entity_packet(
                                     existing.entity_id as i32,
                                     &existing.uuid,
@@ -1460,5 +1518,18 @@ mod tests {
         let res = read_packet(&mut client).await;
         assert!(res.is_err(), "debe cerrar la conexión sin pasar a Play");
         let _ = srv.await;
+    }
+
+    #[test]
+    fn java_incremental_frame_decoder_preserves_partial_packets() {
+        let full = encode_packet(0x07, b"hi");
+        let mut buf = full[..2].to_vec();
+        assert_eq!(try_decode_packet(&mut buf).unwrap(), None);
+        assert_eq!(buf.len(), 2);
+        buf.extend_from_slice(&full[2..]);
+        let (pkt_id, payload) = try_decode_packet(&mut buf).unwrap().unwrap();
+        assert_eq!(pkt_id, 0x07);
+        assert_eq!(payload, b"hi");
+        assert!(buf.is_empty());
     }
 }

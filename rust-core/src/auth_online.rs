@@ -303,8 +303,9 @@ impl BedrockSessionCrypto {
         if ciphertext.len() < 8 {
             return Err("Paquete cifrado menor a 8 bytes (sin MAC)".to_string());
         }
+        let mut probe_cipher = self.recv_cipher.clone();
         let mut buf = ciphertext.to_vec();
-        self.recv_cipher.apply_keystream(&mut buf);
+        probe_cipher.apply_keystream(&mut buf);
         let split = buf.len() - 8;
         let plaintext = &buf[..split];
         let got_mac = &buf[split..];
@@ -316,6 +317,7 @@ impl BedrockSessionCrypto {
         if diff != 0 {
             return Err("MAC SHA-256 de sesión Bedrock inválido".to_string());
         }
+        self.recv_cipher = probe_cipher;
         self.recv_counter = self.recv_counter.wrapping_add(1);
         Ok(plaintext.to_vec())
     }
@@ -472,5 +474,18 @@ mod tests {
         assert_ne!(c1, c2, "el keystream continuo debe diferir entre paquetes");
         assert_eq!(rx.decrypt(&c1).expect("dec1"), b"same_payload_bytes");
         assert_eq!(rx.decrypt(&c2).expect("dec2"), b"same_payload_bytes");
+    }
+
+    #[test]
+    fn bedrock_decrypt_invalid_mac_does_not_corrupt_recv_keystream() {
+        let key = [0x5Au8; 32];
+        let mut client = BedrockSessionCrypto::new(key).unwrap();
+        let mut server = BedrockSessionCrypto::new(key).unwrap();
+        let c1 = client.encrypt(b"hello_world");
+        let mut tampered = c1.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xFF;
+        assert!(server.decrypt(&tampered).is_err());
+        assert_eq!(server.decrypt(&c1).unwrap(), b"hello_world");
     }
 }

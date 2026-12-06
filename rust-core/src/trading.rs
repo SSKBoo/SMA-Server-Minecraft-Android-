@@ -1,5 +1,11 @@
 use crate::inventory::PlayerInventory;
+use crate::item_catalog::{
+    ITEM_ARROW, ITEM_BOOK, ITEM_BREAD, ITEM_COAL, ITEM_DIAMOND, ITEM_EMERALD, ITEM_ENCHANTED_BOOK,
+    ITEM_FLINT, ITEM_GLASS_BOTTLE, ITEM_GOLD_INGOT, ITEM_IRON_PICKAXE, ITEM_WHEAT,
+};
 use bytes::Bytes;
+use std::collections::HashMap;
+use std::net::SocketAddr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TradeOffer {
@@ -21,34 +27,49 @@ pub enum TradeResult {
 
 pub fn default_villager_offers() -> Vec<TradeOffer> {
     vec![
-        // 15 coal (304) -> 1 emerald (406)
         TradeOffer {
-            buy_id: 304,
+            buy_id: ITEM_COAL,
             buy_count: 15,
-            sell_id: 406,
+            sell_id: ITEM_EMERALD,
             sell_count: 1,
             max_uses: 16,
             uses: 0,
         },
-        // 1 emerald (406) -> 6 bread (261)
         TradeOffer {
-            buy_id: 406,
+            buy_id: ITEM_EMERALD,
             buy_count: 1,
-            sell_id: 261,
+            sell_id: ITEM_BREAD,
             sell_count: 6,
             max_uses: 12,
             uses: 0,
         },
-        // 3 emerald (406) -> 1 iron_pickaxe (257)
         TradeOffer {
-            buy_id: 406,
+            buy_id: ITEM_EMERALD,
             buy_count: 3,
-            sell_id: 257,
+            sell_id: ITEM_IRON_PICKAXE,
             sell_count: 1,
             max_uses: 4,
             uses: 0,
         },
     ]
+}
+
+fn can_fit_reward(inv: &PlayerInventory, sell_id: i32, sell_count: u16) -> bool {
+    if sell_count == 0 {
+        return true;
+    }
+    let mut rem = sell_count;
+    for slot in &inv.slots {
+        if slot.is_empty() {
+            rem = rem.saturating_sub(64);
+        } else if slot.network_id == sell_id && slot.count < 64 {
+            rem = rem.saturating_sub(64 - slot.count);
+        }
+        if rem == 0 {
+            return true;
+        }
+    }
+    false
 }
 
 /// Valida fondos en `PlayerInventory` y usos disponibles antes de descontar y entregar el intercambio.
@@ -71,6 +92,9 @@ pub fn execute_trade(
         .sum();
     if total_have < u32::from(offer.buy_count) {
         return TradeResult::InsufficientFunds;
+    }
+    if !can_fit_reward(inv, offer.sell_id, offer.sell_count) {
+        return TradeResult::OutOfStock;
     }
 
     let mut to_remove = offer.buy_count;
@@ -185,17 +209,17 @@ impl VillagerProfession {
         let mut offers = match self {
             Self::Farmer => vec![
                 TradeOffer {
-                    buy_id: 296,
+                    buy_id: ITEM_WHEAT,
                     buy_count: 20,
-                    sell_id: 406,
+                    sell_id: ITEM_EMERALD,
                     sell_count: 1,
                     max_uses: 16,
                     uses: 0,
                 },
                 TradeOffer {
-                    buy_id: 406,
+                    buy_id: ITEM_EMERALD,
                     buy_count: 1,
-                    sell_id: 261,
+                    sell_id: ITEM_BREAD,
                     sell_count: 6,
                     max_uses: 16,
                     uses: 0,
@@ -203,17 +227,17 @@ impl VillagerProfession {
             ],
             Self::Librarian => vec![
                 TradeOffer {
-                    buy_id: 340,
+                    buy_id: ITEM_BOOK,
                     buy_count: 4,
-                    sell_id: 406,
+                    sell_id: ITEM_EMERALD,
                     sell_count: 1,
                     max_uses: 12,
                     uses: 0,
                 },
                 TradeOffer {
-                    buy_id: 406,
+                    buy_id: ITEM_EMERALD,
                     buy_count: 8,
-                    sell_id: 403,
+                    sell_id: ITEM_ENCHANTED_BOOK,
                     sell_count: 1,
                     max_uses: 4,
                     uses: 0,
@@ -221,17 +245,17 @@ impl VillagerProfession {
             ],
             Self::Armorer | Self::Toolsmith | Self::Weaponsmith => vec![
                 TradeOffer {
-                    buy_id: 304,
+                    buy_id: ITEM_COAL,
                     buy_count: 15,
-                    sell_id: 406,
+                    sell_id: ITEM_EMERALD,
                     sell_count: 1,
                     max_uses: 16,
                     uses: 0,
                 },
                 TradeOffer {
-                    buy_id: 406,
+                    buy_id: ITEM_EMERALD,
                     buy_count: 3,
-                    sell_id: 257,
+                    sell_id: ITEM_IRON_PICKAXE,
                     sell_count: 1,
                     max_uses: 8,
                     uses: 0,
@@ -239,17 +263,17 @@ impl VillagerProfession {
             ],
             Self::Cleric => vec![
                 TradeOffer {
-                    buy_id: 406,
+                    buy_id: ITEM_EMERALD,
                     buy_count: 1,
-                    sell_id: 374,
+                    sell_id: ITEM_GLASS_BOTTLE,
                     sell_count: 3,
                     max_uses: 12,
                     uses: 0,
                 },
                 TradeOffer {
-                    buy_id: 266,
+                    buy_id: ITEM_GOLD_INGOT,
                     buy_count: 3,
-                    sell_id: 406,
+                    sell_id: ITEM_EMERALD,
                     sell_count: 1,
                     max_uses: 12,
                     uses: 0,
@@ -257,17 +281,17 @@ impl VillagerProfession {
             ],
             Self::Fletcher => vec![
                 TradeOffer {
-                    buy_id: 318,
+                    buy_id: ITEM_FLINT,
                     buy_count: 14,
-                    sell_id: 406,
+                    sell_id: ITEM_EMERALD,
                     sell_count: 1,
                     max_uses: 16,
                     uses: 0,
                 },
                 TradeOffer {
-                    buy_id: 406,
+                    buy_id: ITEM_EMERALD,
                     buy_count: 1,
-                    sell_id: 262,
+                    sell_id: ITEM_ARROW,
                     sell_count: 16,
                     max_uses: 12,
                     uses: 0,
@@ -277,9 +301,9 @@ impl VillagerProfession {
         };
         if level >= VillagerLevel::Journeyman {
             offers.push(TradeOffer {
-                buy_id: 406,
+                buy_id: ITEM_EMERALD,
                 buy_count: 12,
-                sell_id: 306,
+                sell_id: ITEM_DIAMOND,
                 sell_count: 1,
                 max_uses: 4,
                 uses: 0,
@@ -506,6 +530,38 @@ pub fn build_v2225_update_trade_bytes(
         encode_varuint32_trade(o.max_uses, &mut out);
     }
     Bytes::from(out)
+}
+
+/// Sesiones de comercio aisladas por `(jugador, entidad_aldeano)` sin singleton global compartido.
+#[derive(Default, Debug)]
+pub struct VillagerTradeRegistry {
+    sessions: HashMap<(SocketAddr, u64), VillagerMerchant>,
+}
+
+impl VillagerTradeRegistry {
+    pub fn new() -> Self {
+        Self {
+            sessions: HashMap::new(),
+        }
+    }
+
+    pub fn session_mut(&mut self, player: SocketAddr, villager_id: u64) -> &mut VillagerMerchant {
+        self.sessions.entry((player, villager_id)).or_default()
+    }
+
+    pub fn remove_player(&mut self, player: SocketAddr) {
+        self.sessions.retain(|&(addr, _), _| addr != player);
+    }
+
+    pub fn restock_all_if_due(&mut self, world_day: u64) {
+        for m in self.sessions.values_mut() {
+            let _ = m.restock_if_due(world_day);
+        }
+    }
+
+    pub fn iter_values(&self) -> impl Iterator<Item = &VillagerMerchant> {
+        self.sessions.values()
+    }
 }
 
 #[cfg(test)]

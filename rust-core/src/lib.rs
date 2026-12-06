@@ -26,6 +26,7 @@ pub mod farming;
 pub mod fishing;
 pub mod fluids;
 pub mod inventory;
+pub mod item_catalog;
 pub mod java_proto;
 pub mod leveldb_store;
 pub mod lighting;

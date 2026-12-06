@@ -394,9 +394,9 @@ impl OverworldGenerator {
         Self::biome_at_seed(self.seed, x, z)
     }
 
-    /// Ruido 3D determinista para tallar cuevas subterráneas en `y = 10..=52` sin tocar el spawn.
+    /// Ruido 3D determinista para tallar cuevas subterráneas en `y = -58..=52` (incluye DeepDark) sin tocar el spawn.
     pub fn is_cave(&self, x: i32, y: i32, z: i32) -> bool {
-        if !(10..=52).contains(&y) {
+        if !(-58..=52).contains(&y) {
             return false;
         }
         if (-4..=4).contains(&x) && (-4..=4).contains(&z) {
@@ -1174,5 +1174,18 @@ mod tests {
         }
         assert!(saw_caves.contains(&CaveBiome::DeepDark));
         assert!(saw_caves.len() >= 2);
+        let mut saw_deep_cave = false;
+        for x in 8..=64 {
+            for z in 8..=64 {
+                if gen.is_cave(x, -24, z) {
+                    saw_deep_cave = true;
+                    break;
+                }
+            }
+            if saw_deep_cave {
+                break;
+            }
+        }
+        assert!(saw_deep_cave, "DeepDark debe tallar cuevas en y <= -8");
     }
 }

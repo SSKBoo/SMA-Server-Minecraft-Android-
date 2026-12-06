@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -245,6 +245,127 @@ impl AllowList {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GameMode {
+    #[default]
+    Survival = 0,
+    Creative = 1,
+    Adventure = 2,
+    Spectator = 6,
+}
+
+impl GameMode {
+    pub fn from_str_name(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "survival" | "s" | "0" => Some(Self::Survival),
+            "creative" | "c" | "1" => Some(Self::Creative),
+            "adventure" | "a" | "2" => Some(Self::Adventure),
+            "spectator" | "sp" | "3" | "6" => Some(Self::Spectator),
+            _ => None,
+        }
+    }
+
+    pub fn as_i32(self) -> i32 {
+        self as i32
+    }
+}
+
+/// Lista de operadores (`ops.json`) con niveles `0..=4`.
+#[derive(Debug, Clone, Default)]
+pub struct OpList {
+    levels: HashMap<String, u8>,
+}
+
+impl OpList {
+    pub fn ops_path(base: &str) -> PathBuf {
+        Path::new(base).join("ops.json")
+    }
+
+    pub fn load(base: &str) -> Self {
+        let mut out = Self::default();
+        if base.trim().is_empty() {
+            return out;
+        }
+        let Ok(text) = std::fs::read_to_string(Self::ops_path(base)) else {
+            return out;
+        };
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(arr) = val.as_array() {
+                for entry in arr {
+                    if let Some(name) = entry.get("name").and_then(|v| v.as_str()) {
+                        let lvl = entry
+                            .get("level")
+                            .and_then(|v| v.as_u64())
+                            .map(|v| (v as u8).clamp(0, 4))
+                            .unwrap_or(4);
+                        out.set_op(name, lvl);
+                    } else if let Some(name) = entry.as_str() {
+                        out.set_op(name, 4);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn level_of(&self, username: &str) -> u8 {
+        let norm = username.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            0
+        } else {
+            self.levels.get(&norm).copied().unwrap_or(0)
+        }
+    }
+
+    pub fn set_op(&mut self, username: &str, level: u8) {
+        let norm = username.trim().to_ascii_lowercase();
+        if !norm.is_empty() {
+            if level == 0 {
+                self.levels.remove(&norm);
+            } else {
+                self.levels.insert(norm, level.clamp(1, 4));
+            }
+        }
+    }
+
+    pub fn remove_op(&mut self, username: &str) -> bool {
+        self.levels
+            .remove(&username.trim().to_ascii_lowercase())
+            .is_some()
+    }
+
+    pub fn save(&self, base: &str) -> std::io::Result<()> {
+        if base.trim().is_empty() {
+            return Ok(());
+        }
+        let mut sorted: Vec<(&String, &u8)> = self.levels.iter().collect();
+        sorted.sort_by(|a, b| a.0.cmp(b.0));
+        let entries: Vec<serde_json::Value> = sorted
+            .into_iter()
+            .map(|(n, lvl)| serde_json::json!({ "name": n, "level": lvl }))
+            .collect();
+        let json = serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_string());
+        atomic_write(&Self::ops_path(base), json.as_bytes())
+    }
+}
+
+/// Nivel OP mínimo requerido (0..=4) para ejecutar un comando administrativo.
+pub fn required_op_level_for_command(cmd: &str) -> u8 {
+    let head = cmd
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match head.as_str() {
+        "/stop" | "/save" | "/save-all" | "/backup" | "/restore" | "/reload" => 4,
+        "/kick" | "/ban" | "/pardon" | "/op" | "/deop" | "/whitelist" | "/allowlist" => 3,
+        "/gamemode" | "/tp" | "/give" | "/time" | "/weather" | "/summon" | "/effect"
+        | "/setblock" | "/fill" | "/enchant" | "/anvil" | "/brew" | "/barter" | "/trade"
+        | "/advancement" | "/scoreboard" | "/locate" | "/function" => 2,
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,5 +382,23 @@ mod tests {
         assert!(!list.is_allowed("Intruder"));
         assert!(list.remove("KENRY97"));
         assert!(!list.is_allowed("Kenry97"));
+    }
+
+    #[test]
+    fn ops_json_levels_0_to_4_and_command_permissions_work() {
+        let mut ops = OpList::default();
+        assert_eq!(ops.level_of("Steve"), 0);
+        ops.set_op("Steve", 2);
+        ops.set_op("Admin", 4);
+        assert_eq!(ops.level_of("steve"), 2);
+        assert_eq!(ops.level_of("ADMIN"), 4);
+
+        assert_eq!(required_op_level_for_command("/help"), 0);
+        assert_eq!(required_op_level_for_command("/gamemode creative"), 2);
+        assert_eq!(required_op_level_for_command("/kick Bob"), 3);
+        assert_eq!(required_op_level_for_command("/stop"), 4);
+        assert!(ops.level_of("Steve") >= required_op_level_for_command("/tp 0 64 0"));
+        assert!(ops.level_of("Steve") < required_op_level_for_command("/kick Bob"));
+        assert!(ops.level_of("Admin") >= required_op_level_for_command("/stop"));
     }
 }
