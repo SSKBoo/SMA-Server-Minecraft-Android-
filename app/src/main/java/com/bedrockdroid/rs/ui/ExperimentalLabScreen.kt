@@ -34,6 +34,7 @@ fun ExperimentalLabScreen(
     var packs by remember { mutableStateOf(defaultCreativePacks10()) }
     var catalog by remember { mutableStateOf(defaultOptionalCatalog()) }
     var statusBanner by remember { mutableStateOf("") }
+    var reconnectNoticeBanner by remember { mutableStateOf("") }
     var showHelpDialog by remember { mutableStateOf(false) }
 
     var pendingImportPackId by remember { mutableStateOf<String?>(null) }
@@ -58,6 +59,13 @@ fun ExperimentalLabScreen(
         refreshLab()
     }
 
+    LaunchedEffect(reconnectNoticeBanner) {
+        if (reconnectNoticeBanner.isNotBlank()) {
+            kotlinx.coroutines.delay(5_000L)
+            reconnectNoticeBanner = ""
+        }
+    }
+
     val mcpackPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -79,8 +87,12 @@ fun ExperimentalLabScreen(
                 return@launch
             }
             val res = RustCoreBridge.registerOptionalAssetPackSafe(expWorldId, targetPackId, tmpFile.absolutePath)
+            val isOk = res.isNotBlank() && !res.contains("\"error\"") && !res.startsWith("Error", ignoreCase = true)
             withContext(Dispatchers.Main) {
                 statusBanner = "Pack '$targetPackId' procesado: $res"
+                if (isOk) {
+                    reconnectNoticeBanner = "Recurso actualizado. Reconecta tu cliente de Minecraft para aplicar las nuevas texturas o audio (no hace falta reiniciar el servidor)."
+                }
             }
             refreshLab()
         }
@@ -117,6 +129,16 @@ fun ExperimentalLabScreen(
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
                 Text(
                     text = statusBanner,
+                    modifier = Modifier.padding(10.dp),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        if (reconnectNoticeBanner.isNotBlank()) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+                Text(
+                    text = reconnectNoticeBanner,
                     modifier = Modifier.padding(10.dp),
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -193,6 +215,9 @@ fun ExperimentalLabScreen(
                                         val ok = RustCoreBridge.removeOptionalAssetPackSafe(expWorldId, item.packId)
                                         withContext(Dispatchers.Main) {
                                             statusBanner = if (ok) "Pack '${item.packId}' eliminado" else "No encontrado"
+                                            if (ok) {
+                                                reconnectNoticeBanner = "Recurso actualizado. Reconecta tu cliente de Minecraft para aplicar las nuevas texturas o audio (no hace falta reiniciar el servidor)."
+                                            }
                                         }
                                         refreshLab()
                                     }
