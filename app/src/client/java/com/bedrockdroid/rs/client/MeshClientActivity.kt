@@ -10,7 +10,9 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -67,6 +69,7 @@ import kotlinx.coroutines.launch
 class MeshClientActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val initialInvite = extractInviteFromIntent(intent)
         setContent {
             MaterialTheme(
                 colorScheme = lightColorScheme(
@@ -75,22 +78,40 @@ class MeshClientActivity : ComponentActivity() {
                     surface = Color.White
                 )
             ) {
-                MeshClientScreen()
+                MeshClientScreen(initialInvite = initialInvite)
             }
         }
+    }
+
+    private fun extractInviteFromIntent(intent: Intent?): String {
+        val dataInvite = intent?.data?.getQueryParameter("invite")
+        if (!dataInvite.isNullOrBlank()) return dataInvite.trim()
+        val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)
+        if (!sharedText.isNullOrBlank()) return sharedText.trim()
+        return ""
     }
 }
 
 @Composable
-private fun MeshClientScreen() {
+private fun MeshClientScreen(initialInvite: String = "") {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val status by MeshClientRuntimeState.status.collectAsState()
 
-    var inviteText by remember { mutableStateOf("") }
+    var inviteText by remember { mutableStateOf(initialInvite) }
     var lanBridge by remember { mutableStateOf(true) }
     var localError by remember { mutableStateOf("") }
+
+    val qrScannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val scanned = result.data?.getStringExtra("SCAN_RESULT")?.trim().orEmpty()
+        if (scanned.isNotBlank()) {
+            inviteText = scanned.removePrefix("bedrockdroid://mesh?invite=").trim()
+            localError = ""
+        }
+    }
 
     val powerManager = remember(context) {
         context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -265,6 +286,24 @@ private fun MeshClientScreen() {
                         OutlinedButton(
                             enabled = !isActive,
                             onClick = {
+                                val scanIntent = Intent("com.google.zxing.client.android.SCAN").apply {
+                                    putExtra("SCAN_MODE", "QR_CODE_MODE")
+                                }
+                                runCatching { qrScannerLauncher.launch(scanIntent) }.onFailure {
+                                    Toast.makeText(
+                                        context,
+                                        "Usa la cámara del sistema o pega la invitación",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Escanear QR")
+                        }
+                        OutlinedButton(
+                            enabled = !isActive,
+                            onClick = {
                                 scope.launch {
                                     val entry = clipboard.getClipEntry()
                                     val text = entry?.clipData?.getItemAt(0)?.text?.toString().orEmpty()
@@ -274,7 +313,7 @@ private fun MeshClientScreen() {
                                     }
                                 }
                             },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(0.9f)
                         ) {
                             Text("Pegar")
                         }
