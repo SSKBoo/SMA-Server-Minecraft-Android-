@@ -92,12 +92,12 @@ codegen-units = 1
 
 [patch.crates-io]
 # UnificaciÃƒÂ³n total de nbtx y todo el workspace de facet hacia los forks SSKBoo (evita facet_core duplicado y bÃƒÂºsqueda de nbtx ^4.0 en crates.io)
-nbtx = { git = "https://github.com/SSKBoo/nbtx-SD.git", branch = "main" }
-facet = { git = "https://github.com/SSKBoo/facet-SD.git", branch = "main" }
-facet-core = { git = "https://github.com/SSKBoo/facet-SD.git", branch = "main" }
-facet-reflect = { git = "https://github.com/SSKBoo/facet-SD.git", branch = "main" }
-facet-macros = { git = "https://github.com/SSKBoo/facet-SD.git", branch = "main" }
-facet-macros-impl = { git = "https://github.com/SSKBoo/facet-SD.git", branch = "main" }
+nbtx = { git = "https://github.com/SSKBoo/nbtx-SD.git", rev = "956fe5425c57c918087cfb8ef0e556004d97e892" }
+facet = { git = "https://github.com/SSKBoo/facet-SD.git", rev = "58a4b2daa0f522257b96fc9ce70bd395596c2e3b" }
+facet-core = { git = "https://github.com/SSKBoo/facet-SD.git", rev = "58a4b2daa0f522257b96fc9ce70bd395596c2e3b" }
+facet-reflect = { git = "https://github.com/SSKBoo/facet-SD.git", rev = "58a4b2daa0f522257b96fc9ce70bd395596c2e3b" }
+facet-macros = { git = "https://github.com/SSKBoo/facet-SD.git", rev = "58a4b2daa0f522257b96fc9ce70bd395596c2e3b" }
+facet-macros-impl = { git = "https://github.com/SSKBoo/facet-SD.git", rev = "58a4b2daa0f522257b96fc9ce70bd395596c2e3b" }
 
 [patch."https://github.com/bedrock-crustaceans/nbtx"]
-nbtx = { git = "https://github.com/SSKBoo/nbtx-SD.git", branch = "main" }
+nbtx = { git = "https://github.com/SSKBoo/nbtx-SD.git", rev = "956fe5425c57c918087cfb8ef0e556004d97e892" }

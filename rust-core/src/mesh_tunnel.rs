@@ -55,8 +55,12 @@ pub fn build_raknet_unconnected_pong(
         return None;
     }
     let payload = format!(
-        "MCPE;{};800;1.26.60;1;10;{};BedrockDroid Mesh;Survival;1;{};{};",
-        motd, server_guid, local_port, local_port
+        "MCPE;{};{};1.26.60;1;10;{};BedrockDroid Mesh;Survival;1;{};{};",
+        motd,
+        crate::runtime::TARGET_BEDROCK_PROTOCOL,
+        server_guid,
+        local_port,
+        local_port
     );
     let pb = payload.as_bytes();
     let mut out = Vec::with_capacity(35 + pb.len());
@@ -1236,7 +1240,7 @@ mod tests {
             assert_eq!(&pong[17..33], &RAKNET_OFFLINE_MAGIC);
             let str_len = u16::from_be_bytes([pong[33], pong[34]]) as usize;
             let text = std::str::from_utf8(&pong[35..35 + str_len]).unwrap();
-            assert!(text.contains("MCPE;MeshLAN;"));
+            assert!(text.contains("MCPE;MeshLAN;2225;"));
             assert!(text.contains(";19132;19132;"));
         }
         assert!(build_raknet_unconnected_pong(&[0x05; 30], 1, "x", 19132).is_none());

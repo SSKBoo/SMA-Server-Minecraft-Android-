@@ -590,6 +590,42 @@ fn find_custom_recipe(recipe_net_id: u32) -> Option<DynamicCraftRecipe> {
         .cloned()
 }
 
+pub fn resolve_recipe_block_runtime_id(recipe_id: &str) -> i32 {
+    let block_name = match recipe_id {
+        "minecraft:oak_planks" => "minecraft:oak_planks",
+        "minecraft:crafting_table" => "minecraft:crafting_table",
+        "minecraft:chest" => "minecraft:chest",
+        "minecraft:furnace" => "minecraft:furnace",
+        "minecraft:torch" => "minecraft:torch",
+        "minecraft:redstone_block" => "minecraft:redstone_block",
+        "minecraft:lever" => "minecraft:lever",
+        "minecraft:repeater" => "minecraft:unpowered_repeater",
+        "minecraft:comparator" => "minecraft:unpowered_comparator",
+        "minecraft:piston" => "minecraft:piston",
+        "minecraft:sticky_piston" => "minecraft:sticky_piston",
+        "minecraft:hopper" => "minecraft:hopper",
+        "minecraft:dispenser" => "minecraft:dispenser",
+        "minecraft:dropper" => "minecraft:dropper",
+        "minecraft:observer" => "minecraft:observer",
+        "minecraft:oak_door" => "minecraft:wooden_door",
+        "minecraft:oak_stairs" => "minecraft:oak_stairs",
+        "minecraft:oak_slab" => "minecraft:oak_slab",
+        "minecraft:cobblestone_stairs" => "minecraft:stone_stairs",
+        "minecraft:cobblestone_slab" => "minecraft:cobblestone_slab",
+        "minecraft:anvil" => "minecraft:anvil",
+        "minecraft:brewing_stand" => "minecraft:brewing_stand",
+        "minecraft:stonecutter_block" => "minecraft:stonecutter_block",
+        "minecraft:smithing_table" => "minecraft:smithing_table",
+        "minecraft:barrel" => "minecraft:barrel",
+        "minecraft:shulker_box" => "minecraft:shulker_box",
+        "minecraft:ender_chest" => "minecraft:ender_chest",
+        "minecraft:crafter" => "minecraft:crafter",
+        "minecraft:copper_bulb" => "minecraft:copper_bulb",
+        _ => return 0,
+    };
+    crate::redstone::block_state_hash_nbtx_props(block_name, &[]) as i32
+}
+
 /// Valida ingredientes reales en `inv` y acredita el resultado si alcanza; devuelve `false` si faltan materiales.
 pub fn execute_craft_recipe(inv: &mut PlayerInventory, recipe_net_id: u32, times: u16) -> bool {
     let custom_opt = if find_recipe(recipe_net_id).is_none() {
@@ -599,14 +635,25 @@ pub fn execute_craft_recipe(inv: &mut PlayerInventory, recipe_net_id: u32, times
     };
     let (ingredients_owned, output_network_id, output_count, out_block_rid) =
         if let Some(r) = find_recipe(recipe_net_id) {
+            let resolved_rid = if r.output_block_runtime_id != 0 {
+                r.output_block_runtime_id
+            } else {
+                resolve_recipe_block_runtime_id(r.recipe_id)
+            };
             (
                 r.ingredients.to_vec(),
                 r.output_network_id,
                 r.output_count,
-                r.output_block_runtime_id,
+                resolved_rid,
             )
         } else if let Some(cr) = custom_opt {
-            (cr.ingredients, cr.output_network_id, cr.output_count, 0)
+            let resolved_rid = resolve_recipe_block_runtime_id(&cr.recipe_id);
+            (
+                cr.ingredients,
+                cr.output_network_id,
+                cr.output_count,
+                resolved_rid,
+            )
         } else {
             return false;
         };
@@ -749,5 +796,48 @@ mod tests {
         assert_eq!(up.enchants[0].unwrap().level, 4);
         assert!(tmpl.is_empty());
         assert!(ingot.is_empty());
+    }
+
+    #[test]
+    fn crafted_block_items_carry_nonzero_nbtx_runtime_id() {
+        let mut inv = PlayerInventory::default();
+        assert!(inv.give_item(17, 16, 0).is_some()); // troncos
+
+        // Receta 1: oak_planks -> block_runtime_id != 0
+        assert!(execute_craft_recipe(&mut inv, 1, 2));
+        let planks_slot = inv
+            .slots
+            .iter()
+            .find(|s| s.network_id == 5 && s.count == 8)
+            .expect("oak_planks en inventario");
+        assert_ne!(planks_slot.block_runtime_id, 0);
+
+        // Receta 3: crafting_table -> block_runtime_id != 0
+        assert!(execute_craft_recipe(&mut inv, 3, 1));
+        let table_slot = inv
+            .slots
+            .iter()
+            .find(|s| s.network_id == 58)
+            .expect("crafting_table en inventario");
+        assert_ne!(table_slot.block_runtime_id, 0);
+
+        // Receta 4: chest -> block_runtime_id != 0 (no necesita más madera si le damos 4 más)
+        assert!(inv.give_item(5, 8, 0).is_some());
+        assert!(execute_craft_recipe(&mut inv, 4, 1));
+        let chest_slot = inv
+            .slots
+            .iter()
+            .find(|s| s.network_id == 54)
+            .expect("chest en inventario");
+        assert_ne!(chest_slot.block_runtime_id, 0);
+
+        // Receta 2: stick (ítem no-bloque) mantiene block_runtime_id == 0
+        assert!(execute_craft_recipe(&mut inv, 2, 1));
+        let stick_slot = inv
+            .slots
+            .iter()
+            .find(|s| s.network_id == 323)
+            .expect("stick en inventario");
+        assert_eq!(stick_slot.block_runtime_id, 0);
     }
 }

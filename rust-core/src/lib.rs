@@ -295,8 +295,10 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_init
     runtime::init_android_logging();
 
     let result_msg = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let dir = get_jstring_safe(&mut env, &engine_dir)
-            .unwrap_or_else(|| "/data/local/tmp".to_string());
+        let dir = match get_jstring_safe(&mut env, &engine_dir) {
+            Some(raw) if !raw.trim().is_empty() => raw.trim().to_string(),
+            _ => return "ERR: engine_dir vacío".to_string(),
+        };
 
         let motd_name = get_jstring_safe(&mut env, &server_name)
             .unwrap_or_else(|| "BedrockDroid RS".to_string());
