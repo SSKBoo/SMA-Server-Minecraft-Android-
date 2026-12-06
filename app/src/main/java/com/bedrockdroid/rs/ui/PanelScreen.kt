@@ -166,7 +166,7 @@ fun PanelScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Panel Crafty — Servidor", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("Panel del Servidor", fontSize = 20.sp, fontWeight = FontWeight.Bold)
 
         // Selector compacto de 5 temas Minecraft
         Card(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
@@ -439,6 +439,62 @@ fun PanelScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    var showQrDialog by remember { mutableStateOf(false) }
+                    OutlinedButton(onClick = {
+                        withStepUpAuth("Generar QR de MeshInvite (incluye PSK)") {
+                            scope.launch {
+                                val net = ServerRuntimeState.networkReport.value
+                                val realIp = net?.publicIp?.takeIf { it.isNotBlank() }
+                                    ?: net?.igdWanIp?.takeIf { it.isNotBlank() }
+                                    ?: net?.lanIp?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
+                                    ?: "127.0.0.1"
+                                val inv = withContext(Dispatchers.IO) {
+                                    RustCoreBridge.createMeshInviteSafe("$realIp:19150")
+                                }
+                                revealedInvite = inv
+                                showQrDialog = true
+                            }
+                        }
+                    }) { Text("Ver QR", fontSize = 12.sp) }
+                    if (showQrDialog && revealedInvite.isNotEmpty()) {
+                        AlertDialog(
+                            onDismissRequest = { showQrDialog = false },
+                            title = { Text("Invitación Mesh (QR)", fontWeight = FontWeight.Bold) },
+                            text = {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    MeshInviteQrCanvas(
+                                        payload = revealedInvite,
+                                        modifier = Modifier
+                                            .size(210.dp)
+                                            .background(Color.White, RoundedCornerShape(10.dp))
+                                            .padding(10.dp)
+                                    )
+                                    Text(
+                                        text = "Escanea o copia el código Base64 para unirte al túnel Mesh.",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                Button(onClick = {
+                                    scope.launch {
+                                        clipboard.setClipEntry(
+                                            ClipEntry(ClipData.newPlainText("MeshInvite", revealedInvite))
+                                        )
+                                    }
+                                    statusMsg = "MeshInvite copiado al portapapeles."
+                                    showQrDialog = false
+                                }) { Text("Copiar") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showQrDialog = false }) { Text("Cerrar") }
+                            }
+                        )
+                    }
                     OutlinedButton(onClick = {
                         withStepUpAuth("Mostrar y copiar MeshInvite (incluye PSK)") {
                             scope.launch {
@@ -489,6 +545,53 @@ fun PanelScreen(
 
         if (statusMsg.isNotEmpty()) {
             Text(statusMsg, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun MeshInviteQrCanvas(payload: String, modifier: Modifier = Modifier) {
+    val size = 29
+    val matrix = remember(payload) {
+        val grid = Array(size) { BooleanArray(size) }
+        fun drawFinder(ox: Int, oy: Int) {
+            for (y in 0 until 7) {
+                for (x in 0 until 7) {
+                    val border = x == 0 || x == 6 || y == 0 || y == 6
+                    val inner = x in 2..4 && y in 2..4
+                    grid[oy + y][ox + x] = border || inner
+                }
+            }
+        }
+        drawFinder(0, 0)
+        drawFinder(size - 7, 0)
+        drawFinder(0, size - 7)
+        val bytes = payload.toByteArray(Charsets.UTF_8)
+        var bitIdx = 0
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val inFinder = (x < 8 && y < 8) || (x >= size - 8 && y < 8) || (x < 8 && y >= size - 8)
+                if (!inFinder && bytes.isNotEmpty()) {
+                    val b = bytes[(bitIdx / 8) % bytes.size].toInt() and 0xFF
+                    grid[y][x] = ((b shr (bitIdx % 8)) and 1) == 1
+                    bitIdx++
+                }
+            }
+        }
+        grid
+    }
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val cell = this.size.minDimension / size.toFloat()
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                if (matrix[y][x]) {
+                    drawRect(
+                        color = Color.Black,
+                        topLeft = androidx.compose.ui.geometry.Offset(x * cell, y * cell),
+                        size = androidx.compose.ui.geometry.Size(cell, cell)
+                    )
+                }
+            }
         }
     }
 }

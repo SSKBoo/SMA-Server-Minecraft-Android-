@@ -1,19 +1,24 @@
 package com.bedrockdroid.rs
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Settings
@@ -21,10 +26,13 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -114,6 +122,17 @@ class MainActivity : FragmentActivity() {
                     )
                 }
             }
+            runCatching {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                }
+            }
 
             setContent {
                 var selectedTheme by remember {
@@ -177,7 +196,8 @@ class MainActivity : FragmentActivity() {
                         return@BedrockDroidTheme
                     }
                     val scope = rememberCoroutineScope()
-                    var currentTab by remember { mutableStateOf(AppTab.CONSOLE) }
+                    var currentTab by remember { mutableStateOf(AppTab.PANEL) }
+                    var showUserHubSheet by remember { mutableStateOf(false) }
                     var config by remember {
                         mutableStateOf(
                             try {
@@ -274,6 +294,22 @@ class MainActivity : FragmentActivity() {
                                         fontWeight = FontWeight.Bold
                                     )
                                 },
+                                actions = {
+                                    IconButton(onClick = { showUserHubSheet = true }) {
+                                        BadgedBox(
+                                            badge = {
+                                                if (hasPendingCrash) {
+                                                    Badge(containerColor = Color(0xFFDC2626))
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.AccountCircle,
+                                                contentDescription = "Usuario y Herramientas"
+                                            )
+                                        }
+                                    }
+                                },
                                 colors = TopAppBarDefaults.topAppBarColors(
                                     containerColor = MaterialTheme.colorScheme.surface,
                                     titleContentColor = MaterialTheme.colorScheme.onSurface
@@ -283,16 +319,16 @@ class MainActivity : FragmentActivity() {
                         bottomBar = {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                                 NavigationBarItem(
-                                    selected = currentTab == AppTab.CONSOLE,
-                                    onClick = { currentTab = AppTab.CONSOLE },
-                                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
-                                    label = { Text("Consola") }
-                                )
-                                NavigationBarItem(
                                     selected = currentTab == AppTab.PANEL,
                                     onClick = { currentTab = AppTab.PANEL },
                                     icon = { Icon(Icons.Default.Info, contentDescription = null) },
                                     label = { Text("Panel") }
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == AppTab.CONSOLE,
+                                    onClick = { currentTab = AppTab.CONSOLE },
+                                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                                    label = { Text("Consola") }
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.WORLDS,
@@ -301,53 +337,10 @@ class MainActivity : FragmentActivity() {
                                     label = { Text("Mundos") }
                                 )
                                 NavigationBarItem(
-                                    selected = currentTab == AppTab.LAB,
-                                    onClick = { currentTab = AppTab.LAB },
-                                    icon = { Icon(Icons.Default.Science, contentDescription = null) },
-                                    label = { Text("Lab") }
-                                )
-                                NavigationBarItem(
-                                    selected = currentTab == AppTab.ENGINES,
-                                    onClick = { currentTab = AppTab.ENGINES },
-                                    icon = { Icon(Icons.Default.Build, contentDescription = null) },
-                                    label = { Text("Motores") }
-                                )
-                                NavigationBarItem(
-                                    selected = currentTab == AppTab.SURVIVAL,
-                                    onClick = { currentTab = AppTab.SURVIVAL },
-                                    icon = { Icon(Icons.Default.CheckCircle, contentDescription = null) },
-                                    label = { Text("24/7 y Red") }
-                                )
-                                NavigationBarItem(
                                     selected = currentTab == AppTab.SETTINGS,
                                     onClick = { currentTab = AppTab.SETTINGS },
                                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                                     label = { Text("Ajustes") }
-                                )
-                                NavigationBarItem(
-                                    selected = currentTab == AppTab.CRASH,
-                                    onClick = {
-                                        try {
-                                            CrashHandler.refreshState(this@MainActivity)
-                                            currentTab = AppTab.CRASH
-                                        } catch (oom: OutOfMemoryError) {
-                                            CrashHandler.logCriticalThrowable(this@MainActivity, "MainActivity.openCrashTab", oom)
-                                        } catch (t: Throwable) {
-                                            CrashHandler.logCriticalThrowable(this@MainActivity, "MainActivity.openCrashTab", t)
-                                        }
-                                    },
-                                    icon = {
-                                        BadgedBox(
-                                            badge = {
-                                                if (hasPendingCrash) {
-                                                    Badge(containerColor = Color(0xFFDC2626))
-                                                }
-                                            }
-                                        ) {
-                                            Icon(Icons.Default.Warning, contentDescription = "Crash")
-                                        }
-                                    },
-                                    label = { Text("Crash") }
                                 )
                             }
                         }
@@ -521,6 +514,121 @@ class MainActivity : FragmentActivity() {
                                 },
                                 modifier = contentModifier
                             )
+                        }
+                    }
+
+                    if (showUserHubSheet) {
+                        ModalBottomSheet(
+                            onDismissRequest = { showUserHubSheet = false }
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.size(52.dp).clip(androidx.compose.foundation.shape.CircleShape),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Person,
+                                                contentDescription = "Foto de usuario",
+                                                modifier = Modifier.size(30.dp),
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Administrador · ${config.serverName}",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp
+                                        )
+                                        Text(
+                                            text = "Carril: ${config.activeLane.label} · Puerto: ${config.bedrockPort} · Estado: ${if (isRunning) "Activo" else "Detenido"}",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                HorizontalDivider()
+                                Text(
+                                    text = "Herramientas y Diagnóstico",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            currentTab = AppTab.LAB
+                                            showUserHubSheet = false
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Science, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Lab")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            currentTab = AppTab.ENGINES
+                                            showUserHubSheet = false
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Motores")
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            currentTab = AppTab.SURVIVAL
+                                            showUserHubSheet = false
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("24/7 y Red")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching { CrashHandler.refreshState(this@MainActivity) }
+                                            currentTab = AppTab.CRASH
+                                            showUserHubSheet = false
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        BadgedBox(
+                                            badge = {
+                                                if (hasPendingCrash) {
+                                                    Badge(containerColor = Color(0xFFDC2626))
+                                                }
+                                            }
+                                        ) {
+                                            Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Crash")
+                                    }
+                                }
+                                Spacer(Modifier.height(12.dp))
+                            }
                         }
                     }
                 }
