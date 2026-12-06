@@ -48,6 +48,38 @@ pub const ITEM_NETHERITE_SWORD: i32 = 743;
 pub const ITEM_NETHERITE_AXE: i32 = 746;
 pub const ITEM_NETHERITE_LEGGINGS: i32 = 750;
 
+// Ola 39: Armor Trims, Decorativos y Loot Tables de Estructuras
+pub const ITEM_PAINTING: i32 = 321;
+pub const ITEM_ENCHANTED_GOLDEN_APPLE: i32 = 466;
+pub const ITEM_WRITTEN_BOOK: i32 = 387;
+pub const ITEM_ITEM_FRAME: i32 = 389;
+pub const ITEM_BANNER: i32 = 446;
+pub const ITEM_GLOW_ITEM_FRAME: i32 = 625;
+pub const ITEM_ECHO_SHARD: i32 = 640;
+pub const ITEM_DISC_FRAGMENT_5: i32 = 641;
+pub const ITEM_DIAMOND_HOE: i32 = 293;
+pub const ITEM_WET_SPONGE: i32 = 19;
+pub const ITEM_GOLD_BLOCK: i32 = 41;
+pub const ITEM_WIND_CHARGE: i32 = 650;
+pub const ITEM_BREEZE_ROD: i32 = 651;
+pub const ITEM_HEAVY_CORE: i32 = 652;
+pub const ITEM_OMINOUS_BOTTLE: i32 = 653;
+
+pub const ITEM_TRIM_WARD: i32 = 760;
+pub const ITEM_TRIM_SILENCE: i32 = 761;
+pub const ITEM_TRIM_FLOW: i32 = 762;
+pub const ITEM_TRIM_BOLT: i32 = 763;
+pub const ITEM_TRIM_SPIRE: i32 = 764;
+pub const ITEM_TRIM_EYE: i32 = 765;
+pub const ITEM_TRIM_VEX: i32 = 766;
+pub const ITEM_TRIM_TIDE: i32 = 767;
+pub const ITEM_TRIM_SNOUT: i32 = 768;
+pub const ITEM_TRIM_RIB: i32 = 769;
+
+pub fn is_armor_trim_template(id: i32) -> bool {
+    (ITEM_TRIM_WARD..=ITEM_TRIM_RIB).contains(&id)
+}
+
 pub const CANONICAL_ITEMS: &[(&str, i32)] = &[
     ("minecraft:iron_pickaxe", ITEM_IRON_PICKAXE),
     ("minecraft:iron_axe", ITEM_IRON_AXE),
@@ -95,6 +127,55 @@ pub const CANONICAL_ITEMS: &[(&str, i32)] = &[
     ("minecraft:netherite_sword", ITEM_NETHERITE_SWORD),
     ("minecraft:netherite_axe", ITEM_NETHERITE_AXE),
     ("minecraft:netherite_leggings", ITEM_NETHERITE_LEGGINGS),
+    ("minecraft:painting", ITEM_PAINTING),
+    (
+        "minecraft:enchanted_golden_apple",
+        ITEM_ENCHANTED_GOLDEN_APPLE,
+    ),
+    ("minecraft:written_book", ITEM_WRITTEN_BOOK),
+    ("minecraft:item_frame", ITEM_ITEM_FRAME),
+    ("minecraft:banner", ITEM_BANNER),
+    ("minecraft:glow_item_frame", ITEM_GLOW_ITEM_FRAME),
+    ("minecraft:echo_shard", ITEM_ECHO_SHARD),
+    ("minecraft:disc_fragment_5", ITEM_DISC_FRAGMENT_5),
+    ("minecraft:diamond_hoe", ITEM_DIAMOND_HOE),
+    ("minecraft:wet_sponge", ITEM_WET_SPONGE),
+    ("minecraft:gold_block", ITEM_GOLD_BLOCK),
+    ("minecraft:wind_charge", ITEM_WIND_CHARGE),
+    ("minecraft:breeze_rod", ITEM_BREEZE_ROD),
+    ("minecraft:heavy_core", ITEM_HEAVY_CORE),
+    ("minecraft:ominous_bottle", ITEM_OMINOUS_BOTTLE),
+    (
+        "minecraft:ward_armor_trim_smithing_template",
+        ITEM_TRIM_WARD,
+    ),
+    (
+        "minecraft:silence_armor_trim_smithing_template",
+        ITEM_TRIM_SILENCE,
+    ),
+    (
+        "minecraft:flow_armor_trim_smithing_template",
+        ITEM_TRIM_FLOW,
+    ),
+    (
+        "minecraft:bolt_armor_trim_smithing_template",
+        ITEM_TRIM_BOLT,
+    ),
+    (
+        "minecraft:spire_armor_trim_smithing_template",
+        ITEM_TRIM_SPIRE,
+    ),
+    ("minecraft:eye_armor_trim_smithing_template", ITEM_TRIM_EYE),
+    ("minecraft:vex_armor_trim_smithing_template", ITEM_TRIM_VEX),
+    (
+        "minecraft:tide_armor_trim_smithing_template",
+        ITEM_TRIM_TIDE,
+    ),
+    (
+        "minecraft:snout_armor_trim_smithing_template",
+        ITEM_TRIM_SNOUT,
+    ),
+    ("minecraft:rib_armor_trim_smithing_template", ITEM_TRIM_RIB),
 ];
 
 #[cfg(test)]

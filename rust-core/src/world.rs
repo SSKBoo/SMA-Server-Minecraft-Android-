@@ -86,6 +86,7 @@ pub enum Biome {
     MangroveSwamp,
     PaleGarden,
     MushroomFields,
+    River,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -127,6 +128,7 @@ impl Biome {
             Self::MangroveSwamp => 190,
             Self::CherryGrove => 192,
             Self::PaleGarden => 193,
+            Self::River => 7,
         }
     }
 }
@@ -146,6 +148,7 @@ pub struct OverworldGenerator {
     pub sand_id: u32,
     pub sandstone_id: u32,
     pub water_id: u32,
+    pub lava_id: u32,
     pub kelp_id: u32,
     pub seagrass_id: u32,
     pub sea_pickle_id: u32,
@@ -189,6 +192,7 @@ impl OverworldGenerator {
             sand_id: 0,
             sandstone_id: 0,
             water_id: 0,
+            lava_id: 0,
             kelp_id: 0,
             seagrass_id: 0,
             sea_pickle_id: 0,
@@ -304,6 +308,11 @@ impl OverworldGenerator {
         self
     }
 
+    pub fn with_lava_aquifer(mut self, lava_id: u32) -> Self {
+        self.lava_id = lava_id;
+        self
+    }
+
     fn hash_2d_u64(seed: i64, x: i32, z: i32) -> u64 {
         let mut h = (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
             ^ (x as i64 as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
@@ -378,6 +387,10 @@ impl OverworldGenerator {
         }
         if (0.24..0.27).contains(&cont) && hum > 0.84 {
             return Biome::MushroomFields;
+        }
+        let weirdness = Self::smooth_noise_scaled(seed ^ 0x5249_5645, x, z, 64.0);
+        if (0.24..=0.78).contains(&cont) && (weirdness - 0.5).abs() < 0.032 {
+            return Biome::River;
         }
         if cont > 0.80 {
             if (0.42..=0.62).contains(&temp) && hum >= 0.45 {
@@ -497,6 +510,7 @@ impl OverworldGenerator {
             Biome::Ocean | Biome::WarmOcean | Biome::ColdOcean | Biome::FrozenOcean => {
                 52 + (n * 5.0).round() as i32
             }
+            Biome::River => 57 + (n * 2.0).round() as i32,
             Biome::Swamp | Biome::MangroveSwamp => 60 + (n * 3.0).round() as i32,
             Biome::Desert | Biome::Savanna | Biome::MushroomFields => 62 + (n * 4.0).round() as i32,
             Biome::Taiga | Biome::Jungle | Biome::PaleGarden => 62 + (n * 6.0).round() as i32,
@@ -709,15 +723,17 @@ impl WorldGenerator for OverworldGenerator {
             if let Some(marine_id) = self.marine_block_at(biome, x, y, z, top) {
                 return marine_id;
             }
-            if biome.is_ocean() && y <= 62 && self.water_id != 0 {
+            if (biome.is_ocean() || biome == Biome::River) && y <= 62 && self.water_id != 0 {
                 return self.water_id;
             }
-            if biome == Biome::Desert || biome.is_ocean() {
+            if biome == Biome::Desert || biome.is_ocean() || biome == Biome::River {
                 return self.air_id;
             }
             self.tree_block_at(x, y, z).unwrap_or(self.air_id)
         } else if y == top {
-            if (biome == Biome::Desert || biome.is_ocean()) && self.sand_id != 0 {
+            if (biome == Biome::Desert || biome.is_ocean() || biome == Biome::River)
+                && self.sand_id != 0
+            {
                 self.sand_id
             } else if biome == Biome::MushroomFields && self.mycelium_id != 0 {
                 self.mycelium_id
@@ -728,6 +744,15 @@ impl WorldGenerator for OverworldGenerator {
             }
         } else {
             if y < top - 3 && self.is_cave(x, y, z) {
+                if y < 0 && !((-16..=16).contains(&x) && (-16..=16).contains(&z)) {
+                    let aq = Self::smooth_noise_scaled(self.seed ^ 0x4151_5549, x, z, 28.0);
+                    if y <= -48 && aq < 0.28 && self.lava_id != 0 {
+                        return self.lava_id;
+                    }
+                    if y <= -16 && aq > 0.72 && self.water_id != 0 {
+                        return self.water_id;
+                    }
+                }
                 return self.air_id;
             }
             if y < top - 4 && self.is_cave(x, y + 1, z) {
@@ -760,7 +785,10 @@ impl WorldGenerator for OverworldGenerator {
         let biome = self.biome_at(x, z);
         let is_desert = biome == Biome::Desert;
         let is_ocean = biome.is_ocean();
-        let top_block = if (is_desert || is_ocean) && self.sand_id != 0 {
+        let is_aquatic = is_ocean || biome == Biome::River;
+        let aq = Self::smooth_noise_scaled(self.seed ^ 0x4151_5549, x, z, 28.0);
+        let in_spawn_safe = (-16..=16).contains(&x) && (-16..=16).contains(&z);
+        let top_block = if (is_desert || is_aquatic) && self.sand_id != 0 {
             self.sand_id
         } else if biome == Biome::MushroomFields && self.mycelium_id != 0 {
             self.mycelium_id
@@ -781,9 +809,9 @@ impl WorldGenerator for OverworldGenerator {
             } else if y > top {
                 if let Some(marine_id) = self.marine_block_at(biome, x, y, z, top) {
                     marine_id
-                } else if is_ocean && y <= 62 && self.water_id != 0 {
+                } else if is_aquatic && y <= 62 && self.water_id != 0 {
                     self.water_id
-                } else if is_desert || is_ocean {
+                } else if is_desert || is_aquatic {
                     self.air_id
                 } else {
                     self.tree_block_at(x, y, z).unwrap_or(self.air_id)
@@ -791,7 +819,17 @@ impl WorldGenerator for OverworldGenerator {
             } else if y == top {
                 top_block
             } else if y < top - 3 && self.is_cave(x, y, z) {
-                self.air_id
+                if y < 0 && !in_spawn_safe {
+                    if y <= -48 && aq < 0.28 && self.lava_id != 0 {
+                        self.lava_id
+                    } else if y <= -16 && aq > 0.72 && self.water_id != 0 {
+                        self.water_id
+                    } else {
+                        self.air_id
+                    }
+                } else {
+                    self.air_id
+                }
             } else if y < top - 4 && self.is_cave(x, y + 1, z) {
                 match Self::cave_biome_at_seed(self.seed, x, y, z) {
                     CaveBiome::LushCaves if self.moss_block_id != 0 => self.moss_block_id,
@@ -1450,5 +1488,40 @@ mod tests {
             }
         }
         assert!(saw_deep_cave, "DeepDark debe tallar cuevas en y <= -8");
+    }
+
+    #[test]
+    fn rivers_and_deep_aquifers_generate_deterministically_preserving_spawn() {
+        let mut gen = OverworldGenerator::new(77777, 0, 7, 1, 2).with_lava_aquifer(11);
+        gen.water_id = 9;
+        gen.sand_id = 12;
+
+        // Spawn (0, 0) remains Plains at y=63
+        assert_eq!(gen.biome_at(0, 0), Biome::Plains);
+        assert_eq!(gen.surface_y(0, 0), 63);
+
+        let mut saw_river = false;
+        let mut saw_water_aquifer = false;
+        let mut saw_lava_aquifer = false;
+        'outer: for x in (-512..=512).step_by(4) {
+            for z in (-512..=512).step_by(4) {
+                if gen.biome_at(x, z) == Biome::River {
+                    saw_river = true;
+                    assert_eq!(gen.base_block(x, 62, z), 9);
+                }
+                if gen.base_block(x, -24, z) == 9 {
+                    saw_water_aquifer = true;
+                }
+                if gen.base_block(x, -52, z) == 11 {
+                    saw_lava_aquifer = true;
+                }
+                if saw_river && saw_water_aquifer && saw_lava_aquifer {
+                    break 'outer;
+                }
+            }
+        }
+        assert!(saw_river, "debe generar ríos continuos");
+        assert!(saw_water_aquifer, "debe generar acuíferos de agua en y < 0");
+        assert!(saw_lava_aquifer, "debe generar acuíferos de lava profundos");
     }
 }

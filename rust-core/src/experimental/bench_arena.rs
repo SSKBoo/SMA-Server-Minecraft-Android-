@@ -84,8 +84,8 @@ mod tests {
 
     #[test]
     fn benchmark_arena_ab_respects_eco_budget() {
-        let report = run_ab_benchmark(10);
-        assert_eq!(report.iterations, 10);
+        let report = run_ab_benchmark(50);
+        assert_eq!(report.iterations, 50);
         assert!(report.eco_ops_executed > 0);
         assert!(report.full_ops_executed > 0);
         assert!(

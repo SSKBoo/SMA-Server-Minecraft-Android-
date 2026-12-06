@@ -533,6 +533,175 @@ pub fn build_canonical_block_pairs() -> Vec<(u32, i32)> {
         );
     }
 
+    // Ola 39: Tuff completo
+    for tuff in [
+        "minecraft:polished_tuff",
+        "minecraft:tuff_bricks",
+        "minecraft:chiseled_tuff",
+        "minecraft:chiseled_tuff_bricks",
+        "minecraft:tuff_wall",
+        "minecraft:polished_tuff_wall",
+        "minecraft:tuff_brick_wall",
+    ] {
+        push_unique(tuff, &[]);
+    }
+    for stair in [
+        "minecraft:polished_tuff_stairs",
+        "minecraft:tuff_brick_stairs",
+        "minecraft:pale_oak_stairs",
+        "minecraft:resin_brick_stairs",
+        "minecraft:bamboo_mosaic_stairs",
+        "minecraft:exposed_cut_copper_stairs",
+        "minecraft:weathered_cut_copper_stairs",
+        "minecraft:oxidized_cut_copper_stairs",
+        "minecraft:waxed_cut_copper_stairs",
+        "minecraft:waxed_exposed_cut_copper_stairs",
+        "minecraft:waxed_weathered_cut_copper_stairs",
+        "minecraft:waxed_oxidized_cut_copper_stairs",
+    ] {
+        for dir in 0..=3i32 {
+            for upside in [0u8, 1u8] {
+                push_unique(
+                    stair,
+                    &[
+                        NbtProp::Int("weirdo_direction", dir),
+                        NbtProp::Byte("upside_down_bit", upside),
+                    ],
+                );
+            }
+        }
+    }
+    for slab in [
+        "minecraft:tuff_slab",
+        "minecraft:polished_tuff_slab",
+        "minecraft:tuff_brick_slab",
+        "minecraft:pale_oak_slab",
+        "minecraft:resin_brick_slab",
+        "minecraft:bamboo_mosaic_slab",
+        "minecraft:cherry_slab",
+        "minecraft:cut_copper_slab",
+        "minecraft:exposed_cut_copper_slab",
+        "minecraft:weathered_cut_copper_slab",
+        "minecraft:oxidized_cut_copper_slab",
+        "minecraft:waxed_cut_copper_slab",
+    ] {
+        for top in [0u8, 1u8] {
+            push_unique(slab, &[NbtProp::Byte("top_slot_bit", top)]);
+        }
+    }
+
+    // Ola 39: Cobre completo (4 oxidaciones x normal/waxed)
+    for ox in ["", "exposed_", "weathered_", "oxidized_"] {
+        for prefix in ["", "waxed_"] {
+            for kind in [
+                "cut_copper",
+                "chiseled_copper",
+                "copper_grate",
+                "copper_door",
+            ] {
+                push_unique(&format!("minecraft:{}{}{}", prefix, ox, kind), &[]);
+            }
+            for open in [0u8, 1u8] {
+                push_unique(
+                    &format!("minecraft:{}{}copper_trapdoor", prefix, ox),
+                    &[NbtProp::Byte("open_bit", open)],
+                );
+            }
+            if !(prefix.is_empty() && ox.is_empty()) {
+                for lit in [0u8, 1u8] {
+                    push_unique(
+                        &format!("minecraft:{}{}copper_bulb", prefix, ox),
+                        &[NbtProp::Byte("lit", lit)],
+                    );
+                }
+            }
+        }
+    }
+
+    // Ola 39: Pale Oak / Pale Garden + Bamboo/Cherry madera completa
+    for name in [
+        "minecraft:pale_oak_wood",
+        "minecraft:stripped_pale_oak_log",
+        "minecraft:stripped_pale_oak_wood",
+        "minecraft:pale_oak_planks",
+        "minecraft:pale_oak_fence",
+        "minecraft:pale_oak_fence_gate",
+        "minecraft:pale_oak_door",
+        "minecraft:pale_oak_trapdoor",
+        "minecraft:pale_oak_sapling",
+        "minecraft:pale_moss_block",
+        "minecraft:pale_moss_carpet",
+        "minecraft:pale_hanging_moss",
+        "minecraft:open_eyeblossom",
+        "minecraft:closed_eyeblossom",
+        "minecraft:resin_block",
+        "minecraft:resin_bricks",
+        "minecraft:chiseled_resin_bricks",
+        "minecraft:resin_brick_wall",
+        "minecraft:bamboo_mosaic",
+        "minecraft:bamboo_fence",
+        "minecraft:bamboo_fence_gate",
+        "minecraft:bamboo_door",
+        "minecraft:bamboo_trapdoor",
+        "minecraft:cherry_wood",
+        "minecraft:stripped_cherry_log",
+        "minecraft:stripped_cherry_wood",
+        "minecraft:cherry_fence",
+        "minecraft:cherry_fence_gate",
+        "minecraft:cherry_door",
+        "minecraft:cherry_trapdoor",
+    ] {
+        push_unique(name, &[]);
+    }
+
+    // Ola 39: 16 colores (banners, glazed_terracotta, concrete, concrete_powder, stained_glass/panes, candles)
+    for color in [
+        "white",
+        "orange",
+        "magenta",
+        "light_blue",
+        "yellow",
+        "lime",
+        "pink",
+        "gray",
+        "light_gray",
+        "cyan",
+        "purple",
+        "blue",
+        "brown",
+        "green",
+        "red",
+        "black",
+    ] {
+        for suffix in [
+            "_banner",
+            "_wall_banner",
+            "_glazed_terracotta",
+            "_terracotta",
+            "_concrete",
+            "_concrete_powder",
+            "_stained_glass",
+            "_stained_glass_pane",
+            "_carpet",
+            "_bed",
+            "_shulker_box",
+        ] {
+            push_unique(&format!("minecraft:{}{}", color, suffix), &[]);
+        }
+        for dir in 0..=3i32 {
+            push_unique(
+                &format!("minecraft:{}_glazed_terracotta", color),
+                &[NbtProp::Int("facing_direction", dir + 2)],
+            );
+        }
+        for lit in [0u8, 1u8] {
+            push_unique(
+                &format!("minecraft:{}_candle", color),
+                &[NbtProp::Byte("lit", lit)],
+            );
+        }
+    }
+
     pairs
 }
 
@@ -547,6 +716,22 @@ mod tests {
         assert!(
             pairs.len() > 500,
             "se esperaban >500 bloques, hay {}",
+            pairs.len()
+        );
+        let mut be_seen = HashSet::new();
+        let mut je_seen = HashSet::new();
+        for &(be, je) in &pairs {
+            assert!(be_seen.insert(be), "hash bedrock duplicado: 0x{:08x}", be);
+            assert!(je_seen.insert(je), "state_id java duplicado: {}", je);
+        }
+    }
+
+    #[test]
+    fn catalog_has_over_900_unique_bidirectional_blocks() {
+        let pairs = build_canonical_block_pairs();
+        assert!(
+            pairs.len() >= 900,
+            "se esperaban >=900 bloques, hay {}",
             pairs.len()
         );
         let mut be_seen = HashSet::new();

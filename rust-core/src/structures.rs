@@ -180,6 +180,7 @@ pub struct GeneratedStructureChunk {
     pub villager_spawns: Vec<(f32, f32, f32)>,
     pub iron_golem_spawns: Vec<(f32, f32, f32)>,
     pub cat_spawns: Vec<(f32, f32, f32)>,
+    pub mob_spawns: Vec<(&'static str, f32, f32, f32)>,
     pub blaze_spawners: Vec<(i32, i32, i32)>,
     pub portal_frames: Vec<(i32, i32, i32)>,
 }
@@ -222,6 +223,72 @@ fn slot(network_id: i32, count: u16) -> InvSlot {
         stack_network_id: 1,
         damage: 0,
         enchants: [None; 3],
+    }
+}
+
+pub fn loot_for_structure_seeded(
+    seed: i64,
+    kind: StructureKind,
+    cpos: (i32, i32, i32),
+) -> Vec<InvSlot> {
+    use crate::item_catalog::*;
+    let mut h = (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (cpos.0 as i64 as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+        ^ (cpos.1 as i64 as u64).wrapping_mul(0x94D0_49BB_1331_11EB)
+        ^ (cpos.2 as i64 as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    h ^= h >> 29;
+    h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+
+    match kind {
+        StructureKind::AncientCity => {
+            let mut swift_book = slot(ITEM_ENCHANTED_BOOK, 1);
+            swift_book.enchants[0] = Some(crate::enchanting::Enchantment {
+                id: crate::enchanting::EnchantId::Unbreaking,
+                level: 3,
+            });
+            let trim = if (h & 1) == 0 {
+                ITEM_TRIM_WARD
+            } else {
+                ITEM_TRIM_SILENCE
+            };
+            vec![
+                slot(ITEM_ECHO_SHARD, 1 + ((h % 3) as u16)),
+                slot(ITEM_DISC_FRAGMENT_5, 1 + (((h >> 4) % 3) as u16)),
+                swift_book,
+                slot(ITEM_ENCHANTED_GOLDEN_APPLE, 1),
+                slot(trim, 1),
+            ]
+        }
+        StructureKind::TrialChambers => {
+            let trim = if (h & 1) == 0 {
+                ITEM_TRIM_FLOW
+            } else {
+                ITEM_TRIM_BOLT
+            };
+            let mut items = vec![
+                slot(ITEM_WIND_CHARGE, 4 + ((h % 9) as u16)),
+                slot(ITEM_BREEZE_ROD, 2 + (((h >> 4) % 3) as u16)),
+                slot(ITEM_OMINOUS_BOTTLE, 1 + (((h >> 8) % 2) as u16)),
+                slot(trim, 1),
+            ];
+            if (h >> 12).is_multiple_of(10) {
+                items.push(slot(ITEM_HEAVY_CORE, 1));
+            }
+            items
+        }
+        StructureKind::WoodlandMansion => vec![
+            slot(ITEM_TOTEM_OF_UNDYING, 1),
+            slot(ITEM_DIAMOND_HOE, 1),
+            slot(ITEM_ENCHANTED_BOOK, 1),
+            slot(ITEM_EMERALD, 6),
+        ],
+        StructureKind::OceanMonument => vec![
+            slot(ITEM_WET_SPONGE, 2 + ((h % 4) as u16)),
+            slot(ITEM_GOLD_BLOCK, 1 + (((h >> 4) % 2) as u16)),
+            slot(ITEM_PRISMARINE_SHARD, 8),
+            slot(ITEM_PRISMARINE_CRYSTALS, 4),
+        ],
+        _ => loot_for_structure(kind),
     }
 }
 
@@ -544,6 +611,8 @@ pub fn generate_structure_for_chunk(
             StructureKind::OceanMonument => {
                 let prismarine = block_state_hash_nbtx_props("minecraft:prismarine", &[]);
                 let gold = block_state_hash_nbtx_props("minecraft:gold_block", &[]);
+                let sponge = block_state_hash_nbtx_props("minecraft:sponge", &[]);
+                let wet_sponge = block_state_hash_nbtx_props("minecraft:wet_sponge", &[]);
                 let chest = block_state_hash_nbtx_props("minecraft:chest", &[]);
                 for dx in 3..=12 {
                     for dz in 3..=12 {
@@ -551,9 +620,18 @@ pub fn generate_structure_for_chunk(
                     }
                 }
                 store.set_block(bx + 7, 49, bz + 7, gold);
+                store.set_block(bx + 5, 49, bz + 5, sponge);
+                store.set_block(bx + 6, 49, bz + 5, wet_sponge);
                 let cpos = (bx + 8, 49, bz + 8);
                 store.set_block(cpos.0, cpos.1, cpos.2, chest);
-                out.loot_chests.push((cpos, loot_for_structure(kind)));
+                out.loot_chests
+                    .push((cpos, loot_for_structure_seeded(seed, kind, cpos)));
+                out.mob_spawns.push((
+                    "minecraft:elder_guardian",
+                    bx as f32 + 7.5,
+                    50.0,
+                    bz as f32 + 7.5,
+                ));
             }
             StructureKind::Shipwreck => {
                 let planks = block_state_hash_nbtx_props("minecraft:oak_planks", &[]);
@@ -605,7 +683,8 @@ pub fn generate_structure_for_chunk(
                 store.set_block(bx + 6, -49, bz + 6, sculk);
                 let cpos = (bx + 8, -49, bz + 8);
                 store.set_block(cpos.0, cpos.1, cpos.2, chest);
-                out.loot_chests.push((cpos, loot_for_structure(kind)));
+                out.loot_chests
+                    .push((cpos, loot_for_structure_seeded(seed, kind, cpos)));
             }
             StructureKind::WoodlandMansion => {
                 let dark_oak = block_state_hash_nbtx_props("minecraft:dark_oak_planks", &[]);
@@ -617,7 +696,18 @@ pub fn generate_structure_for_chunk(
                 }
                 let cpos = (bx + 7, 64, bz + 7);
                 store.set_block(cpos.0, cpos.1, cpos.2, chest);
-                out.loot_chests.push((cpos, loot_for_structure(kind)));
+                out.loot_chests
+                    .push((cpos, loot_for_structure_seeded(seed, kind, cpos)));
+                out.mob_spawns
+                    .push(("minecraft:allay", bx as f32 + 5.5, 64.0, bz as f32 + 5.5));
+                out.mob_spawns.push((
+                    "minecraft:vindicator",
+                    bx as f32 + 9.5,
+                    64.0,
+                    bz as f32 + 9.5,
+                ));
+                out.mob_spawns
+                    .push(("minecraft:evoker", bx as f32 + 11.5, 64.0, bz as f32 + 7.5));
             }
             StructureKind::TrialChambers => {
                 let tuff = block_state_hash_nbtx_props("minecraft:tuff_bricks", &[]);
@@ -633,7 +723,8 @@ pub fn generate_structure_for_chunk(
                 store.set_block(bx + 6, -19, bz + 6, copper);
                 let cpos = (bx + 9, -19, bz + 9);
                 store.set_block(cpos.0, cpos.1, cpos.2, chest);
-                out.loot_chests.push((cpos, loot_for_structure(kind)));
+                out.loot_chests
+                    .push((cpos, loot_for_structure_seeded(seed, kind, cpos)));
             }
         }
     }
@@ -844,5 +935,52 @@ mod tests {
         assert!(!gen.iron_golem_spawns.is_empty());
         assert!(!gen.cat_spawns.is_empty());
         assert!(!gen.loot_chests.is_empty());
+    }
+
+    #[test]
+    fn major_structures_seeded_loot_tables_and_spawns_work() {
+        let mut store = ChunkStore::flat_for_test(0, 1, 2);
+        for (kind, expected_item) in [
+            (
+                StructureKind::AncientCity,
+                crate::item_catalog::ITEM_ECHO_SHARD,
+            ),
+            (
+                StructureKind::TrialChambers,
+                crate::item_catalog::ITEM_WIND_CHARGE,
+            ),
+            (
+                StructureKind::WoodlandMansion,
+                crate::item_catalog::ITEM_TOTEM_OF_UNDYING,
+            ),
+            (
+                StructureKind::OceanMonument,
+                crate::item_catalog::ITEM_WET_SPONGE,
+            ),
+        ] {
+            let loc = locate_nearest_structure(4242, kind, 0, 0);
+            let gen = generate_structure_for_chunk(
+                4242,
+                DimensionId::Overworld,
+                loc.chunk_x,
+                loc.chunk_z,
+                &mut store,
+            );
+            assert!(!gen.loot_chests.is_empty(), "{:?} debe generar cofre", kind);
+            assert!(
+                gen.loot_chests
+                    .iter()
+                    .any(|(_, items)| items.iter().any(|s| s.network_id == expected_item)),
+                "{:?} debe contener item {}",
+                kind,
+                expected_item
+            );
+            if matches!(
+                kind,
+                StructureKind::WoodlandMansion | StructureKind::OceanMonument
+            ) {
+                assert!(!gen.mob_spawns.is_empty(), "{:?} debe spawnear mobs", kind);
+            }
+        }
     }
 }

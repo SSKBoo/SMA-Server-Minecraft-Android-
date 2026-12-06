@@ -1230,10 +1230,13 @@ fn ensure_chunk_structures_generated(dim: crate::dimensions::DimensionId, cx: i3
             }
         }
     }
-    if !generated.villager_spawns.is_empty() {
+    if !generated.villager_spawns.is_empty() || !generated.mob_spawns.is_empty() {
         if let Ok(mut ew) = entity_world().lock() {
             for (vx, vy, vz) in generated.villager_spawns {
                 let _ = ew.spawn_mob("minecraft:villager", vx, vy, vz);
+            }
+            for (kind, mx, my, mz) in generated.mob_spawns {
+                let _ = ew.spawn_mob(kind, mx, my, mz);
             }
         }
     }

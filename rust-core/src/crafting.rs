@@ -491,6 +491,27 @@ pub fn execute_smithing(
     if gear.is_empty() || template.is_empty() || ingot.is_empty() {
         return Err("Faltan materiales en la mesa de herrería".to_string());
     }
+    if crate::item_catalog::is_armor_trim_template(template.network_id) {
+        let is_trim_material = matches!(
+            ingot.network_id,
+            264 | 265 | 266 | 388 | 742 | 351 | 406 // diamond, iron, gold, emerald, netherite, lapis, quartz
+        );
+        if !is_trim_material {
+            return Err("Material de Armor Trim inválido".to_string());
+        }
+        let trimmed = *gear;
+        if template.count <= 1 {
+            *template = crate::inventory::InvSlot::empty();
+        } else {
+            template.count -= 1;
+        }
+        if ingot.count <= 1 {
+            *ingot = crate::inventory::InvSlot::empty();
+        } else {
+            ingot.count -= 1;
+        }
+        return Ok(trimmed);
+    }
     if template.network_id != ITEM_NETHERITE_UPGRADE_TEMPLATE {
         return Err("Se requiere netherite_upgrade_smithing_template".to_string());
     }
