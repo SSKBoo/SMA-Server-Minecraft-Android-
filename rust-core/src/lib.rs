@@ -21,6 +21,7 @@ pub mod drops;
 pub mod effects;
 pub mod enchanting;
 pub mod entities;
+pub mod experimental;
 pub mod falling_blocks;
 pub mod farming;
 pub mod fishing;

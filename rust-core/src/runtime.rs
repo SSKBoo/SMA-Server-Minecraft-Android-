@@ -391,6 +391,20 @@ pub fn metrics_tracker() -> &'static Mutex<crate::metrics::MetricsTracker> {
     METRICS_TRACKER.get_or_init(|| Mutex::new(crate::metrics::MetricsTracker::new()))
 }
 
+pub fn experimental_lab() -> &'static Mutex<crate::experimental::ExperimentalLab> {
+    static EXP_LAB: OnceLock<Mutex<crate::experimental::ExperimentalLab>> = OnceLock::new();
+    EXP_LAB.get_or_init(|| Mutex::new(crate::experimental::ExperimentalLab::default()))
+}
+
+fn active_world_id_for_runtime() -> String {
+    let wb = current_world_base();
+    let fallback = server_config()
+        .lock()
+        .map(|c| c.server_name.clone())
+        .unwrap_or_else(|_| "BedrockDroid".to_string());
+    crate::storage::active_world_id(&wb, &fallback)
+}
+
 pub fn task_scheduler() -> &'static Mutex<crate::scheduler::TaskScheduler> {
     TASK_SCHEDULER.get_or_init(|| {
         let mut s = crate::scheduler::TaskScheduler::new();
@@ -461,6 +475,24 @@ pub fn execute_console_command(cmd: &str) -> String {
             publish_broadcast(build_v2225_set_time_bytes(norm));
             return format!("[Console] Hora ajustada a {}.", norm);
         }
+    }
+    if let Some(rest) = trimmed.strip_prefix("/lab") {
+        let wb = current_world_base();
+        let wid = active_world_id_for_runtime();
+        let hw = current_hardware_profile();
+        return experimental_lab()
+            .lock()
+            .map(|mut lab| {
+                lab.dispatch_lab_command(
+                    &wb,
+                    &wid,
+                    4,
+                    rest,
+                    hw,
+                    crate::experimental::chat_bridge::Lang::Es,
+                )
+            })
+            .unwrap_or_else(|_| "ExperimentalLab ocupado.".to_string());
     }
     if trimmed.eq_ignore_ascii_case("/list") {
         let names: Vec<String> = spawned_players()
@@ -2232,7 +2264,8 @@ fn handle_world_command(message: &str, peer_addr: SocketAddr) -> bool {
         || trimmed.starts_with("/kill")
         || trimmed.starts_with("/summon")
         || trimmed.starts_with("/weather")
-        || trimmed.starts_with("/allowlist");
+        || trimmed.starts_with("/allowlist")
+        || trimmed.starts_with("/lab");
     let req_lvl = crate::config::required_op_level_for_command(trimmed);
     if req_lvl > 0 && peer_op_level(&world_base, peer_addr) < req_lvl {
         send_server_chat(
@@ -2249,6 +2282,26 @@ fn handle_world_command(message: &str, peer_addr: SocketAddr) -> bool {
             peer_addr,
             "Permiso denegado: se requiere operador (ops.json).",
         );
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix("/lab") {
+        let wid = active_world_id_for_runtime();
+        let op_lvl = peer_op_level(&world_base, peer_addr);
+        let hw = current_hardware_profile();
+        let reply = experimental_lab()
+            .lock()
+            .map(|mut lab| {
+                lab.dispatch_lab_command(
+                    &world_base,
+                    &wid,
+                    op_lvl,
+                    rest,
+                    hw,
+                    crate::experimental::chat_bridge::Lang::Es,
+                )
+            })
+            .unwrap_or_else(|_| "ExperimentalLab ocupado.".to_string());
+        send_server_chat(peer_addr, &reply);
         return true;
     }
     if let Some(rest) = trimmed.strip_prefix("/setblock") {

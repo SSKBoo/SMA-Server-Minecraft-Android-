@@ -459,7 +459,7 @@ pub fn required_op_level_for_command(cmd: &str) -> u8 {
         "/kick" | "/ban" | "/pardon" | "/op" | "/deop" | "/whitelist" | "/allowlist" => 3,
         "/gamemode" | "/tp" | "/give" | "/time" | "/weather" | "/summon" | "/effect"
         | "/setblock" | "/fill" | "/enchant" | "/anvil" | "/brew" | "/barter" | "/trade"
-        | "/advancement" | "/scoreboard" | "/locate" | "/function" => 2,
+        | "/advancement" | "/scoreboard" | "/locate" | "/function" | "/lab" => 2,
         _ => 0,
     }
 }
