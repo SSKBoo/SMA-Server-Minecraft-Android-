@@ -30,8 +30,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 class ServerForegroundService : Service() {
@@ -217,7 +215,19 @@ class ServerForegroundService : Service() {
             }
 
             EngineLane.JAVA -> {
-                // Carril Java: SOLO JVM ARM64 en TCP 25565. NO invocar initRuntime ni RakNet/mDNS UDP 19132.
+                // Carril Java: verificar si existe un servidor JVM ARM64 real en el directorio del carril antes de marcar ACTIVO.
+                val javaServerJar = java.io.File(laneDir, "server.jar")
+                if (!javaServerJar.exists()) {
+                    ServerRuntimeState.appendLog(
+                        LogStream.ERR,
+                        "[JVM ARM64] No se encontró server.jar en ${laneDir.absolutePath}; el servidor Java no arrancó."
+                    )
+                    ServerRuntimeState.setRunning(false)
+                    ServerRuntimeState.setLocksAcquired(false)
+                    releaseSurvivalLocks()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val jvmArgs = EngineLaunchPlanner.buildJvmArgs(cfg).joinToString(" ")
                 ServerRuntimeState.appendLog(
                     LogStream.STDOUT,
@@ -426,13 +436,13 @@ class ServerForegroundService : Service() {
     }
 
     private fun shutdownRustBounded() {
-        if (rustRuntimeStarted) {
-            rustRuntimeStarted = false
-            runBlocking {
-                withTimeoutOrNull(3_000L) {
-                    withContext(Dispatchers.IO) {
-                        runCatching { RustCoreBridge.shutdownRuntimeSafe() }
-                    }
+        val hadRuntime = rustRuntimeStarted
+        rustRuntimeStarted = false
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            withTimeoutOrNull(3_000L) {
+                runCatching { RustCoreBridge.unregisterCallbacksSafe() }
+                if (hadRuntime) {
+                    runCatching { RustCoreBridge.shutdownRuntimeSafe() }
                 }
             }
         }

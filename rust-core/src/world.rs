@@ -4,6 +4,24 @@ use std::collections::HashMap;
 pub trait WorldGenerator: Send + Sync {
     /// Devuelve el `block_runtime_id` base en `(x, y, z)` cuando no existe override.
     fn base_block(&self, x: i32, y: i32, z: i32) -> u32;
+
+    /// Clona el generador para construir chunks fuera de locks globales.
+    fn clone_box(&self) -> Box<dyn WorldGenerator>;
+
+    /// ID numérico Bedrock del bioma real en la columna `(x, z)`.
+    fn column_biome(&self, _x: i32, _z: i32) -> i32 {
+        1
+    }
+
+    /// Precálculo por columna `[min_y..=max_y]` en una sola pasada (evita recalcular `surface_y`/`biome_at` por voxel).
+    fn fill_chunk_column(&self, x: i32, z: i32, min_y: i32, max_y: i32, out: &mut [u32]) -> i32 {
+        for (idx, y) in (min_y..=max_y).enumerate() {
+            if idx < out.len() {
+                out[idx] = self.base_block(x, y, z);
+            }
+        }
+        self.column_biome(x, z)
+    }
 }
 
 /// Generador plano de spawn compatible con `build_spawn_chunk_payload_nbtx`:
@@ -37,6 +55,10 @@ impl WorldGenerator for FlatSpawnGenerator {
         } else {
             self.stone_id
         }
+    }
+
+    fn clone_box(&self) -> Box<dyn WorldGenerator> {
+        Box::new(*self)
     }
 }
 
@@ -81,8 +103,35 @@ impl Biome {
             Self::Ocean | Self::WarmOcean | Self::DeepOcean | Self::ColdOcean | Self::FrozenOcean
         )
     }
+
+    pub fn bedrock_id(self) -> i32 {
+        match self {
+            Self::Ocean => 0,
+            Self::Plains => 1,
+            Self::Desert => 2,
+            Self::Mountains => 3,
+            Self::Forest => 4,
+            Self::Taiga => 5,
+            Self::Swamp => 6,
+            Self::FrozenOcean => 10,
+            Self::SnowyPlains => 12,
+            Self::MushroomFields => 14,
+            Self::Jungle => 21,
+            Self::DeepOcean => 24,
+            Self::BirchForest => 27,
+            Self::DarkForest => 29,
+            Self::Savanna => 35,
+            Self::Badlands => 37,
+            Self::WarmOcean => 40,
+            Self::ColdOcean => 46,
+            Self::MangroveSwamp => 190,
+            Self::CherryGrove => 192,
+            Self::PaleGarden => 193,
+        }
+    }
 }
 
+#[derive(Debug, Clone)]
 pub struct OverworldGenerator {
     pub seed: i64,
     pub air_id: u32,
@@ -697,6 +746,70 @@ impl WorldGenerator for OverworldGenerator {
             self.ore_block_at(x, y, z)
         }
     }
+
+    fn clone_box(&self) -> Box<dyn WorldGenerator> {
+        Box::new(self.clone())
+    }
+
+    fn column_biome(&self, x: i32, z: i32) -> i32 {
+        self.biome_at(x, z).bedrock_id()
+    }
+
+    fn fill_chunk_column(&self, x: i32, z: i32, min_y: i32, max_y: i32, out: &mut [u32]) -> i32 {
+        let top = self.surface_y(x, z);
+        let biome = self.biome_at(x, z);
+        let is_desert = biome == Biome::Desert;
+        let is_ocean = biome.is_ocean();
+        let top_block = if (is_desert || is_ocean) && self.sand_id != 0 {
+            self.sand_id
+        } else if biome == Biome::MushroomFields && self.mycelium_id != 0 {
+            self.mycelium_id
+        } else if biome == Biome::MangroveSwamp && self.mud_id != 0 {
+            self.mud_id
+        } else {
+            self.surface_id
+        };
+
+        for (idx, y) in (min_y..=max_y).enumerate() {
+            if idx >= out.len() {
+                break;
+            }
+            out[idx] = if y < -64 {
+                self.air_id
+            } else if y == -64 {
+                self.bedrock_id
+            } else if y > top {
+                if let Some(marine_id) = self.marine_block_at(biome, x, y, z, top) {
+                    marine_id
+                } else if is_ocean && y <= 62 && self.water_id != 0 {
+                    self.water_id
+                } else if is_desert || is_ocean {
+                    self.air_id
+                } else {
+                    self.tree_block_at(x, y, z).unwrap_or(self.air_id)
+                }
+            } else if y == top {
+                top_block
+            } else if y < top - 3 && self.is_cave(x, y, z) {
+                self.air_id
+            } else if y < top - 4 && self.is_cave(x, y + 1, z) {
+                match Self::cave_biome_at_seed(self.seed, x, y, z) {
+                    CaveBiome::LushCaves if self.moss_block_id != 0 => self.moss_block_id,
+                    CaveBiome::DripstoneCaves if self.dripstone_block_id != 0 => {
+                        self.dripstone_block_id
+                    }
+                    CaveBiome::DeepDark if self.sculk_id != 0 => self.sculk_id,
+                    _ if is_desert && y >= top - 3 && self.sandstone_id != 0 => self.sandstone_id,
+                    _ => self.ore_block_at(x, y, z),
+                }
+            } else if is_desert && y >= top - 3 && self.sandstone_id != 0 {
+                self.sandstone_id
+            } else {
+                self.ore_block_at(x, y, z)
+            };
+        }
+        biome.bedrock_id()
+    }
 }
 
 /// Fuente única de verdad para el estado de bloques del mundo (generador base + overrides).
@@ -793,8 +906,275 @@ impl ChunkStore {
     pub fn liquid_layer1_map_mut(&mut self) -> &mut HashMap<(i32, i32, i32), u32> {
         &mut self.liquid_layer1
     }
+}
 
-    /// Serializa un chunk `(cx, cz)` completo (9 subchunks `-4..=4` + biomas + border_blocks=0)
+/// Snapshot ligero de un chunk `(cx, cz)` para construir el payload fuera del Mutex global de `world_store()`.
+pub struct ChunkBuildSnapshot {
+    pub cx: i32,
+    pub cz: i32,
+    pub air_id: u32,
+    pub generator: Box<dyn WorldGenerator>,
+    pub overrides: Vec<((i32, i32, i32), u32)>,
+    pub liquid_layer1: Vec<((i32, i32, i32), u32)>,
+}
+
+impl ChunkBuildSnapshot {
+    pub fn build_chunk_payload_for_dim(&self, biome_fallback: i32, dim_id: i32) -> Vec<u8> {
+        let (sub_start, sub_end, biome_sections) = match dim_id {
+            1 => (0i8, 7i8, 8usize),
+            2 => (0i8, 15i8, 16usize),
+            _ => (-4i8, 19i8, 24usize),
+        };
+        let min_y = i32::from(sub_start) * 16;
+        let max_y = i32::from(sub_end) * 16 + 15;
+        let height = (max_y - min_y + 1) as usize;
+        let base_x = self.cx * 16;
+        let base_z = self.cz * 16;
+
+        // 1. Precálculo único de las 256 columnas (bloque base + bioma real), sin HashMap por voxel.
+        let mut columns = vec![self.air_id; 256 * height];
+        let mut col_biomes = [biome_fallback; 256];
+        for lx in 0..16usize {
+            for lz in 0..16usize {
+                let col_idx = (lx << 4) | lz;
+                let start = col_idx * height;
+                let col_slice = &mut columns[start..start + height];
+                let real_biome = self.generator.fill_chunk_column(
+                    base_x + lx as i32,
+                    base_z + lz as i32,
+                    min_y,
+                    max_y,
+                    col_slice,
+                );
+                col_biomes[col_idx] = if dim_id == 0 {
+                    real_biome
+                } else {
+                    biome_fallback.max(real_biome)
+                };
+            }
+        }
+
+        // 2. Aplicar overrides dispersos de este chunk directamente al buffer precalculado.
+        for &((wx, wy, wz), bid) in &self.overrides {
+            if (min_y..=max_y).contains(&wy) {
+                let lx = (wx - base_x) as usize;
+                let lz = (wz - base_z) as usize;
+                if lx < 16 && lz < 16 {
+                    let col_idx = (lx << 4) | lz;
+                    columns[col_idx * height + (wy - min_y) as usize] =
+                        if bid == 0 { self.air_id } else { bid };
+                }
+            }
+        }
+
+        // Indexar liquid_layer1 por subchunk en O(K) en vez de 4096 lookups por subchunk.
+        let mut sub_liquids: HashMap<i8, Vec<(usize, u32)>> = HashMap::new();
+        for &((wx, wy, wz), lid) in &self.liquid_layer1 {
+            if (min_y..=max_y).contains(&wy) {
+                let lx = (wx - base_x) as usize;
+                let lz = (wz - base_z) as usize;
+                if lx < 16 && lz < 16 {
+                    let sub_y = wy.div_euclid(16) as i8;
+                    let ly = wy.rem_euclid(16) as usize;
+                    let idx = (lx << 8) | (lz << 4) | ly;
+                    sub_liquids.entry(sub_y).or_default().push((idx, lid));
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity(19200);
+        for sub_y in sub_start..=sub_end {
+            let sub_y_offset = (i32::from(sub_y) * 16 - min_y) as usize;
+            let layer1_entries = sub_liquids.get(&sub_y);
+            let has_layer1 = layer1_entries.is_some_and(|v| !v.is_empty());
+
+            out.push(0x09); // SubChunk v9
+            out.push(if has_layer1 { 0x02 } else { 0x01 });
+            out.push(sub_y as u8);
+
+            // Capa 0: bloques desde el buffer precalculado
+            write_subchunk_layer_from_fn(&mut out, |lx, lz, ly| {
+                let col_idx = (lx << 4) | lz;
+                columns[col_idx * height + sub_y_offset + ly]
+            });
+
+            // Capa 1 (waterlogging) solo si hay líquidos en este subchunk
+            if let Some(entries) = layer1_entries {
+                if !entries.is_empty() {
+                    let mut l1 = [self.air_id; 4096];
+                    for &(idx, lid) in entries {
+                        l1[idx] = lid;
+                    }
+                    write_subchunk_layer_from_fn(&mut out, |lx, lz, ly| {
+                        l1[(lx << 8) | (lz << 4) | ly]
+                    });
+                }
+            }
+        }
+
+        // 3. Secciones de bioma reales por columna (0x01 uniforme si todas coinciden, paleta 3D si hay varios biomas).
+        let first_biome = col_biomes[0];
+        let uniform = col_biomes.iter().all(|&b| b == first_biome);
+        if uniform {
+            for _ in 0..biome_sections {
+                out.push(0x01);
+                encode_varuint32(zigzag32(first_biome), &mut out);
+            }
+        } else {
+            let mut b_palette: Vec<i32> = Vec::with_capacity(8);
+            let mut b_map: HashMap<i32, u16> = HashMap::with_capacity(8);
+            let mut col_p_idx = [0u16; 256];
+            for (c_i, &b) in col_biomes.iter().enumerate() {
+                let p_idx = if let Some(&idx) = b_map.get(&b) {
+                    idx
+                } else {
+                    let idx = b_palette.len() as u16;
+                    b_palette.push(b);
+                    b_map.insert(b, idx);
+                    idx
+                };
+                col_p_idx[c_i] = p_idx;
+            }
+            let bpb: u8 = match b_palette.len() {
+                0..=2 => 1,
+                3..=4 => 2,
+                5..=8 => 3,
+                9..=16 => 4,
+                17..=32 => 5,
+                33..=64 => 6,
+                65..=256 => 8,
+                _ => 16,
+            };
+            let blocks_per_word = 32usize / usize::from(bpb);
+            let words_count = 4096usize.div_ceil(blocks_per_word);
+            let mask = (1u32 << bpb) - 1;
+            let mut section_bytes = Vec::with_capacity(1 + words_count * 4 + 32);
+            section_bytes.push((bpb << 1) | 1);
+            let mut indices = [0u16; 4096];
+            for lx in 0..16usize {
+                for lz in 0..16usize {
+                    let p_idx = col_p_idx[(lx << 4) | lz];
+                    let base = (lx << 8) | (lz << 4);
+                    for ly in 0..16usize {
+                        indices[base | ly] = p_idx;
+                    }
+                }
+            }
+            for w in 0..words_count {
+                let mut word = 0u32;
+                let base_i = w * blocks_per_word;
+                for slot in 0..blocks_per_word {
+                    if let Some(&p_idx) = indices.get(base_i + slot) {
+                        word |= (u32::from(p_idx) & mask) << (slot * usize::from(bpb));
+                    }
+                }
+                section_bytes.extend_from_slice(&word.to_le_bytes());
+            }
+            encode_varuint32(zigzag32(b_palette.len() as i32), &mut section_bytes);
+            for &bid in &b_palette {
+                encode_varuint32(zigzag32(bid), &mut section_bytes);
+            }
+            for _ in 0..biome_sections {
+                out.extend_from_slice(&section_bytes);
+            }
+        }
+        out.push(0x00); // border_blocks = 0
+        out
+    }
+}
+
+fn write_subchunk_layer_from_fn<F>(out: &mut Vec<u8>, mut get_id: F)
+where
+    F: FnMut(usize, usize, usize) -> u32,
+{
+    let mut palette: Vec<u32> = Vec::with_capacity(8);
+    let mut palette_map: HashMap<u32, u16> = HashMap::with_capacity(8);
+    let mut indices = [0u16; 4096];
+
+    for lx in 0..16usize {
+        for lz in 0..16usize {
+            for ly in 0..16usize {
+                let id = get_id(lx, lz, ly);
+                let p_idx = if let Some(&idx) = palette_map.get(&id) {
+                    idx
+                } else {
+                    let idx = palette.len() as u16;
+                    palette.push(id);
+                    palette_map.insert(id, idx);
+                    idx
+                };
+                indices[(lx << 8) | (lz << 4) | ly] = p_idx;
+            }
+        }
+    }
+
+    let bits_per_block: u8 = match palette.len() {
+        0..=2 => 1,
+        3..=4 => 2,
+        5..=8 => 3,
+        9..=16 => 4,
+        17..=32 => 5,
+        33..=64 => 6,
+        65..=256 => 8,
+        _ => 16,
+    };
+    let blocks_per_word = 32usize / usize::from(bits_per_block);
+    let words_count = 4096usize.div_ceil(blocks_per_word);
+
+    out.push((bits_per_block << 1) | 1);
+
+    let mask = if bits_per_block >= 32 {
+        u32::MAX
+    } else {
+        (1u32 << bits_per_block) - 1
+    };
+    for w in 0..words_count {
+        let mut word = 0u32;
+        let base_i = w * blocks_per_word;
+        for slot in 0..blocks_per_word {
+            if let Some(&p_idx) = indices.get(base_i + slot) {
+                word |= (u32::from(p_idx) & mask) << (slot * usize::from(bits_per_block));
+            }
+        }
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+
+    encode_varuint32(zigzag32(palette.len() as i32), out);
+    for &pid in &palette {
+        encode_varuint32(zigzag32(pid as i32), out);
+    }
+}
+
+impl ChunkStore {
+    /// Captura un snapshot ligero del chunk `(cx, cz)` para construir su payload fuera del lock global.
+    pub fn snapshot_chunk_build(&self, cx: i32, cz: i32) -> ChunkBuildSnapshot {
+        let min_x = cx * 16;
+        let max_x = min_x + 15;
+        let min_z = cz * 16;
+        let max_z = min_z + 15;
+        let overrides = self
+            .overrides
+            .iter()
+            .filter(|(&(x, _, z), _)| (min_x..=max_x).contains(&x) && (min_z..=max_z).contains(&z))
+            .map(|(&pos, &id)| (pos, id))
+            .collect();
+        let liquid_layer1 = self
+            .liquid_layer1
+            .iter()
+            .filter(|(&(x, _, z), _)| (min_x..=max_x).contains(&x) && (min_z..=max_z).contains(&z))
+            .map(|(&pos, &id)| (pos, id))
+            .collect();
+        ChunkBuildSnapshot {
+            cx,
+            cz,
+            air_id: self.air_id,
+            generator: self.generator.clone_box(),
+            overrides,
+            liquid_layer1,
+        }
+    }
+
+    /// Serializa un chunk `(cx, cz)` completo (subchunks + biomas reales + border_blocks=0)
     /// directamente desde `ChunkStore` (generador + overrides).
     pub fn build_chunk_payload(&self, cx: i32, cz: i32, biome_id: i32) -> Vec<u8> {
         self.build_chunk_payload_for_dim(cx, cz, biome_id, 0)
@@ -807,125 +1187,8 @@ impl ChunkStore {
         biome_id: i32,
         dim_id: i32,
     ) -> Vec<u8> {
-        let (sub_start, sub_end, biome_sections) = match dim_id {
-            1 => (0i8, 7i8, 8usize),
-            2 => (0i8, 15i8, 16usize),
-            _ => (-4i8, 19i8, 24usize),
-        };
-        let mut out = Vec::with_capacity(19200);
-        let base_x = cx * 16;
-        let base_z = cz * 16;
-
-        for sub_y in sub_start..=sub_end {
-            let base_y = (sub_y as i32) * 16;
-            let mut has_layer1 = false;
-            if !self.liquid_layer1.is_empty() {
-                for lx in 0..16i32 {
-                    for lz in 0..16i32 {
-                        for ly in 0..16i32 {
-                            if self.liquid_layer1.contains_key(&(
-                                base_x + lx,
-                                base_y + ly,
-                                base_z + lz,
-                            )) {
-                                has_layer1 = true;
-                                break;
-                            }
-                        }
-                        if has_layer1 {
-                            break;
-                        }
-                    }
-                    if has_layer1 {
-                        break;
-                    }
-                }
-            }
-
-            out.push(0x09); // SubChunk v9
-            out.push(if has_layer1 { 0x02 } else { 0x01 }); // 1 o 2 capas (waterlogging)
-            out.push(sub_y as u8);
-
-            let write_layer = |out: &mut Vec<u8>, use_layer1: bool| {
-                let mut palette: Vec<u32> = Vec::with_capacity(8);
-                let mut palette_map: HashMap<u32, u16> = HashMap::with_capacity(8);
-                let mut indices = [0u16; 4096];
-
-                for lx in 0..16i32 {
-                    for lz in 0..16i32 {
-                        for ly in 0..16i32 {
-                            let id = if use_layer1 {
-                                self.liquid_layer1
-                                    .get(&(base_x + lx, base_y + ly, base_z + lz))
-                                    .copied()
-                                    .unwrap_or(self.air_id)
-                            } else {
-                                self.get_block(base_x + lx, base_y + ly, base_z + lz)
-                            };
-                            let p_idx = if let Some(&idx) = palette_map.get(&id) {
-                                idx
-                            } else {
-                                let idx = palette.len() as u16;
-                                palette.push(id);
-                                palette_map.insert(id, idx);
-                                idx
-                            };
-                            let idx = ((lx as usize) << 8) | ((lz as usize) << 4) | (ly as usize);
-                            indices[idx] = p_idx;
-                        }
-                    }
-                }
-
-                let bits_per_block: u8 = match palette.len() {
-                    0..=2 => 1,
-                    3..=4 => 2,
-                    5..=8 => 3,
-                    9..=16 => 4,
-                    17..=32 => 5,
-                    33..=64 => 6,
-                    65..=256 => 8,
-                    _ => 16,
-                };
-                let blocks_per_word = 32usize / (bits_per_block as usize);
-                let words_count = 4096usize.div_ceil(blocks_per_word);
-
-                out.push((bits_per_block << 1) | 1); // network Little-Endian
-
-                let mask = if bits_per_block >= 32 {
-                    u32::MAX
-                } else {
-                    (1u32 << bits_per_block) - 1
-                };
-                for w in 0..words_count {
-                    let mut word = 0u32;
-                    let base_i = w * blocks_per_word;
-                    for slot in 0..blocks_per_word {
-                        if let Some(&p_idx) = indices.get(base_i + slot) {
-                            word |= (u32::from(p_idx) & mask) << (slot * (bits_per_block as usize));
-                        }
-                    }
-                    out.extend_from_slice(&word.to_le_bytes());
-                }
-
-                encode_varuint32(zigzag32(palette.len() as i32), out);
-                for &pid in &palette {
-                    encode_varuint32(zigzag32(pid as i32), out);
-                }
-            };
-
-            write_layer(&mut out, false);
-            if has_layer1 {
-                write_layer(&mut out, true);
-            }
-        }
-
-        // Secciones de bioma por dimensión + border_blocks = 0.
-        for _ in 0..biome_sections {
-            out.push(0x01);
-            encode_varuint32(zigzag32(biome_id), &mut out);
-        }
-        out.push(0x00);
-        out
+        self.snapshot_chunk_build(cx, cz)
+            .build_chunk_payload_for_dim(biome_id, dim_id)
     }
 }
 

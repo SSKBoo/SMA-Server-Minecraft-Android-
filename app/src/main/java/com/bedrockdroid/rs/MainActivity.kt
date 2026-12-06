@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
@@ -45,6 +46,7 @@ import com.bedrockdroid.rs.ui.EnginesScreen
 import com.bedrockdroid.rs.ui.PanelScreen
 import com.bedrockdroid.rs.ui.SettingsScreen
 import com.bedrockdroid.rs.ui.SurvivalNetworkScreen
+import com.bedrockdroid.rs.ui.WorldsAdminScreen
 import com.bedrockdroid.rs.ui.theme.MinecraftThemeKind
 import com.bedrockdroid.rs.ui.theme.MinecraftThemePrefs
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +57,7 @@ import java.io.File
 private enum class AppTab(val label: String) {
     CONSOLE("Consola"),
     PANEL("Panel"),
+    WORLDS("Mundos"),
     ENGINES("Motores"),
     SURVIVAL("24/7 y Red"),
     SETTINGS("Ajustes"),
@@ -277,6 +280,12 @@ class MainActivity : FragmentActivity() {
                                     label = { Text("Panel") }
                                 )
                                 NavigationBarItem(
+                                    selected = currentTab == AppTab.WORLDS,
+                                    onClick = { currentTab = AppTab.WORLDS },
+                                    icon = { Icon(Icons.Default.Public, contentDescription = null) },
+                                    label = { Text("Mundos") }
+                                )
+                                NavigationBarItem(
                                     selected = currentTab == AppTab.ENGINES,
                                     onClick = { currentTab = AppTab.ENGINES },
                                     icon = { Icon(Icons.Default.Build, contentDescription = null) },
@@ -333,6 +342,11 @@ class MainActivity : FragmentActivity() {
                                     selectedTheme = k
                                     MinecraftThemePrefs.save(this@MainActivity, k)
                                 },
+                                modifier = contentModifier
+                            )
+                            AppTab.WORLDS -> WorldsAdminScreen(
+                                config = config,
+                                hardwareReport = hardwareReport,
                                 modifier = contentModifier
                             )
                             AppTab.CONSOLE -> ConsoleScreen(

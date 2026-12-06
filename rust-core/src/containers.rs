@@ -14,6 +14,8 @@ pub struct SerSlot {
     pub count: u16,
     pub block_runtime_id: i32,
     #[serde(default)]
+    pub stack_network_id: i32,
+    #[serde(default)]
     pub damage: u16,
     #[serde(default)]
     pub enchants: Vec<(u8, u8)>,
@@ -25,6 +27,7 @@ impl From<InvSlot> for SerSlot {
             network_id: s.network_id,
             count: s.count,
             block_runtime_id: s.block_runtime_id,
+            stack_network_id: s.stack_network_id,
             damage: s.damage,
             enchants: s
                 .enchants
@@ -48,7 +51,7 @@ impl From<SerSlot> for InvSlot {
             network_id: s.network_id,
             count: s.count,
             block_runtime_id: s.block_runtime_id,
-            stack_network_id: 0,
+            stack_network_id: s.stack_network_id,
             damage: s.damage,
             enchants,
         }
@@ -64,9 +67,17 @@ pub struct FurnaceState {
 }
 
 type BlockPos = (i32, i32, i32);
+type DimBlockPos = (i32, i32, i32, i32);
 type FurnaceDiskEntry = (BlockPos, Vec<SerSlot>, i32, i32, i32);
+type DimFurnaceDiskEntry = (DimBlockPos, Vec<SerSlot>, i32, i32, i32);
 type BrewingStandDiskEntry = (BlockPos, Vec<SerSlot>, SerSlot, SerSlot, u8, u16);
+type DimBrewingStandDiskEntry = (DimBlockPos, Vec<SerSlot>, SerSlot, SerSlot, u8, u16);
 pub type FurnaceTickUpdate = (BlockPos, i32, i32, i32);
+
+#[inline]
+fn dim_key(dim: crate::dimensions::DimensionId, pos: BlockPos) -> DimBlockPos {
+    (dim.as_i32(), pos.0, pos.1, pos.2)
+}
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 struct ContainersDisk {
@@ -85,6 +96,20 @@ struct ContainersDisk {
     #[serde(default)]
     shulker_boxes: Vec<(BlockPos, Vec<SerSlot>)>,
     #[serde(default)]
+    dim_chests: Vec<(DimBlockPos, Vec<SerSlot>)>,
+    #[serde(default)]
+    dim_furnaces: Vec<DimFurnaceDiskEntry>,
+    #[serde(default)]
+    dim_hoppers: Vec<(DimBlockPos, Vec<SerSlot>)>,
+    #[serde(default)]
+    dim_dispensers: Vec<(DimBlockPos, Vec<SerSlot>)>,
+    #[serde(default)]
+    dim_brewing_stands: Vec<DimBrewingStandDiskEntry>,
+    #[serde(default)]
+    dim_barrels: Vec<(DimBlockPos, Vec<SerSlot>)>,
+    #[serde(default)]
+    dim_shulker_boxes: Vec<(DimBlockPos, Vec<SerSlot>)>,
+    #[serde(default)]
     shulker_item_payloads: Vec<(i32, Vec<SerSlot>)>,
     #[serde(default)]
     next_shulker_payload_id: i32,
@@ -98,13 +123,13 @@ pub fn is_shulker_box_item(network_id: i32) -> bool {
 
 #[derive(Debug, Default)]
 pub struct ContainerStore {
-    chests: HashMap<(i32, i32, i32), [InvSlot; CHEST_SLOTS]>,
-    furnaces: HashMap<(i32, i32, i32), FurnaceState>,
-    hoppers: HashMap<(i32, i32, i32), [InvSlot; 5]>,
-    dispensers: HashMap<(i32, i32, i32), [InvSlot; 9]>,
-    brewing_stands: HashMap<(i32, i32, i32), crate::brewing::BrewingStandState>,
-    barrels: HashMap<(i32, i32, i32), [InvSlot; CHEST_SLOTS]>,
-    shulker_boxes: HashMap<(i32, i32, i32), [InvSlot; CHEST_SLOTS]>,
+    chests: HashMap<DimBlockPos, [InvSlot; CHEST_SLOTS]>,
+    furnaces: HashMap<DimBlockPos, FurnaceState>,
+    hoppers: HashMap<DimBlockPos, [InvSlot; 5]>,
+    dispensers: HashMap<DimBlockPos, [InvSlot; 9]>,
+    brewing_stands: HashMap<DimBlockPos, crate::brewing::BrewingStandState>,
+    barrels: HashMap<DimBlockPos, [InvSlot; CHEST_SLOTS]>,
+    shulker_boxes: HashMap<DimBlockPos, [InvSlot; CHEST_SLOTS]>,
     shulker_item_payloads: HashMap<i32, [InvSlot; CHEST_SLOTS]>,
     next_shulker_payload_id: i32,
 }
@@ -174,76 +199,157 @@ impl ContainerStore {
         }
     }
 
+    pub fn brewing_stand_mut_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> &mut crate::brewing::BrewingStandState {
+        let key = dim_key(dim, pos);
+        if !self.brewing_stands.contains_key(&key) {
+            self.evict_if_full();
+        }
+        self.brewing_stands.entry(key).or_default()
+    }
+
     pub fn brewing_stand_mut(
         &mut self,
         pos: (i32, i32, i32),
     ) -> &mut crate::brewing::BrewingStandState {
-        if !self.brewing_stands.contains_key(&pos) {
-            self.evict_if_full();
-        }
-        self.brewing_stands.entry(pos).or_default()
+        self.brewing_stand_mut_in_dim(crate::dimensions::DimensionId::Overworld, pos)
     }
 
-    pub fn chest_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; CHEST_SLOTS] {
-        if !self.chests.contains_key(&pos) {
+    pub fn chest_mut_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> &mut [InvSlot; CHEST_SLOTS] {
+        let key = dim_key(dim, pos);
+        if !self.chests.contains_key(&key) {
             self.evict_if_full();
         }
         self.chests
-            .entry(pos)
+            .entry(key)
             .or_insert_with(|| [InvSlot::empty(); CHEST_SLOTS])
     }
 
+    pub fn chest_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; CHEST_SLOTS] {
+        self.chest_mut_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
+    pub fn chest_in_dim(
+        &self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> Option<&[InvSlot; CHEST_SLOTS]> {
+        self.chests.get(&dim_key(dim, pos))
+    }
+
     pub fn chest(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; CHEST_SLOTS]> {
-        self.chests.get(&pos)
+        self.chest_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
+    pub fn furnace_mut_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> &mut FurnaceState {
+        let key = dim_key(dim, pos);
+        if !self.furnaces.contains_key(&key) {
+            self.evict_if_full();
+        }
+        self.furnaces.entry(key).or_default()
     }
 
     pub fn furnace_mut(&mut self, pos: (i32, i32, i32)) -> &mut FurnaceState {
-        if !self.furnaces.contains_key(&pos) {
-            self.evict_if_full();
-        }
-        self.furnaces.entry(pos).or_default()
+        self.furnace_mut_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
+    pub fn furnace_in_dim(
+        &self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> Option<&FurnaceState> {
+        self.furnaces.get(&dim_key(dim, pos))
     }
 
     pub fn furnace(&self, pos: (i32, i32, i32)) -> Option<&FurnaceState> {
-        self.furnaces.get(&pos)
+        self.furnace_in_dim(crate::dimensions::DimensionId::Overworld, pos)
     }
 
-    pub fn hopper_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; 5] {
-        if !self.hoppers.contains_key(&pos) {
+    pub fn hopper_mut_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> &mut [InvSlot; 5] {
+        let key = dim_key(dim, pos);
+        if !self.hoppers.contains_key(&key) {
             self.evict_if_full();
         }
         self.hoppers
-            .entry(pos)
+            .entry(key)
             .or_insert_with(|| [InvSlot::empty(); 5])
     }
 
-    pub fn hopper(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; 5]> {
-        self.hoppers.get(&pos)
+    pub fn hopper_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; 5] {
+        self.hopper_mut_in_dim(crate::dimensions::DimensionId::Overworld, pos)
     }
 
-    pub fn dispenser_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; 9] {
-        if !self.dispensers.contains_key(&pos) {
+    pub fn hopper_in_dim(
+        &self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> Option<&[InvSlot; 5]> {
+        self.hoppers.get(&dim_key(dim, pos))
+    }
+
+    pub fn hopper(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; 5]> {
+        self.hopper_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
+    pub fn dispenser_mut_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> &mut [InvSlot; 9] {
+        let key = dim_key(dim, pos);
+        if !self.dispensers.contains_key(&key) {
             self.evict_if_full();
         }
         self.dispensers
-            .entry(pos)
+            .entry(key)
             .or_insert_with(|| [InvSlot::empty(); 9])
     }
 
-    pub fn dispenser(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; 9]> {
-        self.dispensers.get(&pos)
+    pub fn dispenser_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; 9] {
+        self.dispenser_mut_in_dim(crate::dimensions::DimensionId::Overworld, pos)
     }
 
-    /// Calcula el ratio de llenado (`0.0..=1.0`) de cualquier contenedor en `pos` para el Comparador.
-    pub fn fill_ratio_at(&self, pos: (i32, i32, i32)) -> Option<f32> {
-        let slots: &[InvSlot] = if let Some(c) = self.chests.get(&pos) {
+    pub fn dispenser_in_dim(
+        &self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> Option<&[InvSlot; 9]> {
+        self.dispensers.get(&dim_key(dim, pos))
+    }
+
+    pub fn dispenser(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; 9]> {
+        self.dispenser_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
+    pub fn fill_ratio_at_in_dim(
+        &self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> Option<f32> {
+        let key = dim_key(dim, pos);
+        let slots: &[InvSlot] = if let Some(c) = self.chests.get(&key) {
             c
-        } else if let Some(f) = self.furnaces.get(&pos) {
+        } else if let Some(f) = self.furnaces.get(&key) {
             &f.slots
-        } else if let Some(h) = self.hoppers.get(&pos) {
+        } else if let Some(h) = self.hoppers.get(&key) {
             h
         } else {
-            self.dispensers.get(&pos)?
+            self.dispensers.get(&key)?
         };
         let total_slots = slots.len().max(1) as f32;
         let sum: f32 = slots
@@ -254,16 +360,26 @@ impl ContainerStore {
         Some((sum / total_slots).clamp(0.0, 1.0))
     }
 
-    /// Inserta 1 unidad de `item` en el contenedor en `pos` (chest/hopper/dispenser) si hay espacio.
-    pub fn insert_one_into(&mut self, pos: (i32, i32, i32), item: InvSlot) -> bool {
+    /// Calcula el ratio de llenado (`0.0..=1.0`) de cualquier contenedor en `pos` para el Comparador.
+    pub fn fill_ratio_at(&self, pos: (i32, i32, i32)) -> Option<f32> {
+        self.fill_ratio_at_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
+    pub fn insert_one_into_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+        item: InvSlot,
+    ) -> bool {
         if item.is_empty() {
             return false;
         }
-        let slots: &mut [InvSlot] = if let Some(c) = self.chests.get_mut(&pos) {
+        let key = dim_key(dim, pos);
+        let slots: &mut [InvSlot] = if let Some(c) = self.chests.get_mut(&key) {
             c
-        } else if let Some(h) = self.hoppers.get_mut(&pos) {
+        } else if let Some(h) = self.hoppers.get_mut(&key) {
             h
-        } else if let Some(d) = self.dispensers.get_mut(&pos) {
+        } else if let Some(d) = self.dispensers.get_mut(&key) {
             d
         } else {
             return false;
@@ -294,16 +410,25 @@ impl ContainerStore {
         false
     }
 
-    /// Extrae 1 unidad del primer slot no vacío del contenedor en `pos` (hornos desde `slots[2]`).
-    pub fn take_one_from(&mut self, pos: (i32, i32, i32)) -> Option<InvSlot> {
-        let slots: &mut [InvSlot] = if let Some(c) = self.chests.get_mut(&pos) {
+    /// Inserta 1 unidad de `item` en el contenedor en `pos` (chest/hopper/dispenser) si hay espacio.
+    pub fn insert_one_into(&mut self, pos: (i32, i32, i32), item: InvSlot) -> bool {
+        self.insert_one_into_in_dim(crate::dimensions::DimensionId::Overworld, pos, item)
+    }
+
+    pub fn take_one_from_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> Option<InvSlot> {
+        let key = dim_key(dim, pos);
+        let slots: &mut [InvSlot] = if let Some(c) = self.chests.get_mut(&key) {
             c
-        } else if let Some(h) = self.hoppers.get_mut(&pos) {
+        } else if let Some(h) = self.hoppers.get_mut(&key) {
             h
-        } else if let Some(d) = self.dispensers.get_mut(&pos) {
+        } else if let Some(d) = self.dispensers.get_mut(&key) {
             d
         } else {
-            &mut self.furnaces.get_mut(&pos)?.slots[2..3]
+            &mut self.furnaces.get_mut(&key)?.slots[2..3]
         };
         for s in slots.iter_mut() {
             if !s.is_empty() {
@@ -319,38 +444,47 @@ impl ContainerStore {
         None
     }
 
-    /// Elimina el contenedor en `pos` (p.ej. al romper el bloque) y devuelve todos los ítems no vacíos para dropear.
-    pub fn take_all_items_at(&mut self, pos: (i32, i32, i32)) -> Vec<InvSlot> {
+    /// Extrae 1 unidad del primer slot no vacío del contenedor en `pos` (hornos desde `slots[2]`).
+    pub fn take_one_from(&mut self, pos: (i32, i32, i32)) -> Option<InvSlot> {
+        self.take_one_from_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
+    pub fn take_all_items_at_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> Vec<InvSlot> {
+        let key = dim_key(dim, pos);
         let mut out = Vec::new();
-        if let Some(slots) = self.chests.remove(&pos) {
+        if let Some(slots) = self.chests.remove(&key) {
             for s in slots {
                 if !s.is_empty() {
                     out.push(s);
                 }
             }
         }
-        if let Some(f) = self.furnaces.remove(&pos) {
+        if let Some(f) = self.furnaces.remove(&key) {
             for s in f.slots {
                 if !s.is_empty() {
                     out.push(s);
                 }
             }
         }
-        if let Some(slots) = self.hoppers.remove(&pos) {
+        if let Some(slots) = self.hoppers.remove(&key) {
             for s in slots {
                 if !s.is_empty() {
                     out.push(s);
                 }
             }
         }
-        if let Some(slots) = self.dispensers.remove(&pos) {
+        if let Some(slots) = self.dispensers.remove(&key) {
             for s in slots {
                 if !s.is_empty() {
                     out.push(s);
                 }
             }
         }
-        if let Some(bs) = self.brewing_stands.remove(&pos) {
+        if let Some(bs) = self.brewing_stands.remove(&key) {
             for s in bs.bottles {
                 if !s.is_empty() {
                     out.push(s);
@@ -366,12 +500,17 @@ impl ContainerStore {
         out
     }
 
+    /// Elimina el contenedor en `pos` (p.ej. al romper el bloque) y devuelve todos los ítems no vacíos para dropear.
+    pub fn take_all_items_at(&mut self, pos: (i32, i32, i32)) -> Vec<InvSlot> {
+        self.take_all_items_at_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
     /// Avanza 1 tick todos los soportes de pociones activos. Devuelve las posiciones que completaron destilación.
     pub fn tick_brewing_stands(&mut self) -> Vec<BlockPos> {
         let mut completed = Vec::new();
-        for (&pos, stand) in self.brewing_stands.iter_mut() {
+        for (&(_dim, x, y, z), stand) in self.brewing_stands.iter_mut() {
             if stand.tick() {
-                completed.push(pos);
+                completed.push((x, y, z));
             }
         }
         completed
@@ -380,7 +519,7 @@ impl ContainerStore {
     /// Avanza 1 tick (20 TPS) todos los hornos activos. Devuelve actualizaciones `(pos, cook_time, burn_time, burn_duration)`.
     pub fn tick_furnaces(&mut self) -> Vec<FurnaceTickUpdate> {
         let mut updates = Vec::new();
-        for (&pos, f) in self.furnaces.iter_mut() {
+        for (&(_dim, x, y, z), f) in self.furnaces.iter_mut() {
             let mut changed = false;
             if f.burn_time > 0 {
                 f.burn_time -= 1;
@@ -437,7 +576,7 @@ impl ContainerStore {
             }
 
             if changed {
-                updates.push((pos, f.cook_time, f.burn_time, f.burn_duration));
+                updates.push(((x, y, z), f.cook_time, f.burn_time, f.burn_duration));
             }
         }
         updates
@@ -452,14 +591,21 @@ impl ContainerStore {
             chests: self
                 .chests
                 .iter()
-                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .filter(|(&(dim, _, _, _), _)| dim == 0)
+                .map(|(&(_, x, y, z), slots)| {
+                    (
+                        (x, y, z),
+                        slots.iter().copied().map(SerSlot::from).collect(),
+                    )
+                })
                 .collect(),
             furnaces: self
                 .furnaces
                 .iter()
-                .map(|(&pos, f)| {
+                .filter(|(&(dim, _, _, _), _)| dim == 0)
+                .map(|(&(_, x, y, z), f)| {
                     (
-                        pos,
+                        (x, y, z),
                         f.slots.iter().copied().map(SerSlot::from).collect(),
                         f.cook_time,
                         f.burn_time,
@@ -470,19 +616,32 @@ impl ContainerStore {
             hoppers: self
                 .hoppers
                 .iter()
-                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .filter(|(&(dim, _, _, _), _)| dim == 0)
+                .map(|(&(_, x, y, z), slots)| {
+                    (
+                        (x, y, z),
+                        slots.iter().copied().map(SerSlot::from).collect(),
+                    )
+                })
                 .collect(),
             dispensers: self
                 .dispensers
                 .iter()
-                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .filter(|(&(dim, _, _, _), _)| dim == 0)
+                .map(|(&(_, x, y, z), slots)| {
+                    (
+                        (x, y, z),
+                        slots.iter().copied().map(SerSlot::from).collect(),
+                    )
+                })
                 .collect(),
             brewing_stands: self
                 .brewing_stands
                 .iter()
-                .map(|(&pos, bs)| {
+                .filter(|(&(dim, _, _, _), _)| dim == 0)
+                .map(|(&(_, x, y, z), bs)| {
                     (
-                        pos,
+                        (x, y, z),
                         bs.bottles.iter().copied().map(SerSlot::from).collect(),
                         SerSlot::from(bs.ingredient),
                         SerSlot::from(bs.fuel),
@@ -494,11 +653,82 @@ impl ContainerStore {
             barrels: self
                 .barrels
                 .iter()
-                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .filter(|(&(dim, _, _, _), _)| dim == 0)
+                .map(|(&(_, x, y, z), slots)| {
+                    (
+                        (x, y, z),
+                        slots.iter().copied().map(SerSlot::from).collect(),
+                    )
+                })
                 .collect(),
             shulker_boxes: self
                 .shulker_boxes
                 .iter()
+                .filter(|(&(dim, _, _, _), _)| dim == 0)
+                .map(|(&(_, x, y, z), slots)| {
+                    (
+                        (x, y, z),
+                        slots.iter().copied().map(SerSlot::from).collect(),
+                    )
+                })
+                .collect(),
+            dim_chests: self
+                .chests
+                .iter()
+                .filter(|(&(dim, _, _, _), _)| dim != 0)
+                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .collect(),
+            dim_furnaces: self
+                .furnaces
+                .iter()
+                .filter(|(&(dim, _, _, _), _)| dim != 0)
+                .map(|(&pos, f)| {
+                    (
+                        pos,
+                        f.slots.iter().copied().map(SerSlot::from).collect(),
+                        f.cook_time,
+                        f.burn_time,
+                        f.burn_duration,
+                    )
+                })
+                .collect(),
+            dim_hoppers: self
+                .hoppers
+                .iter()
+                .filter(|(&(dim, _, _, _), _)| dim != 0)
+                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .collect(),
+            dim_dispensers: self
+                .dispensers
+                .iter()
+                .filter(|(&(dim, _, _, _), _)| dim != 0)
+                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .collect(),
+            dim_brewing_stands: self
+                .brewing_stands
+                .iter()
+                .filter(|(&(dim, _, _, _), _)| dim != 0)
+                .map(|(&pos, bs)| {
+                    (
+                        pos,
+                        bs.bottles.iter().copied().map(SerSlot::from).collect(),
+                        SerSlot::from(bs.ingredient),
+                        SerSlot::from(bs.fuel),
+                        bs.fuel_charges,
+                        bs.brew_time,
+                    )
+                })
+                .collect(),
+            dim_barrels: self
+                .barrels
+                .iter()
+                .filter(|(&(dim, _, _, _), _)| dim != 0)
+                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .collect(),
+            dim_shulker_boxes: self
+                .shulker_boxes
+                .iter()
+                .filter(|(&(dim, _, _, _), _)| dim != 0)
                 .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
                 .collect(),
             shulker_item_payloads: self
@@ -536,7 +766,14 @@ impl ContainerStore {
             return;
         };
         self.chests.clear();
-        for (pos, vec) in disk.chests {
+        for ((x, y, z), vec) in disk.chests {
+            let mut arr = [InvSlot::empty(); CHEST_SLOTS];
+            for (i, s) in vec.into_iter().take(CHEST_SLOTS).enumerate() {
+                arr[i] = InvSlot::from(s);
+            }
+            self.chests.insert((0, x, y, z), arr);
+        }
+        for (pos, vec) in disk.dim_chests {
             let mut arr = [InvSlot::empty(); CHEST_SLOTS];
             for (i, s) in vec.into_iter().take(CHEST_SLOTS).enumerate() {
                 arr[i] = InvSlot::from(s);
@@ -544,7 +781,19 @@ impl ContainerStore {
             self.chests.insert(pos, arr);
         }
         self.furnaces.clear();
-        for (pos, vec, cook_time, burn_time, burn_duration) in disk.furnaces {
+        for ((x, y, z), vec, cook_time, burn_time, burn_duration) in disk.furnaces {
+            let mut f = FurnaceState {
+                slots: [InvSlot::empty(); 3],
+                cook_time,
+                burn_time,
+                burn_duration,
+            };
+            for (i, s) in vec.into_iter().take(3).enumerate() {
+                f.slots[i] = InvSlot::from(s);
+            }
+            self.furnaces.insert((0, x, y, z), f);
+        }
+        for (pos, vec, cook_time, burn_time, burn_duration) in disk.dim_furnaces {
             let mut f = FurnaceState {
                 slots: [InvSlot::empty(); 3],
                 cook_time,
@@ -557,7 +806,14 @@ impl ContainerStore {
             self.furnaces.insert(pos, f);
         }
         self.hoppers.clear();
-        for (pos, vec) in disk.hoppers {
+        for ((x, y, z), vec) in disk.hoppers {
+            let mut arr = [InvSlot::empty(); 5];
+            for (i, s) in vec.into_iter().take(5).enumerate() {
+                arr[i] = InvSlot::from(s);
+            }
+            self.hoppers.insert((0, x, y, z), arr);
+        }
+        for (pos, vec) in disk.dim_hoppers {
             let mut arr = [InvSlot::empty(); 5];
             for (i, s) in vec.into_iter().take(5).enumerate() {
                 arr[i] = InvSlot::from(s);
@@ -565,7 +821,14 @@ impl ContainerStore {
             self.hoppers.insert(pos, arr);
         }
         self.barrels.clear();
-        for (pos, vec) in disk.barrels {
+        for ((x, y, z), vec) in disk.barrels {
+            let mut arr = [InvSlot::empty(); CHEST_SLOTS];
+            for (i, s) in vec.into_iter().take(CHEST_SLOTS).enumerate() {
+                arr[i] = InvSlot::from(s);
+            }
+            self.barrels.insert((0, x, y, z), arr);
+        }
+        for (pos, vec) in disk.dim_barrels {
             let mut arr = [InvSlot::empty(); CHEST_SLOTS];
             for (i, s) in vec.into_iter().take(CHEST_SLOTS).enumerate() {
                 arr[i] = InvSlot::from(s);
@@ -573,7 +836,14 @@ impl ContainerStore {
             self.barrels.insert(pos, arr);
         }
         self.shulker_boxes.clear();
-        for (pos, vec) in disk.shulker_boxes {
+        for ((x, y, z), vec) in disk.shulker_boxes {
+            let mut arr = [InvSlot::empty(); CHEST_SLOTS];
+            for (i, s) in vec.into_iter().take(CHEST_SLOTS).enumerate() {
+                arr[i] = InvSlot::from(s);
+            }
+            self.shulker_boxes.insert((0, x, y, z), arr);
+        }
+        for (pos, vec) in disk.dim_shulker_boxes {
             let mut arr = [InvSlot::empty(); CHEST_SLOTS];
             for (i, s) in vec.into_iter().take(CHEST_SLOTS).enumerate() {
                 arr[i] = InvSlot::from(s);
@@ -590,7 +860,14 @@ impl ContainerStore {
         }
         self.next_shulker_payload_id = disk.next_shulker_payload_id;
         self.dispensers.clear();
-        for (pos, vec) in disk.dispensers {
+        for ((x, y, z), vec) in disk.dispensers {
+            let mut arr = [InvSlot::empty(); 9];
+            for (i, s) in vec.into_iter().take(9).enumerate() {
+                arr[i] = InvSlot::from(s);
+            }
+            self.dispensers.insert((0, x, y, z), arr);
+        }
+        for (pos, vec) in disk.dim_dispensers {
             let mut arr = [InvSlot::empty(); 9];
             for (i, s) in vec.into_iter().take(9).enumerate() {
                 arr[i] = InvSlot::from(s);
@@ -598,7 +875,20 @@ impl ContainerStore {
             self.dispensers.insert(pos, arr);
         }
         self.brewing_stands.clear();
-        for (pos, bottles_vec, ing, fuel, fuel_charges, brew_time) in disk.brewing_stands {
+        for ((x, y, z), bottles_vec, ing, fuel, fuel_charges, brew_time) in disk.brewing_stands {
+            let mut bs = crate::brewing::BrewingStandState {
+                bottles: [InvSlot::empty(); 3],
+                ingredient: InvSlot::from(ing),
+                fuel: InvSlot::from(fuel),
+                fuel_charges,
+                brew_time,
+            };
+            for (i, s) in bottles_vec.into_iter().take(3).enumerate() {
+                bs.bottles[i] = InvSlot::from(s);
+            }
+            self.brewing_stands.insert((0, x, y, z), bs);
+        }
+        for (pos, bottles_vec, ing, fuel, fuel_charges, brew_time) in disk.dim_brewing_stands {
             let mut bs = crate::brewing::BrewingStandState {
                 bottles: [InvSlot::empty(); 3],
                 ingredient: InvSlot::from(ing),
@@ -695,19 +985,35 @@ pub fn build_v2225_container_set_data_bytes(window_id: u8, property_id: i32, val
 }
 
 impl ContainerStore {
-    pub fn barrel_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; CHEST_SLOTS] {
+    pub fn barrel_mut_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> &mut [InvSlot; CHEST_SLOTS] {
         self.evict_if_full();
         self.barrels
-            .entry(pos)
+            .entry(dim_key(dim, pos))
             .or_insert([InvSlot::empty(); CHEST_SLOTS])
     }
 
+    pub fn barrel_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; CHEST_SLOTS] {
+        self.barrel_mut_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
+    pub fn barrel_in_dim(
+        &self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> Option<&[InvSlot; CHEST_SLOTS]> {
+        self.barrels.get(&dim_key(dim, pos))
+    }
+
     pub fn barrel(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; CHEST_SLOTS]> {
-        self.barrels.get(&pos)
+        self.barrel_in_dim(crate::dimensions::DimensionId::Overworld, pos)
     }
 
     pub fn barrel_comparator_signal(&self, pos: (i32, i32, i32)) -> u8 {
-        let Some(slots) = self.barrels.get(&pos) else {
+        let Some(slots) = self.barrel(pos) else {
             return 0;
         };
         let non_empty: u32 = slots
@@ -722,15 +1028,31 @@ impl ContainerStore {
         }
     }
 
-    pub fn shulker_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; CHEST_SLOTS] {
+    pub fn shulker_mut_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> &mut [InvSlot; CHEST_SLOTS] {
         self.evict_if_full();
         self.shulker_boxes
-            .entry(pos)
+            .entry(dim_key(dim, pos))
             .or_insert([InvSlot::empty(); CHEST_SLOTS])
     }
 
+    pub fn shulker_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; CHEST_SLOTS] {
+        self.shulker_mut_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
+    pub fn shulker_in_dim(
+        &self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> Option<&[InvSlot; CHEST_SLOTS]> {
+        self.shulker_boxes.get(&dim_key(dim, pos))
+    }
+
     pub fn shulker(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; CHEST_SLOTS]> {
-        self.shulker_boxes.get(&pos)
+        self.shulker_in_dim(crate::dimensions::DimensionId::Overworld, pos)
     }
 
     pub fn put_shulker_item(
@@ -746,7 +1068,11 @@ impl ContainerStore {
         true
     }
 
-    pub fn break_shulker_box_into_item(&mut self, pos: (i32, i32, i32)) -> InvSlot {
+    pub fn break_shulker_box_into_item_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> InvSlot {
         let mut payload_id = self.next_shulker_payload_id.max(50_000);
         while self.shulker_item_payloads.contains_key(&payload_id) {
             payload_id = if payload_id == i32::MAX {
@@ -760,7 +1086,7 @@ impl ContainerStore {
         } else {
             payload_id + 1
         };
-        if let Some(contents) = self.shulker_boxes.remove(&pos) {
+        if let Some(contents) = self.shulker_boxes.remove(&dim_key(dim, pos)) {
             self.shulker_item_payloads.insert(payload_id, contents);
         }
         InvSlot {
@@ -771,7 +1097,16 @@ impl ContainerStore {
         }
     }
 
-    pub fn place_shulker_box_from_item(&mut self, pos: (i32, i32, i32), item: &InvSlot) -> bool {
+    pub fn break_shulker_box_into_item(&mut self, pos: (i32, i32, i32)) -> InvSlot {
+        self.break_shulker_box_into_item_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
+    pub fn place_shulker_box_from_item_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+        item: &InvSlot,
+    ) -> bool {
         if !is_shulker_box_item(item.network_id) {
             return false;
         }
@@ -780,8 +1115,16 @@ impl ContainerStore {
             .remove(&item.stack_network_id)
             .unwrap_or([InvSlot::empty(); CHEST_SLOTS]);
         self.evict_if_full();
-        self.shulker_boxes.insert(pos, contents);
+        self.shulker_boxes.insert(dim_key(dim, pos), contents);
         true
+    }
+
+    pub fn place_shulker_box_from_item(&mut self, pos: (i32, i32, i32), item: &InvSlot) -> bool {
+        self.place_shulker_box_from_item_in_dim(
+            crate::dimensions::DimensionId::Overworld,
+            pos,
+            item,
+        )
     }
 }
 
@@ -912,6 +1255,48 @@ mod tests {
         store2.load_from_world_dir(&tmp);
         assert!(store2.place_shulker_box_from_item((2, 64, 2), &item));
         assert_eq!(store2.shulker((2, 64, 2)).unwrap()[0].count, 7);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn containers_preserve_stack_network_id_and_isolate_dimensions() {
+        let mut store = ContainerStore::new();
+        let pos = (10, 64, 10);
+        store.chest_mut_in_dim(crate::dimensions::DimensionId::Overworld, pos)[0] = InvSlot {
+            network_id: 218,
+            count: 1,
+            block_runtime_id: 0,
+            stack_network_id: 50_077,
+            damage: 0,
+            enchants: [None; 3],
+        };
+        store.chest_mut_in_dim(crate::dimensions::DimensionId::Nether, pos)[0] = InvSlot {
+            network_id: 264,
+            count: 3,
+            block_runtime_id: 0,
+            stack_network_id: 99,
+            damage: 0,
+            enchants: [None; 3],
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "bedrockdroid_ola35_2_containers_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        store.save_to_world_dir(&tmp).expect("save containers");
+
+        let mut store2 = ContainerStore::new();
+        store2.load_from_world_dir(&tmp);
+        let ow = store2
+            .chest_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+            .unwrap()[0];
+        let ne = store2
+            .chest_in_dim(crate::dimensions::DimensionId::Nether, pos)
+            .unwrap()[0];
+        assert_eq!(ow.stack_network_id, 50_077);
+        assert_eq!(ne.network_id, 264);
+        assert_eq!(ne.stack_network_id, 99);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

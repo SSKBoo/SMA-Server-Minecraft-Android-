@@ -21,6 +21,91 @@ fn sanitize_prop_value(s: &str) -> String {
         .collect()
 }
 
+/// Perfil de Hardware Fallback (Estudio Globo): Auto / Eco / Standard / Full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HardwareTier {
+    #[default]
+    Auto = 0,
+    Eco = 1,
+    Standard = 2,
+    Full = 3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HardwareProfile {
+    pub effective_tier: HardwareTier,
+    pub simulation_distance: u8,
+    pub max_view_distance: u8,
+    pub max_mobs: usize,
+    pub fluid_tick_divisor: u64,
+    pub particle_budget_per_tick: usize,
+}
+
+impl HardwareTier {
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "eco" | "low" | "1" => Self::Eco,
+            "standard" | "std" | "mid" | "medium" | "2" => Self::Standard,
+            "full" | "high" | "ultra" | "3" => Self::Full,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Eco => "Eco",
+            Self::Standard => "Standard",
+            Self::Full => "Full",
+        }
+    }
+
+    pub fn resolve(self, ram_mb: u32, cpu_cores: usize) -> Self {
+        match self {
+            Self::Auto => {
+                if ram_mb <= 4096 || cpu_cores <= 4 {
+                    Self::Eco
+                } else if ram_mb <= 7168 || cpu_cores <= 6 {
+                    Self::Standard
+                } else {
+                    Self::Full
+                }
+            }
+            explicit => explicit,
+        }
+    }
+
+    pub fn profile(self, ram_mb: u32, cpu_cores: usize) -> HardwareProfile {
+        let effective = self.resolve(ram_mb, cpu_cores);
+        match effective {
+            Self::Eco | Self::Auto => HardwareProfile {
+                effective_tier: Self::Eco,
+                simulation_distance: 2,
+                max_view_distance: 4,
+                max_mobs: 48,
+                fluid_tick_divisor: 2,
+                particle_budget_per_tick: 16,
+            },
+            Self::Standard => HardwareProfile {
+                effective_tier: Self::Standard,
+                simulation_distance: 4,
+                max_view_distance: 6,
+                max_mobs: 120,
+                fluid_tick_divisor: 1,
+                particle_budget_per_tick: 48,
+            },
+            Self::Full => HardwareProfile {
+                effective_tier: Self::Full,
+                simulation_distance: 6,
+                max_view_distance: 10,
+                max_mobs: 256,
+                fluid_tick_divisor: 1,
+                particle_budget_per_tick: 128,
+            },
+        }
+    }
+}
+
 /// Configuración del servidor compatible con `server.properties` de BDS.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -265,6 +350,15 @@ impl GameMode {
         }
     }
 
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Creative,
+            2 => Self::Adventure,
+            3 | 6 => Self::Spectator,
+            _ => Self::Survival,
+        }
+    }
+
     pub fn as_i32(self) -> i32 {
         self as i32
     }
@@ -277,6 +371,10 @@ pub struct OpList {
 }
 
 impl OpList {
+    pub fn entries(&self) -> &HashMap<String, u8> {
+        &self.levels
+    }
+
     pub fn ops_path(base: &str) -> PathBuf {
         Path::new(base).join("ops.json")
     }
@@ -400,5 +498,22 @@ mod tests {
         assert!(ops.level_of("Steve") >= required_op_level_for_command("/tp 0 64 0"));
         assert!(ops.level_of("Steve") < required_op_level_for_command("/kick Bob"));
         assert!(ops.level_of("Admin") >= required_op_level_for_command("/stop"));
+    }
+
+    #[test]
+    fn hardware_tier_profiles_resolve_eco_standard_full() {
+        let eco = HardwareTier::Auto.profile(3072, 4);
+        assert_eq!(eco.effective_tier, HardwareTier::Eco);
+        assert_eq!(eco.simulation_distance, 2);
+        assert_eq!(eco.max_mobs, 48);
+
+        let std = HardwareTier::Standard.profile(4096, 8);
+        assert_eq!(std.effective_tier, HardwareTier::Standard);
+        assert_eq!(std.simulation_distance, 4);
+
+        let full = HardwareTier::Full.profile(12288, 8);
+        assert_eq!(full.effective_tier, HardwareTier::Full);
+        assert_eq!(full.simulation_distance, 6);
+        assert_eq!(full.max_mobs, 256);
     }
 }

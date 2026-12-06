@@ -53,6 +53,7 @@ pub fn nether_biome_at(seed: i64, x: i32, z: i32) -> NetherBiome {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct NetherGenerator {
     pub seed: i64,
     pub air_id: u32,
@@ -115,8 +116,17 @@ impl WorldGenerator for NetherGenerator {
         }
         self.air_id
     }
+
+    fn clone_box(&self) -> Box<dyn WorldGenerator> {
+        Box::new(self.clone())
+    }
+
+    fn column_biome(&self, _x: i32, _z: i32) -> i32 {
+        8
+    }
 }
 
+#[derive(Debug, Clone)]
 pub struct TheEndGenerator {
     pub air_id: u32,
     pub end_stone_id: u32,
@@ -174,6 +184,14 @@ impl WorldGenerator for TheEndGenerator {
             }
         }
         self.air_id
+    }
+
+    fn clone_box(&self) -> Box<dyn WorldGenerator> {
+        Box::new(self.clone())
+    }
+
+    fn column_biome(&self, _x: i32, _z: i32) -> i32 {
+        9
     }
 }
 

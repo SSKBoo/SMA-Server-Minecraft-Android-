@@ -59,6 +59,93 @@ fn read_nbt_str(buf: &[u8], pos: &mut usize) -> Option<String> {
     Some(s)
 }
 
+fn skip_nbt_payload(tag: u8, buf: &[u8], pos: &mut usize, depth: usize) -> Option<()> {
+    if depth > 64 {
+        return None;
+    }
+    match tag {
+        0x00 => Some(()),
+        0x01 => {
+            *pos = pos.checked_add(1)?;
+            (*pos <= buf.len()).then_some(())
+        }
+        0x02 => {
+            *pos = pos.checked_add(2)?;
+            (*pos <= buf.len()).then_some(())
+        }
+        0x03 | 0x05 => {
+            *pos = pos.checked_add(4)?;
+            (*pos <= buf.len()).then_some(())
+        }
+        0x04 | 0x06 => {
+            *pos = pos.checked_add(8)?;
+            (*pos <= buf.len()).then_some(())
+        }
+        0x07 => {
+            if *pos + 4 > buf.len() {
+                return None;
+            }
+            let len = i32::from_le_bytes(buf[*pos..*pos + 4].try_into().ok()?);
+            *pos += 4;
+            let len = usize::try_from(len).ok()?;
+            *pos = pos.checked_add(len)?;
+            (*pos <= buf.len()).then_some(())
+        }
+        0x08 => {
+            let _ = read_nbt_str(buf, pos)?;
+            Some(())
+        }
+        0x09 => {
+            if *pos + 5 > buf.len() {
+                return None;
+            }
+            let elem_tag = buf[*pos];
+            let count = i32::from_le_bytes(buf[*pos + 1..*pos + 5].try_into().ok()?);
+            *pos += 5;
+            if count <= 0 {
+                return Some(());
+            }
+            for _ in 0..count {
+                skip_nbt_payload(elem_tag, buf, pos, depth + 1)?;
+            }
+            Some(())
+        }
+        0x0a => {
+            while *pos < buf.len() {
+                let inner_tag = buf[*pos];
+                *pos += 1;
+                if inner_tag == 0x00 {
+                    return Some(());
+                }
+                let _ = read_nbt_str(buf, pos)?;
+                skip_nbt_payload(inner_tag, buf, pos, depth + 1)?;
+            }
+            None
+        }
+        0x0b => {
+            if *pos + 4 > buf.len() {
+                return None;
+            }
+            let count = i32::from_le_bytes(buf[*pos..*pos + 4].try_into().ok()?);
+            *pos += 4;
+            let bytes = usize::try_from(count).ok()?.checked_mul(4)?;
+            *pos = pos.checked_add(bytes)?;
+            (*pos <= buf.len()).then_some(())
+        }
+        0x0c => {
+            if *pos + 4 > buf.len() {
+                return None;
+            }
+            let count = i32::from_le_bytes(buf[*pos..*pos + 4].try_into().ok()?);
+            *pos += 4;
+            let bytes = usize::try_from(count).ok()?.checked_mul(8)?;
+            *pos = pos.checked_add(bytes)?;
+            (*pos <= buf.len()).then_some(())
+        }
+        _ => None,
+    }
+}
+
 impl LevelDat {
     /// Codifica `level.dat` con cabecera Bedrock de 8 bytes (`storage_version` + `payload_len`) + NBT Little-Endian.
     pub fn encode_bytes(&self) -> Vec<u8> {
@@ -101,13 +188,16 @@ impl LevelDat {
         out
     }
 
+    /// Decodifica `level.dat` tolerando todos los tags NBT estándar de Bedrock (`0x01`..`0x0C`, listas y compounds anidados).
     pub fn decode_bytes(bytes: &[u8]) -> Option<Self> {
         if bytes.len() < 12 {
             return None;
         }
         let storage_version = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
         let payload_len = u32::from_le_bytes(bytes[4..8].try_into().ok()?) as usize;
-        let payload = bytes.get(8..8 + payload_len)?;
+        let payload = bytes
+            .get(8..8usize.saturating_add(payload_len))
+            .or_else(|| bytes.get(8..))?;
         let mut pos = 0usize;
         if *payload.get(pos)? != 0x0a {
             return None;
@@ -160,10 +250,12 @@ impl LevelDat {
                         dat.level_name = s;
                     }
                 }
-                _ => return None,
+                other => {
+                    skip_nbt_payload(other, payload, &mut pos, 0)?;
+                }
             }
         }
-        None
+        Some(dat)
     }
 }
 
@@ -225,7 +317,15 @@ struct PlayerSaveDisk {
     #[serde(default)]
     slot_enchants: Vec<Vec<(u8, u8)>>,
     #[serde(default)]
+    slot_stack_ids: Vec<i32>,
+    #[serde(default)]
     armor: Vec<ArmorSlotDisk>,
+    #[serde(default)]
+    armor_stack_ids: Vec<i32>,
+    #[serde(default)]
+    offhand: Option<ArmorSlotDisk>,
+    #[serde(default)]
+    offhand_stack_id: i32,
     #[serde(default)]
     selected_hotbar_slot: u8,
     #[serde(default)]
@@ -239,11 +339,17 @@ struct PlayerSaveDisk {
     #[serde(default)]
     spawn_pos: Option<(i32, i32, i32)>,
     #[serde(default)]
+    pos: Option<(f32, f32, f32)>,
+    #[serde(default)]
+    game_mode: u8,
+    #[serde(default)]
     effects: Vec<(i32, u8, u32)>,
     #[serde(default)]
     dimension: i32,
     #[serde(default)]
     ender_chest: Vec<ArmorSlotDisk>,
+    #[serde(default)]
+    ender_stack_ids: Vec<i32>,
     #[serde(default)]
     advancements: Vec<String>,
 }
@@ -265,11 +371,13 @@ fn apply_enchants_to_slot(slot: &mut crate::inventory::InvSlot, raw: &[(u8, u8)]
     }
 }
 
-pub fn save_player_data(
+pub fn save_player_data_full(
     dir: &Path,
     player_key: &str,
     inv: &PlayerInventory,
     surv: &PlayerSurvival,
+    pos: Option<(f32, f32, f32)>,
+    game_mode: u8,
 ) -> std::io::Result<()> {
     let disk = PlayerSaveDisk {
         slots: inv
@@ -279,6 +387,7 @@ pub fn save_player_data(
             .collect(),
         slot_damages: inv.slots.iter().map(|s| s.damage).collect(),
         slot_enchants: inv.slots.iter().map(slot_enchants_to_vec).collect(),
+        slot_stack_ids: inv.slots.iter().map(|s| s.stack_network_id).collect(),
         armor: inv
             .armor
             .iter()
@@ -292,12 +401,23 @@ pub fn save_player_data(
                 )
             })
             .collect(),
+        armor_stack_ids: inv.armor.iter().map(|s| s.stack_network_id).collect(),
+        offhand: Some((
+            inv.offhand.network_id,
+            inv.offhand.count,
+            inv.offhand.block_runtime_id,
+            inv.offhand.damage,
+            slot_enchants_to_vec(&inv.offhand),
+        )),
+        offhand_stack_id: inv.offhand.stack_network_id,
         selected_hotbar_slot: inv.selected_hotbar_slot,
         health: surv.health,
         hunger: surv.hunger,
         saturation: surv.saturation,
         xp_total: surv.xp_total,
         spawn_pos: surv.spawn_pos,
+        pos,
+        game_mode,
         effects: surv
             .effects
             .iter()
@@ -317,6 +437,7 @@ pub fn save_player_data(
                 )
             })
             .collect(),
+        ender_stack_ids: inv.ender_chest.iter().map(|s| s.stack_network_id).collect(),
         advancements: surv.advancements.export_keys(),
     };
     let json = serde_json::to_vec(&disk).map_err(std::io::Error::other)?;
@@ -326,21 +447,28 @@ pub fn save_player_data(
     write_atomic(&path, &json)
 }
 
-pub fn load_player_data(
+pub fn save_player_data(
+    dir: &Path,
+    player_key: &str,
+    inv: &PlayerInventory,
+    surv: &PlayerSurvival,
+) -> std::io::Result<()> {
+    save_player_data_full(dir, player_key, inv, surv, None, 0)
+}
+
+pub type LoadedPlayerMeta = (Option<(f32, f32, f32)>, u8);
+
+pub fn load_player_data_full(
     dir: &Path,
     player_key: &str,
     inv: &mut PlayerInventory,
     surv: &mut PlayerSurvival,
-) -> bool {
+) -> Option<LoadedPlayerMeta> {
     let path = dir
         .join("players")
         .join(format!("{}.json", sanitize_key(player_key)));
-    let Ok(bytes) = std::fs::read(path) else {
-        return false;
-    };
-    let Ok(disk) = serde_json::from_slice::<PlayerSaveDisk>(&bytes) else {
-        return false;
-    };
+    let bytes = std::fs::read(path).ok()?;
+    let disk = serde_json::from_slice::<PlayerSaveDisk>(&bytes).ok()?;
     for (idx, &(net_id, count, block_rid)) in disk.slots.iter().take(36).enumerate() {
         inv.set_slot(idx, net_id, count, block_rid);
         if let Some(&dmg) = disk.slot_damages.get(idx) {
@@ -349,17 +477,46 @@ pub fn load_player_data(
         if let Some(enchs) = disk.slot_enchants.get(idx) {
             apply_enchants_to_slot(&mut inv.slots[idx], enchs);
         }
+        if let Some(&sid) = disk.slot_stack_ids.get(idx) {
+            if sid != 0 {
+                inv.slots[idx].stack_network_id = sid;
+            }
+        }
     }
     for (idx, (net_id, count, block_rid, dmg, enchs)) in disk.armor.iter().take(4).enumerate() {
+        let sid = disk
+            .armor_stack_ids
+            .get(idx)
+            .copied()
+            .filter(|&v| v != 0)
+            .unwrap_or(if *count > 0 { 1 } else { 0 });
         inv.armor[idx] = crate::inventory::InvSlot {
             network_id: *net_id,
             count: *count,
             block_runtime_id: *block_rid,
-            stack_network_id: if *count > 0 { 1 } else { 0 },
+            stack_network_id: sid,
             damage: *dmg,
             enchants: [None; 3],
         };
         apply_enchants_to_slot(&mut inv.armor[idx], enchs);
+    }
+    if let Some((net_id, count, block_rid, dmg, ref enchs)) = disk.offhand {
+        let sid = if disk.offhand_stack_id != 0 {
+            disk.offhand_stack_id
+        } else if count > 0 {
+            1
+        } else {
+            0
+        };
+        inv.offhand = crate::inventory::InvSlot {
+            network_id: net_id,
+            count,
+            block_runtime_id: block_rid,
+            stack_network_id: sid,
+            damage: dmg,
+            enchants: [None; 3],
+        };
+        apply_enchants_to_slot(&mut inv.offhand, enchs);
     }
     inv.selected_hotbar_slot = disk.selected_hotbar_slot.min(8);
     if disk.health.is_finite() && disk.health > 0.0 {
@@ -383,11 +540,17 @@ pub fn load_player_data(
     for (idx, (net_id, count, block_rid, dmg, enchs)) in
         disk.ender_chest.iter().take(27).enumerate()
     {
+        let sid = disk
+            .ender_stack_ids
+            .get(idx)
+            .copied()
+            .filter(|&v| v != 0)
+            .unwrap_or(if *count > 0 { 1 } else { 0 });
         inv.ender_chest[idx] = crate::inventory::InvSlot {
             network_id: *net_id,
             count: *count,
             block_runtime_id: *block_rid,
-            stack_network_id: if *count > 0 { 1 } else { 0 },
+            stack_network_id: sid,
             damage: *dmg,
             enchants: [None; 3],
         };
@@ -400,7 +563,16 @@ pub fn load_player_data(
         }
     }
     surv.mark_attributes_dirty();
-    true
+    Some((disk.pos, disk.game_mode))
+}
+
+pub fn load_player_data(
+    dir: &Path,
+    player_key: &str,
+    inv: &mut PlayerInventory,
+    surv: &mut PlayerSurvival,
+) -> bool {
+    load_player_data_full(dir, player_key, inv, surv).is_some()
 }
 
 pub fn save_overrides_atomic(dir: &Path, store: &ChunkStore) -> std::io::Result<usize> {
@@ -411,30 +583,236 @@ pub fn save_overrides_atomic(dir: &Path, store: &ChunkStore) -> std::io::Result<
         count += 1;
     }
     write_atomic(&dir.join("overrides.txt"), text.as_bytes())?;
+
+    let mut liq_text = String::new();
+    for ((x, y, z), lid) in store.liquid_layer1_map().iter() {
+        liq_text.push_str(&format!("{},{},{},{}\n", x, y, z, lid));
+    }
+    write_atomic(&dir.join("liquid_layer1.txt"), liq_text.as_bytes())?;
     Ok(count)
 }
 
 pub fn load_overrides(dir: &Path, store: &mut ChunkStore) -> usize {
-    let Ok(text) = std::fs::read_to_string(dir.join("overrides.txt")) else {
-        return 0;
-    };
-    let map = store.overrides_map_mut();
     let mut count = 0usize;
-    for line in text.lines() {
-        let parts: Vec<_> = line.split(',').collect();
-        if parts.len() == 4 {
-            if let (Ok(x), Ok(y), Ok(z), Ok(id)) = (
-                parts[0].parse::<i32>(),
-                parts[1].parse::<i32>(),
-                parts[2].parse::<i32>(),
-                parts[3].parse::<u32>(),
-            ) {
-                map.insert((x, y, z), id);
-                count += 1;
+    if let Ok(text) = std::fs::read_to_string(dir.join("overrides.txt")) {
+        let map = store.overrides_map_mut();
+        for line in text.lines() {
+            let parts: Vec<_> = line.split(',').collect();
+            if parts.len() == 4 {
+                if let (Ok(x), Ok(y), Ok(z), Ok(id)) = (
+                    parts[0].parse::<i32>(),
+                    parts[1].parse::<i32>(),
+                    parts[2].parse::<i32>(),
+                    parts[3].parse::<u32>(),
+                ) {
+                    map.insert((x, y, z), id);
+                    count += 1;
+                }
+            }
+        }
+    }
+    if let Ok(liq_text) = std::fs::read_to_string(dir.join("liquid_layer1.txt")) {
+        for line in liq_text.lines() {
+            let parts: Vec<_> = line.split(',').collect();
+            if parts.len() == 4 {
+                if let (Ok(x), Ok(y), Ok(z), Ok(lid)) = (
+                    parts[0].parse::<i32>(),
+                    parts[1].parse::<i32>(),
+                    parts[2].parse::<i32>(),
+                    parts[3].parse::<u32>(),
+                ) {
+                    store.set_waterlogged(x, y, z, lid);
+                }
             }
         }
     }
     count
+}
+
+pub fn save_generated_structures(
+    dir: &Path,
+    chunks: &std::collections::HashSet<(i32, i32, i32)>,
+) -> std::io::Result<()> {
+    let mut text = String::new();
+    for &(dim, cx, cz) in chunks {
+        text.push_str(&format!("{},{},{}\n", dim, cx, cz));
+    }
+    write_atomic(&dir.join("generated_structures.txt"), text.as_bytes())
+}
+
+pub fn load_generated_structures(dir: &Path) -> std::collections::HashSet<(i32, i32, i32)> {
+    let mut set = std::collections::HashSet::new();
+    let Ok(text) = std::fs::read_to_string(dir.join("generated_structures.txt")) else {
+        return set;
+    };
+    for line in text.lines() {
+        let parts: Vec<_> = line.split(',').collect();
+        if parts.len() == 3 {
+            if let (Ok(dim), Ok(cx), Ok(cz)) = (
+                parts[0].parse::<i32>(),
+                parts[1].parse::<i32>(),
+                parts[2].parse::<i32>(),
+            ) {
+                set.insert((dim, cx, cz));
+            }
+        }
+    }
+    set
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WorldMeta {
+    pub id: String,
+    pub name: String,
+    pub seed: i64,
+    pub game_type: i32,
+    pub size_bytes: u64,
+    pub active: bool,
+    pub has_level_dat: bool,
+    pub packs_count: usize,
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&p));
+        } else if let Ok(m) = entry.metadata() {
+            total = total.saturating_add(m.len());
+        }
+    }
+    total
+}
+
+/// Garantiza la estructura aislada (Hermetic Bundle) en `worlds/<world_id>/`.
+pub fn ensure_hermetic_world_bundle(world_base: &str, world_id: &str) -> std::io::Result<PathBuf> {
+    let id = sanitize_key(world_id);
+    let wdir = world_dir(world_base, &id);
+    std::fs::create_dir_all(wdir.join("db"))?;
+    std::fs::create_dir_all(wdir.join("packs"))?;
+    std::fs::create_dir_all(wdir.join("backups"))?;
+    std::fs::create_dir_all(wdir.join("players"))?;
+    if !wdir.join("level.dat").exists() {
+        let dat = LevelDat {
+            level_name: world_id.to_string(),
+            ..Default::default()
+        };
+        save_level_dat(&wdir, &dat)?;
+    }
+    let ops_file = wdir.join("ops.json");
+    if !ops_file.exists() {
+        write_atomic(&ops_file, b"[]")?;
+    }
+    let meta_file = wdir.join("world_meta.json");
+    if !meta_file.exists() {
+        let dat = load_level_dat(&wdir).unwrap_or_default();
+        let meta = serde_json::json!({
+            "id": id,
+            "name": dat.level_name,
+            "seed": dat.random_seed,
+            "game_type": dat.game_type,
+        });
+        if let Ok(bytes) = serde_json::to_vec_pretty(&meta) {
+            let _ = write_atomic(&meta_file, &bytes);
+        }
+    }
+    Ok(wdir)
+}
+
+pub fn active_world_id(world_base: &str, fallback_name: &str) -> String {
+    let path = PathBuf::from(world_base).join("active_world.txt");
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return sanitize_key(trimmed);
+        }
+    }
+    sanitize_key(fallback_name)
+}
+
+pub fn set_active_world_id(world_base: &str, world_id: &str) -> std::io::Result<String> {
+    let id = sanitize_key(world_id);
+    let _ = ensure_hermetic_world_bundle(world_base, &id)?;
+    write_atomic(
+        &PathBuf::from(world_base).join("active_world.txt"),
+        id.as_bytes(),
+    )?;
+    Ok(id)
+}
+
+pub fn create_world_bundle(
+    world_base: &str,
+    name: &str,
+    seed: i64,
+    game_type: i32,
+) -> std::io::Result<WorldMeta> {
+    let id = sanitize_key(name);
+    let wdir = ensure_hermetic_world_bundle(world_base, &id)?;
+    let dat = LevelDat {
+        level_name: name.trim().to_string(),
+        random_seed: seed,
+        game_type,
+        ..Default::default()
+    };
+    save_level_dat(&wdir, &dat)?;
+    let meta_json = serde_json::json!({
+        "id": id,
+        "name": dat.level_name,
+        "seed": dat.random_seed,
+        "game_type": dat.game_type,
+    });
+    if let Ok(bytes) = serde_json::to_vec_pretty(&meta_json) {
+        let _ = write_atomic(&wdir.join("world_meta.json"), &bytes);
+    }
+    let active = active_world_id(world_base, "BedrockDroid");
+    Ok(WorldMeta {
+        id: id.clone(),
+        name: dat.level_name,
+        seed,
+        game_type,
+        size_bytes: dir_size_bytes(&wdir),
+        active: active == id,
+        has_level_dat: true,
+        packs_count: 0,
+    })
+}
+
+pub fn list_worlds(world_base: &str, fallback_name: &str) -> Vec<WorldMeta> {
+    let worlds_root = PathBuf::from(world_base).join("worlds");
+    let active = active_world_id(world_base, fallback_name);
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&worlds_root) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let id = entry.file_name().to_string_lossy().to_string();
+            let dat = load_level_dat(&p);
+            let packs_count = std::fs::read_dir(p.join("packs"))
+                .map(|r| r.flatten().count())
+                .unwrap_or(0);
+            out.push(WorldMeta {
+                id: id.clone(),
+                name: dat
+                    .as_ref()
+                    .map(|d| d.level_name.clone())
+                    .unwrap_or_else(|| id.clone()),
+                seed: dat.as_ref().map(|d| d.random_seed).unwrap_or(12345),
+                game_type: dat.as_ref().map(|d| d.game_type).unwrap_or(0),
+                size_bytes: dir_size_bytes(&p),
+                active: id == active,
+                has_level_dat: p.join("level.dat").exists(),
+                packs_count,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| a.name.cmp(&b.name)));
+    out
 }
 
 /// Guardado unificado de `level.dat`, overrides y cofres/hornos/tolvas/dispensadores.
@@ -534,6 +912,94 @@ mod tests {
         assert_eq!(inv2.selected_hotbar_slot, 2);
         assert_eq!(surv2.health, 14.0);
         assert_eq!(surv2.hunger, 12.0);
+
+        let _ = std::fs::remove_dir_all(&tmp_base);
+    }
+
+    #[test]
+    fn tolerant_level_dat_liquid_layer1_full_player_and_hermetic_bundle_work() {
+        // 1. LevelDat tolerante con tags NBT desconocidos (byte, float, list, nested compound)
+        let mut nbt = Vec::new();
+        nbt.push(0x0a);
+        nbt.extend_from_slice(&0u16.to_le_bytes());
+        // Unknown TAG_Byte "rainLevel"
+        nbt.push(0x01);
+        push_nbt_str(&mut nbt, "isFromWorldTemplate");
+        nbt.push(1);
+        // Unknown TAG_Compound "experiments" con TAG_List adentro
+        nbt.push(0x0a);
+        push_nbt_str(&mut nbt, "experiments");
+        nbt.push(0x09);
+        push_nbt_str(&mut nbt, "flags");
+        nbt.push(0x01);
+        nbt.extend_from_slice(&2i32.to_le_bytes());
+        nbt.extend_from_slice(&[1, 0]);
+        nbt.push(0x00); // end experiments
+                        // TAG_String "LevelName"
+        nbt.push(0x08);
+        push_nbt_str(&mut nbt, "LevelName");
+        push_nbt_str(&mut nbt, "OfficialWorld");
+        // TAG_Int "SpawnY"
+        nbt.push(0x03);
+        push_nbt_str(&mut nbt, "SpawnY");
+        nbt.extend_from_slice(&72i32.to_le_bytes());
+        nbt.push(0x00);
+
+        let mut raw_dat = Vec::new();
+        raw_dat.extend_from_slice(&10u32.to_le_bytes());
+        raw_dat.extend_from_slice(&(nbt.len() as u32).to_le_bytes());
+        raw_dat.extend_from_slice(&nbt);
+        let decoded = LevelDat::decode_bytes(&raw_dat).expect("tolerant decode");
+        assert_eq!(decoded.level_name, "OfficialWorld");
+        assert_eq!(decoded.spawn_y, 72);
+
+        // 2. Hermetic Bundle + liquid_layer1 + PlayerSaveDisk completo (pos, offhand, game_mode)
+        let tmp_base = std::env::temp_dir().join(format!(
+            "bedrockdroid_ola35_2_storage_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_base);
+        let base_str = tmp_base.to_string_lossy().to_string();
+        let meta = create_world_bundle(&base_str, "TerraNova", 999, 1).expect("create world");
+        assert!(tmp_base.join("worlds/TerraNova/db").is_dir());
+        assert!(tmp_base.join("worlds/TerraNova/packs").is_dir());
+        assert!(tmp_base.join("worlds/TerraNova/backups").is_dir());
+        assert!(tmp_base.join("worlds/TerraNova/ops.json").is_file());
+        assert_eq!(meta.name, "TerraNova");
+
+        let wdir = world_dir(&base_str, &meta.id);
+        let mut store = ChunkStore::flat_for_test(0, 1, 2);
+        store.set_waterlogged(5, 64, 6, 86);
+        let _ = save_overrides_atomic(&wdir, &store).expect("save overrides+liquid");
+        let mut store2 = ChunkStore::flat_for_test(0, 1, 2);
+        load_overrides(&wdir, &mut store2);
+        assert_eq!(store2.get_liquid_layer1(5, 64, 6), Some(86));
+
+        let inv = PlayerInventory {
+            offhand: crate::inventory::InvSlot {
+                network_id: 355,
+                count: 1,
+                block_runtime_id: 0,
+                stack_network_id: 42,
+                damage: 0,
+                enchants: [None; 3],
+            },
+            ..Default::default()
+        };
+        let mut surv = PlayerSurvival::new();
+        surv.dimension = 1;
+        save_player_data_full(&wdir, "Alex", &inv, &surv, Some((12.5, 70.0, -4.5)), 1)
+            .expect("save player full");
+
+        let mut inv2 = PlayerInventory::default();
+        let mut surv2 = PlayerSurvival::new();
+        let (pos, gm) =
+            load_player_data_full(&wdir, "Alex", &mut inv2, &mut surv2).expect("load player full");
+        assert_eq!(pos, Some((12.5, 70.0, -4.5)));
+        assert_eq!(gm, 1);
+        assert_eq!(surv2.dimension, 1);
+        assert_eq!(inv2.offhand.network_id, 355);
+        assert_eq!(inv2.offhand.stack_network_id, 42);
 
         let _ = std::fs::remove_dir_all(&tmp_base);
     }

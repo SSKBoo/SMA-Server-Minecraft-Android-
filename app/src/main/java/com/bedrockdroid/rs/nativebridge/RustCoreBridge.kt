@@ -158,7 +158,127 @@ object RustCoreBridge {
         try {
             shutdownRuntime()
         } catch (_: Throwable) {
-            // Ignorar fallos durante apagado nativo
+        }
+    }
+
+    fun unregisterCallbacksSafe() {
+        if (!nativeLoaded) return
+        try {
+            unregisterCallbacks()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun setHardwareTierSafe(tier: String, ramMb: Int): String {
+        if (!nativeLoaded) return "{}"
+        return try {
+            setHardwareTier(tier, ramMb)
+        } catch (_: Throwable) {
+            "{}"
+        }
+    }
+
+    fun getHardwareProfileJsonSafe(): String {
+        if (!nativeLoaded) return "{}"
+        return try {
+            getHardwareProfileJson()
+        } catch (_: Throwable) {
+            "{}"
+        }
+    }
+
+    fun listWorldsJsonSafe(worldBase: String): String {
+        if (!nativeLoaded) return "[]"
+        return try {
+            listWorldsJson(worldBase)
+        } catch (_: Throwable) {
+            "[]"
+        }
+    }
+
+    fun createWorldJsonSafe(worldBase: String, name: String, seed: Long, gameType: Int): String {
+        if (!nativeLoaded) return "{\"error\":\"JNI no disponible\"}"
+        return try {
+            createWorldJson(worldBase, name, seed, gameType)
+        } catch (t: Throwable) {
+            "{\"error\":\"${t.message}\"}"
+        }
+    }
+
+    fun selectActiveWorldSafe(worldBase: String, worldId: String): String {
+        if (!nativeLoaded) return "{\"ok\":false}"
+        return try {
+            selectActiveWorld(worldBase, worldId)
+        } catch (_: Throwable) {
+            "{\"ok\":false}"
+        }
+    }
+
+    fun inspectMcworldPlanSafe(srcPath: String, worldBase: String, overrideName: String = ""): String {
+        if (!nativeLoaded) return "{\"valid\":false,\"warnings\":[\"JNI no disponible\"]}"
+        return try {
+            inspectMcworldPlan(srcPath, worldBase, overrideName)
+        } catch (t: Throwable) {
+            "{\"valid\":false,\"warnings\":[\"${t.message}\"]}"
+        }
+    }
+
+    fun applyMcworldImportSafe(
+        srcPath: String,
+        worldBase: String,
+        overrideName: String = "",
+        confirmed: Boolean
+    ): String {
+        if (!nativeLoaded) return "{\"ok\":false,\"error\":\"JNI no disponible\"}"
+        return try {
+            applyMcworldImport(srcPath, worldBase, overrideName, confirmed)
+        } catch (t: Throwable) {
+            "{\"ok\":false,\"error\":\"${t.message}\"}"
+        }
+    }
+
+    fun listWorldPacksJsonSafe(worldBase: String): String {
+        if (!nativeLoaded) return "[]"
+        return try {
+            listWorldPacksJson(worldBase)
+        } catch (_: Throwable) {
+            "[]"
+        }
+    }
+
+    fun toggleWorldPackSafe(worldBase: String, packUuid: String, enabled: Boolean): Boolean {
+        if (!nativeLoaded) return false
+        return try {
+            toggleWorldPack(worldBase, packUuid, enabled)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun getOpsJsonSafe(worldBase: String): String {
+        if (!nativeLoaded) return "[]"
+        return try {
+            getOpsJson(worldBase)
+        } catch (_: Throwable) {
+            "[]"
+        }
+    }
+
+    fun setOpLevelSafe(worldBase: String, playerName: String, level: Int): Boolean {
+        if (!nativeLoaded) return false
+        return try {
+            setOpLevel(worldBase, playerName, level)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun listOnlinePlayersJsonSafe(): String {
+        if (!nativeLoaded) return "[]"
+        return try {
+            listOnlinePlayersJson()
+        } catch (_: Throwable) {
+            "[]"
         }
     }
 
@@ -376,4 +496,48 @@ object RustCoreBridge {
 
     @JvmStatic
     external fun setMeshSecretKey(secret: ByteArray): Boolean
+
+    @JvmStatic
+    external fun unregisterCallbacks()
+
+    @JvmStatic
+    external fun setHardwareTier(tier: String, ramMb: Int): String
+
+    @JvmStatic
+    external fun getHardwareProfileJson(): String
+
+    @JvmStatic
+    external fun listWorldsJson(worldBase: String): String
+
+    @JvmStatic
+    external fun createWorldJson(worldBase: String, name: String, seed: Long, gameType: Int): String
+
+    @JvmStatic
+    external fun selectActiveWorld(worldBase: String, worldId: String): String
+
+    @JvmStatic
+    external fun inspectMcworldPlan(srcPath: String, worldBase: String, overrideName: String): String
+
+    @JvmStatic
+    external fun applyMcworldImport(
+        srcPath: String,
+        worldBase: String,
+        overrideName: String,
+        confirmed: Boolean
+    ): String
+
+    @JvmStatic
+    external fun listWorldPacksJson(worldBase: String): String
+
+    @JvmStatic
+    external fun toggleWorldPack(worldBase: String, packUuid: String, enabled: Boolean): Boolean
+
+    @JvmStatic
+    external fun getOpsJson(worldBase: String): String
+
+    @JvmStatic
+    external fun setOpLevel(worldBase: String, playerName: String, level: Int): Boolean
+
+    @JvmStatic
+    external fun listOnlinePlayersJson(): String
 }

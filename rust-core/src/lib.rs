@@ -468,6 +468,8 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_shut
 ) {
     if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         runtime::stop_async_engine();
+        runtime::set_crash_event_hook(None);
+        runtime::set_player_event_hook(None);
     })) {
         let panic_msg = format!(
             "[Rust Panic] JNI shutdownRuntime: {}",
@@ -475,6 +477,17 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_shut
         );
         runtime::report_rust_crash(&panic_msg);
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_unregisterCallbacks(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::set_crash_event_hook(None);
+        runtime::set_player_event_hook(None);
+    }));
 }
 
 #[no_mangle]
@@ -495,8 +508,8 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_exec
     _class: JClass,
     cmd: JString,
 ) -> jstring {
-    let cmd_str = get_jstring_safe(&mut env, &cmd).unwrap_or_default();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cmd_str = get_jstring_safe(&mut env, &cmd).unwrap_or_default();
         runtime::execute_console_command(&cmd_str)
     }))
     .unwrap_or_else(|_| "Error ejecutando comando".to_string());
@@ -509,8 +522,8 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_crea
     _class: JClass,
     label: JString,
 ) -> jstring {
-    let lbl = get_jstring_safe(&mut env, &label).unwrap_or_else(|| "manual".to_string());
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let lbl = get_jstring_safe(&mut env, &label).unwrap_or_else(|| "manual".to_string());
         runtime::create_world_backup(&lbl)
     }))
     .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
@@ -535,8 +548,8 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_rest
     _class: JClass,
     filename: JString,
 ) -> jstring {
-    let fname = get_jstring_safe(&mut env, &filename).unwrap_or_default();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let fname = get_jstring_safe(&mut env, &filename).unwrap_or_default();
         runtime::restore_world_backup(&fname)
     }))
     .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
@@ -564,15 +577,15 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_addS
     action_kind: JString,
     arg: JString,
 ) -> jstring {
-    let n = get_jstring_safe(&mut env, &name).unwrap_or_else(|| "Task".to_string());
-    let k = get_jstring_safe(&mut env, &action_kind).unwrap_or_else(|| "say".to_string());
-    let a = get_jstring_safe(&mut env, &arg).unwrap_or_default();
-    let secs = if interval_secs < 5 {
-        5
-    } else {
-        interval_secs as u64
-    };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let n = get_jstring_safe(&mut env, &name).unwrap_or_else(|| "Task".to_string());
+        let k = get_jstring_safe(&mut env, &action_kind).unwrap_or_else(|| "say".to_string());
+        let a = get_jstring_safe(&mut env, &arg).unwrap_or_default();
+        let secs = if interval_secs < 5 {
+            5
+        } else {
+            interval_secs as u64
+        };
         runtime::add_scheduled_task(&n, secs, &k, &a)
     }))
     .unwrap_or_else(|_| "{\"id\":0}".to_string());
@@ -615,13 +628,207 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_dele
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setHardwareTier(
+    mut env: JNIEnv,
+    _class: JClass,
+    tier: JString,
+    ram_mb: jint,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let t = get_jstring_safe(&mut env, &tier).unwrap_or_else(|| "Auto".to_string());
+        runtime::set_hardware_tier(&t, ram_mb.max(0) as u32)
+    }))
+    .unwrap_or_else(|_| "{}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getHardwareProfileJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        runtime::get_hardware_profile_json,
+    ))
+    .unwrap_or_else(|_| "{}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listWorldsJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_base: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wb = get_jstring_safe(&mut env, &world_base).unwrap_or_default();
+        runtime::list_worlds_json(&wb)
+    }))
+    .unwrap_or_else(|_| "[]".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_createWorldJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_base: JString,
+    name: JString,
+    seed: jni::sys::jlong,
+    game_type: jint,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wb = get_jstring_safe(&mut env, &world_base).unwrap_or_default();
+        let n = get_jstring_safe(&mut env, &name).unwrap_or_else(|| "NuevoMundo".to_string());
+        runtime::create_world_json(&wb, &n, seed, game_type)
+    }))
+    .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_selectActiveWorld(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_base: JString,
+    world_id: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wb = get_jstring_safe(&mut env, &world_base).unwrap_or_default();
+        let wid = get_jstring_safe(&mut env, &world_id).unwrap_or_default();
+        runtime::select_active_world(&wb, &wid)
+    }))
+    .unwrap_or_else(|_| "{\"ok\":false}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_inspectMcworldPlan(
+    mut env: JNIEnv,
+    _class: JClass,
+    src_path: JString,
+    world_base: JString,
+    override_name: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let sp = get_jstring_safe(&mut env, &src_path).unwrap_or_default();
+        let wb = get_jstring_safe(&mut env, &world_base).unwrap_or_default();
+        let ov = get_jstring_safe(&mut env, &override_name).unwrap_or_default();
+        runtime::inspect_mcworld_plan_json(&sp, &wb, &ov)
+    }))
+    .unwrap_or_else(|_| "{\"valid\":false,\"warnings\":[\"panic\"]}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_applyMcworldImport(
+    mut env: JNIEnv,
+    _class: JClass,
+    src_path: JString,
+    world_base: JString,
+    override_name: JString,
+    confirmed: jboolean,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let sp = get_jstring_safe(&mut env, &src_path).unwrap_or_default();
+        let wb = get_jstring_safe(&mut env, &world_base).unwrap_or_default();
+        let ov = get_jstring_safe(&mut env, &override_name).unwrap_or_default();
+        runtime::apply_mcworld_import_json(&sp, &wb, &ov, confirmed == JNI_TRUE)
+    }))
+    .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listWorldPacksJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_base: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wb = get_jstring_safe(&mut env, &world_base).unwrap_or_default();
+        runtime::list_world_packs_json(&wb)
+    }))
+    .unwrap_or_else(|_| "[]".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_toggleWorldPack(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_base: JString,
+    pack_uuid: JString,
+    enabled: jboolean,
+) -> jboolean {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wb = get_jstring_safe(&mut env, &world_base).unwrap_or_default();
+        let uuid = get_jstring_safe(&mut env, &pack_uuid).unwrap_or_default();
+        runtime::toggle_world_pack(&wb, &uuid, enabled == JNI_TRUE)
+    }))
+    .unwrap_or(false);
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getOpsJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_base: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wb = get_jstring_safe(&mut env, &world_base).unwrap_or_default();
+        runtime::get_ops_json(&wb)
+    }))
+    .unwrap_or_else(|_| "[]".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setOpLevel(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_base: JString,
+    player_name: JString,
+    level: jint,
+) -> jboolean {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wb = get_jstring_safe(&mut env, &world_base).unwrap_or_default();
+        let name = get_jstring_safe(&mut env, &player_name).unwrap_or_default();
+        runtime::set_op_level(&wb, &name, level.clamp(0, 4) as u8)
+    }))
+    .unwrap_or(false);
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listOnlinePlayersJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        runtime::list_online_players_json,
+    ))
+    .unwrap_or_else(|_| "[]".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setMeshRoleJson(
     mut env: JNIEnv,
     _class: JClass,
     config_json: JString,
 ) -> jstring {
-    let cfg = get_jstring_safe(&mut env, &config_json).unwrap_or_default();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cfg = get_jstring_safe(&mut env, &config_json).unwrap_or_default();
         runtime::set_mesh_role_json(&cfg)
     }))
     .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
@@ -646,10 +853,10 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_crea
     relay_url: JString,
     room_id: JString,
 ) -> jstring {
-    let d = get_jstring_safe(&mut env, &direct_addr).unwrap_or_default();
-    let r = get_jstring_safe(&mut env, &relay_url).unwrap_or_default();
-    let room = get_jstring_safe(&mut env, &room_id).unwrap_or_default();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let d = get_jstring_safe(&mut env, &direct_addr).unwrap_or_default();
+        let r = get_jstring_safe(&mut env, &relay_url).unwrap_or_default();
+        let room = get_jstring_safe(&mut env, &room_id).unwrap_or_default();
         runtime::create_mesh_invite(&d, &r, &room)
     }))
     .unwrap_or_else(|_| "ERR:panic".to_string());

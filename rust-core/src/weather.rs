@@ -1,3 +1,4 @@
+use crate::dimensions::DimensionId;
 use crate::world::ChunkStore;
 use bytes::Bytes;
 use std::collections::HashSet;
@@ -69,7 +70,7 @@ pub struct WeatherState {
     pub kind: WeatherKind,
     pub remaining_ticks: u32,
     rng_state: u64,
-    pub lightning_rods: HashSet<(i32, i32, i32)>,
+    pub lightning_rods: HashSet<(DimensionId, i32, i32, i32)>,
 }
 
 impl Default for WeatherState {
@@ -105,12 +106,20 @@ impl WeatherState {
         self.kind == WeatherKind::Thunder
     }
 
+    pub fn register_lightning_rod_in_dim(&mut self, dim: DimensionId, pos: (i32, i32, i32)) {
+        self.lightning_rods.insert((dim, pos.0, pos.1, pos.2));
+    }
+
+    pub fn unregister_lightning_rod_in_dim(&mut self, dim: DimensionId, pos: (i32, i32, i32)) {
+        self.lightning_rods.remove(&(dim, pos.0, pos.1, pos.2));
+    }
+
     pub fn register_lightning_rod(&mut self, pos: (i32, i32, i32)) {
-        self.lightning_rods.insert(pos);
+        self.register_lightning_rod_in_dim(DimensionId::Overworld, pos);
     }
 
     pub fn unregister_lightning_rod(&mut self, pos: (i32, i32, i32)) {
-        self.lightning_rods.remove(&pos);
+        self.unregister_lightning_rod_in_dim(DimensionId::Overworld, pos);
     }
 
     pub fn set_weather(
@@ -215,17 +224,19 @@ impl WeatherState {
         self.set_weather(next_kind, None)
     }
 
-    /// Calcula el punto de impacto de un rayo en `(x, z)`, redirigiendo al pararrayos más cercano
-    /// dentro de un radio de 128 bloques si existe un `lightning_rod` activo.
-    pub fn strike_lightning(
+    pub fn strike_lightning_in_dim(
         &self,
+        dim: DimensionId,
         store: &ChunkStore,
         x: i32,
         z: i32,
         rod_id: u32,
     ) -> (i32, i32, i32, bool) {
         let mut best: Option<((i32, i32, i32), i64)> = None;
-        for &(rx, ry, rz) in &self.lightning_rods {
+        for &(rdim, rx, ry, rz) in &self.lightning_rods {
+            if rdim != dim {
+                continue;
+            }
             if rod_id != 0 && store.get_block(rx, ry, rz) != rod_id {
                 continue;
             }
@@ -247,6 +258,18 @@ impl WeatherState {
             }
         }
         (x, surface_y, z, false)
+    }
+
+    /// Calcula el punto de impacto de un rayo en `(x, z)` (Overworld), redirigiendo al pararrayos más cercano
+    /// dentro de un radio de 128 bloques si existe un `lightning_rod` activo.
+    pub fn strike_lightning(
+        &self,
+        store: &ChunkStore,
+        x: i32,
+        z: i32,
+        rod_id: u32,
+    ) -> (i32, i32, i32, bool) {
+        self.strike_lightning_in_dim(DimensionId::Overworld, store, x, z, rod_id)
     }
 
     pub fn parse_weather_command(cmd: &str) -> Option<(WeatherKind, Option<u32>)> {

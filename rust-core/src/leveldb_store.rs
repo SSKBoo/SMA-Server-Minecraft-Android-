@@ -2,6 +2,7 @@ use crate::dimensions::{DimensionId, DimensionStore};
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -11,6 +12,7 @@ pub const MAX_MCWORLD_ENTRIES: usize = 16_384;
 
 pub const LEVELDB_TAG_VERSION: u8 = 0x2c;
 pub const LEVELDB_TAG_SUBCHUNK: u8 = 0x2f;
+pub const LEVELDB_TAG_LIQUID_LAYER1: u8 = 0x3f;
 pub const BEDROCK_CHUNK_VERSION_BYTE: u8 = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +23,12 @@ pub enum LevelDbChunkKey {
         dim: i32,
     },
     SubChunk {
+        cx: i32,
+        cz: i32,
+        dim: i32,
+        sub_y: i8,
+    },
+    LiquidLayer1 {
         cx: i32,
         cz: i32,
         dim: i32,
@@ -53,7 +61,20 @@ pub fn encode_subchunk_key(cx: i32, cz: i32, dim: i32, sub_y: i8) -> Vec<u8> {
     k
 }
 
-/// Decodifica una clave binaria de `worlds/<level-name>/db/` (`0x2c` versión o `0x2f` subchunk).
+/// Codifica la clave de capa 1 de líquidos (waterlogging) `[cx: i32 LE][cz: i32 LE][dim: i32 LE si != 0][0x3f][subchunk_y: i8]`.
+pub fn encode_liquid_layer1_key(cx: i32, cz: i32, dim: i32, sub_y: i8) -> Vec<u8> {
+    let mut k = Vec::with_capacity(14);
+    k.extend_from_slice(&cx.to_le_bytes());
+    k.extend_from_slice(&cz.to_le_bytes());
+    if dim != 0 {
+        k.extend_from_slice(&dim.to_le_bytes());
+    }
+    k.push(LEVELDB_TAG_LIQUID_LAYER1);
+    k.push(sub_y as u8);
+    k
+}
+
+/// Decodifica una clave binaria de `worlds/<level-name>/db/` (`0x2c` versión, `0x2f` subchunk o `0x3f` capa 1 líquidos).
 pub fn decode_chunk_key(key: &[u8]) -> Option<LevelDbChunkKey> {
     if key.len() < 9 {
         return None;
@@ -68,6 +89,12 @@ pub fn decode_chunk_key(key: &[u8]) -> Option<LevelDbChunkKey> {
             dim: 0,
             sub_y: key[9] as i8,
         }),
+        10 if key[8] == LEVELDB_TAG_LIQUID_LAYER1 => Some(LevelDbChunkKey::LiquidLayer1 {
+            cx,
+            cz,
+            dim: 0,
+            sub_y: key[9] as i8,
+        }),
         13 if key[12] == LEVELDB_TAG_VERSION => {
             let dim = i32::from_le_bytes(key[8..12].try_into().ok()?);
             Some(LevelDbChunkKey::Version { cx, cz, dim })
@@ -75,6 +102,15 @@ pub fn decode_chunk_key(key: &[u8]) -> Option<LevelDbChunkKey> {
         14 if key[12] == LEVELDB_TAG_SUBCHUNK => {
             let dim = i32::from_le_bytes(key[8..12].try_into().ok()?);
             Some(LevelDbChunkKey::SubChunk {
+                cx,
+                cz,
+                dim,
+                sub_y: key[13] as i8,
+            })
+        }
+        14 if key[12] == LEVELDB_TAG_LIQUID_LAYER1 => {
+            let dim = i32::from_le_bytes(key[8..12].try_into().ok()?);
+            Some(LevelDbChunkKey::LiquidLayer1 {
                 cx,
                 cz,
                 dim,
@@ -95,8 +131,11 @@ pub struct LevelDbStore {
 fn key_belongs_to_dim(key: &[u8], dim_i32: i32) -> bool {
     matches!(
         decode_chunk_key(key),
-        Some(LevelDbChunkKey::Version { dim, .. } | LevelDbChunkKey::SubChunk { dim, .. })
-            if dim == dim_i32
+        Some(
+            LevelDbChunkKey::Version { dim, .. }
+                | LevelDbChunkKey::SubChunk { dim, .. }
+                | LevelDbChunkKey::LiquidLayer1 { dim, .. }
+        ) if dim == dim_i32
     )
 }
 
@@ -218,39 +257,97 @@ impl LevelDbStore {
             }
             self.put(encode_subchunk_key(cx, cz, dim_i32, sub_y), val);
         }
+
+        let mut liq_by_sub: BTreeMap<(i32, i32, i8), SubChunkBlocks> = BTreeMap::new();
+        for (&(wx, wy, wz), &lid) in store.liquid_layer1_map() {
+            let cx = wx.div_euclid(16);
+            let cz = wz.div_euclid(16);
+            let sub_y = wy.div_euclid(16) as i8;
+            let lx = wx.rem_euclid(16) as u8;
+            let ly = wy.rem_euclid(16) as u8;
+            let lz = wz.rem_euclid(16) as u8;
+            liq_by_sub
+                .entry((cx, cz, sub_y))
+                .or_default()
+                .push((lx, ly, lz, lid));
+        }
+        for ((cx, cz, sub_y), blocks) in liq_by_sub {
+            let mut val = Vec::with_capacity(2 + blocks.len() * 7);
+            val.extend_from_slice(&(blocks.len() as u16).to_le_bytes());
+            for (lx, ly, lz, lid) in blocks {
+                val.push(lx);
+                val.push(ly);
+                val.push(lz);
+                val.extend_from_slice(&lid.to_le_bytes());
+            }
+            self.put(encode_liquid_layer1_key(cx, cz, dim_i32, sub_y), val);
+        }
     }
 
-    /// Carga los overrides guardados en `db/` hacia `DimensionStore`.
+    /// Carga los overrides y capa 1 de líquidos guardados en `db/` hacia `DimensionStore`.
     pub fn load_into_dimensions(&self, dims: &mut DimensionStore) -> usize {
         let mut loaded = 0usize;
         for (k, v) in &self.entries {
-            if let Some(LevelDbChunkKey::SubChunk { cx, cz, dim, sub_y }) = decode_chunk_key(k) {
-                let target_dim = match dim {
-                    1 => DimensionId::Nether,
-                    2 => DimensionId::TheEnd,
-                    _ => DimensionId::Overworld,
-                };
-                if v.len() < 2 {
-                    continue;
-                }
-                let count = u16::from_le_bytes([v[0], v[1]]) as usize;
-                let mut pos = 2usize;
-                let store = dims.get_mut(target_dim);
-                for _ in 0..count {
-                    if pos + 7 > v.len() {
-                        break;
+            match decode_chunk_key(k) {
+                Some(LevelDbChunkKey::SubChunk { cx, cz, dim, sub_y }) => {
+                    let target_dim = match dim {
+                        1 => DimensionId::Nether,
+                        2 => DimensionId::TheEnd,
+                        _ => DimensionId::Overworld,
+                    };
+                    if v.len() < 2 {
+                        continue;
                     }
-                    let lx = i32::from(v[pos]);
-                    let ly = i32::from(v[pos + 1]);
-                    let lz = i32::from(v[pos + 2]);
-                    let bid = u32::from_le_bytes([v[pos + 3], v[pos + 4], v[pos + 5], v[pos + 6]]);
-                    pos += 7;
-                    let wx = cx * 16 + lx;
-                    let wy = i32::from(sub_y) * 16 + ly;
-                    let wz = cz * 16 + lz;
-                    store.set_block(wx, wy, wz, bid);
-                    loaded += 1;
+                    let count = u16::from_le_bytes([v[0], v[1]]) as usize;
+                    let mut pos = 2usize;
+                    let store = dims.get_mut(target_dim);
+                    for _ in 0..count {
+                        if pos + 7 > v.len() {
+                            break;
+                        }
+                        let lx = i32::from(v[pos]);
+                        let ly = i32::from(v[pos + 1]);
+                        let lz = i32::from(v[pos + 2]);
+                        let bid =
+                            u32::from_le_bytes([v[pos + 3], v[pos + 4], v[pos + 5], v[pos + 6]]);
+                        pos += 7;
+                        let wx = cx * 16 + lx;
+                        let wy = i32::from(sub_y) * 16 + ly;
+                        let wz = cz * 16 + lz;
+                        store.set_block(wx, wy, wz, bid);
+                        loaded += 1;
+                    }
                 }
+                Some(LevelDbChunkKey::LiquidLayer1 { cx, cz, dim, sub_y }) => {
+                    let target_dim = match dim {
+                        1 => DimensionId::Nether,
+                        2 => DimensionId::TheEnd,
+                        _ => DimensionId::Overworld,
+                    };
+                    if v.len() < 2 {
+                        continue;
+                    }
+                    let count = u16::from_le_bytes([v[0], v[1]]) as usize;
+                    let mut pos = 2usize;
+                    let store = dims.get_mut(target_dim);
+                    for _ in 0..count {
+                        if pos + 7 > v.len() {
+                            break;
+                        }
+                        let lx = i32::from(v[pos]);
+                        let ly = i32::from(v[pos + 1]);
+                        let lz = i32::from(v[pos + 2]);
+                        let lid =
+                            u32::from_le_bytes([v[pos + 3], v[pos + 4], v[pos + 5], v[pos + 6]]);
+                        pos += 7;
+                        let wx = cx * 16 + lx;
+                        let wy = i32::from(sub_y) * 16 + ly;
+                        let wz = cz * 16 + lz;
+                        store.set_waterlogged(wx, wy, wz, lid);
+                        loaded += 1;
+                    }
+                }
+                _ => {}
             }
         }
         loaded
@@ -1066,6 +1163,283 @@ pub fn import_mcworld_zip(src_mcworld: &Path, dest_world_dir: &Path) -> Result<u
     Ok(extracted)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McworldImportPlan {
+    pub valid: bool,
+    pub world_name: String,
+    pub target_world_id: String,
+    pub chunks_detected: usize,
+    pub size_bytes: u64,
+    pub entry_count: usize,
+    pub warnings: Vec<String>,
+    pub backup_required: bool,
+}
+
+/// Patrón `Terr PlanGate` (Observer read-only): inspecciona un `.mcworld` sin modificar el mundo destino.
+pub fn inspect_mcworld_plan(
+    src_mcworld: &Path,
+    target_worlds_root: &Path,
+    override_world_name: Option<&str>,
+) -> Result<McworldImportPlan, String> {
+    let meta = std::fs::symlink_metadata(src_mcworld)
+        .map_err(|e| format!("Leyendo metadata {:?}: {}", src_mcworld, e))?;
+    if meta.file_type().is_symlink() {
+        return Err("El .mcworld origen no puede ser symlink".to_string());
+    }
+    if meta.len() > MAX_MCWORLD_BYTES as u64 {
+        return Err("El .mcworld excede 512 MiB".to_string());
+    }
+    let data =
+        std::fs::read(src_mcworld).map_err(|e| format!("Leyendo {:?}: {}", src_mcworld, e))?;
+    if data.len() > MAX_MCWORLD_BYTES {
+        return Err("El .mcworld excede 512 MiB".to_string());
+    }
+
+    let search_start = data.len().saturating_sub(65_557);
+    let eocd_pos = (search_start..=data.len().saturating_sub(22))
+        .rev()
+        .find(|&i| data.get(i..i + 4) == Some(&0x0605_4b50u32.to_le_bytes()))
+        .ok_or_else(|| "EOCD ZIP no encontrado en .mcworld".to_string())?;
+
+    let entry_count = usize::from(u16::from_le_bytes([
+        data[eocd_pos + 10],
+        data[eocd_pos + 11],
+    ]));
+    if entry_count > MAX_MCWORLD_ENTRIES {
+        return Err("El .mcworld excede MAX_MCWORLD_ENTRIES".to_string());
+    }
+    let cd_size = u32::from_le_bytes([
+        data[eocd_pos + 12],
+        data[eocd_pos + 13],
+        data[eocd_pos + 14],
+        data[eocd_pos + 15],
+    ]) as usize;
+    let cd_offset = u32::from_le_bytes([
+        data[eocd_pos + 16],
+        data[eocd_pos + 17],
+        data[eocd_pos + 18],
+        data[eocd_pos + 19],
+    ]) as usize;
+    let cd_end = cd_offset
+        .checked_add(cd_size)
+        .filter(|&end| end <= eocd_pos)
+        .ok_or_else(|| "Central Directory ZIP corrupto en .mcworld".to_string())?;
+
+    let mut pos = cd_offset;
+    let mut total_uncompressed: usize = 0;
+    let mut chunks_detected: usize = 0;
+    let mut has_level_dat = false;
+    let mut detected_name: Option<String> = None;
+    let mut warnings: Vec<String> = Vec::new();
+
+    for _ in 0..entry_count {
+        if pos + 46 > cd_end || data.get(pos..pos + 4) != Some(&0x0201_4b50u32.to_le_bytes()) {
+            return Err("Entrada Central Directory inválida en .mcworld".to_string());
+        }
+        let method = u16::from_le_bytes([data[pos + 10], data[pos + 11]]);
+        let comp_size = u32::from_le_bytes([
+            data[pos + 20],
+            data[pos + 21],
+            data[pos + 22],
+            data[pos + 23],
+        ]) as usize;
+        let uncomp_size = u32::from_le_bytes([
+            data[pos + 24],
+            data[pos + 25],
+            data[pos + 26],
+            data[pos + 27],
+        ]) as usize;
+        let name_len = u16::from_le_bytes([data[pos + 28], data[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([data[pos + 30], data[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([data[pos + 32], data[pos + 33]]) as usize;
+        let ext_attrs = u32::from_le_bytes([
+            data[pos + 38],
+            data[pos + 39],
+            data[pos + 40],
+            data[pos + 41],
+        ]);
+        let local_offset = u32::from_le_bytes([
+            data[pos + 42],
+            data[pos + 43],
+            data[pos + 44],
+            data[pos + 45],
+        ]) as usize;
+        let name_start = pos + 46;
+        let name_end = name_start
+            .checked_add(name_len)
+            .filter(|&e| e <= cd_end)
+            .ok_or_else(|| "Nombre truncado en ZIP".to_string())?;
+        let raw_name = std::str::from_utf8(&data[name_start..name_end])
+            .map_err(|_| "Nombre UTF-8 inválido en .mcworld".to_string())?;
+        pos = name_end + extra_len + comment_len;
+
+        let mode = (ext_attrs >> 16) & 0o170000;
+        if mode == 0o120000 {
+            return Err(format!("Symlink prohibido en .mcworld: {}", raw_name));
+        }
+        if raw_name.ends_with('/') {
+            let trimmed = raw_name.trim_end_matches('/');
+            if !trimmed.is_empty() {
+                let _ = sanitize_mcworld_entry_path(trimmed)?;
+            }
+            continue;
+        }
+        let clean_rel = sanitize_mcworld_entry_path(raw_name)?;
+        total_uncompressed = total_uncompressed
+            .checked_add(uncomp_size)
+            .filter(|&n| n <= MAX_MCWORLD_BYTES)
+            .ok_or_else(|| "Descompresión .mcworld excede 512 MiB".to_string())?;
+
+        let rel_str = clean_rel.to_string_lossy();
+        if rel_str == "level.dat" || rel_str.ends_with("/level.dat") {
+            has_level_dat = true;
+            if let Some(lh) = data.get(local_offset..local_offset + 30) {
+                if lh.get(0..4) == Some(&0x0403_4b50u32.to_le_bytes()) {
+                    let ln = u16::from_le_bytes([lh[26], lh[27]]) as usize;
+                    let le = u16::from_le_bytes([lh[28], lh[29]]) as usize;
+                    let dstart = local_offset + 30 + ln + le;
+                    if let Some(comp) = data.get(dstart..dstart + comp_size) {
+                        let raw_dat = match method {
+                            0 => Some(comp.to_vec()),
+                            8 => {
+                                let mut dec = DeflateDecoder::new(comp)
+                                    .take((uncomp_size as u64).saturating_add(1));
+                                let mut buf = Vec::new();
+                                dec.read_to_end(&mut buf).ok().map(|_| buf)
+                            }
+                            _ => None,
+                        };
+                        if let Some(bytes) = raw_dat {
+                            if let Some(dat) = crate::storage::LevelDat::decode_bytes(&bytes) {
+                                if !dat.level_name.trim().is_empty() {
+                                    detected_name = Some(dat.level_name);
+                                }
+                            } else {
+                                warnings.push(
+                                    "level.dat presente pero con cabecera no estándar".to_string(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if rel_str.ends_with(".ldb")
+            || rel_str.contains("db/")
+            || rel_str.contains("db\\")
+            || rel_str.ends_with("bedrockdroid_ldb.bin")
+        {
+            chunks_detected += 1;
+        }
+    }
+
+    if !has_level_dat {
+        warnings
+            .push("No se encontró level.dat; se generará uno por defecto al importar".to_string());
+    }
+    if chunks_detected == 0 {
+        warnings
+            .push("No se detectaron tablas LevelDB en db/; el mundo iniciará vacío".to_string());
+    }
+
+    let world_name = override_world_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or(detected_name)
+        .or_else(|| {
+            src_mcworld
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+        })
+        .unwrap_or_else(|| "ImportedWorld".to_string());
+    let target_world_id = crate::storage::sanitize_key(&world_name);
+    let target_dir = target_worlds_root.join(&target_world_id);
+    let backup_required = target_dir.exists();
+    if backup_required {
+        warnings.push(format!(
+            "El mundo '{}' ya existe; se creará backup previo automático",
+            target_world_id
+        ));
+    }
+
+    Ok(McworldImportPlan {
+        valid: true,
+        world_name,
+        target_world_id,
+        chunks_detected,
+        size_bytes: total_uncompressed as u64,
+        entry_count,
+        warnings,
+        backup_required,
+    })
+}
+
+/// Patrón `Terr PlanGate` (Ejecución con confirmación explícita + backup previo + staging atómico).
+pub fn apply_mcworld_import(
+    src_mcworld: &Path,
+    world_base: &str,
+    override_world_name: Option<&str>,
+    confirmed: bool,
+) -> Result<McworldImportPlan, String> {
+    if !confirmed {
+        return Err(
+            "Terr PlanGate: se requiere confirmación explícita del plan antes de importar"
+                .to_string(),
+        );
+    }
+    let worlds_root = PathBuf::from(world_base).join("worlds");
+    let plan = inspect_mcworld_plan(src_mcworld, &worlds_root, override_world_name)?;
+    let target_dir = worlds_root.join(&plan.target_world_id);
+
+    if target_dir.exists() {
+        let backups_dir = target_dir.join("backups");
+        std::fs::create_dir_all(&backups_dir)
+            .map_err(|e| format!("Creando directorio de backups: {}", e))?;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let pre_backup = backups_dir.join(format!("pre_import_{}.mcworld", ts));
+        let _ = export_mcworld_zip(&target_dir, &pre_backup)?;
+    }
+
+    let staging_dir = worlds_root.join(format!(".staging_{}", plan.target_world_id));
+    if staging_dir.exists() {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+    }
+    if let Err(err) = import_mcworld_zip(src_mcworld, &staging_dir) {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        return Err(err);
+    }
+
+    std::fs::create_dir_all(&target_dir).map_err(|e| format!("Creando mundo destino: {}", e))?;
+    // Mover archivos extraídos al Hermetic Bundle destino preservando backups/
+    fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let sp = entry.path();
+            let dp = dst.join(entry.file_name());
+            if sp.is_dir() {
+                copy_dir_recursive(&sp, &dp)?;
+            } else {
+                std::fs::copy(&sp, &dp)?;
+            }
+        }
+        Ok(())
+    }
+    let copy_res = copy_dir_recursive(&staging_dir, &target_dir);
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    copy_res.map_err(|e| format!("Aplicando staging .mcworld: {}", e))?;
+
+    let _ = crate::storage::ensure_hermetic_world_bundle(world_base, &plan.target_world_id)
+        .map_err(|e| format!("Inicializando Hermetic Bundle: {}", e))?;
+    let _ = crate::storage::set_active_world_id(world_base, &plan.target_world_id)
+        .map_err(|e| format!("Activando mundo importado: {}", e))?;
+    Ok(plan)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1268,5 +1642,71 @@ mod tests {
         let encoded = encode_bds_subchunk_layers(&layers).unwrap();
         let decoded = decode_bds_subchunk_layers(&encoded).unwrap();
         assert_eq!(decoded, layers);
+    }
+
+    #[test]
+    fn leveldb_liquid_layer1_and_terr_plangate_mcworld_work() {
+        let base =
+            std::env::temp_dir().join(format!("bedrockdroid_ola35_2_ldb_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let base_str = base.to_string_lossy().to_string();
+        let src_dir = base.join("src_world");
+        std::fs::create_dir_all(src_dir.join("db")).unwrap();
+        crate::storage::save_level_dat(
+            &src_dir,
+            &crate::storage::LevelDat {
+                level_name: "PlanGateWorld".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let mut db = LevelDbStore::open(&src_dir.join("db")).unwrap();
+        let mut ow = crate::world::ChunkStore::flat_for_test(0, 1, 2);
+        ow.set_block(4, 64, 4, 55);
+        ow.set_waterlogged(4, 64, 4, 86);
+        db.save_dimension_overrides(DimensionId::Overworld, &ow);
+        db.flush().unwrap();
+
+        let db2 = LevelDbStore::open(&src_dir.join("db")).unwrap();
+        let mut dims = DimensionStore::new(
+            crate::world::ChunkStore::flat_for_test(0, 1, 2),
+            crate::world::ChunkStore::flat_for_test(0, 1, 2),
+            crate::world::ChunkStore::flat_for_test(0, 1, 2),
+        );
+        db2.load_into_dimensions(&mut dims);
+        assert_eq!(dims.overworld.get_block(4, 64, 4), 55);
+        assert_eq!(dims.overworld.get_liquid_layer1(4, 64, 4), Some(86));
+
+        let mcworld_path = base.join("export.mcworld");
+        export_mcworld_zip(&src_dir, &mcworld_path).unwrap();
+
+        // Observer (read-only)
+        let plan = inspect_mcworld_plan(&mcworld_path, &base.join("worlds"), None).unwrap();
+        assert!(plan.valid);
+        assert_eq!(plan.world_name, "PlanGateWorld");
+        assert!(plan.chunks_detected >= 1);
+        assert!(!plan.backup_required);
+
+        // Unconfirmed must fail
+        assert!(apply_mcworld_import(&mcworld_path, &base_str, None, false).is_err());
+
+        // Confirmed import creates Hermetic Bundle
+        let applied = apply_mcworld_import(&mcworld_path, &base_str, None, true).unwrap();
+        assert_eq!(applied.target_world_id, "PlanGateWorld");
+        assert!(base.join("worlds/PlanGateWorld/db").is_dir());
+
+        // Second import detects existing world -> backup_required = true and creates backup
+        let plan2 = inspect_mcworld_plan(&mcworld_path, &base.join("worlds"), None).unwrap();
+        assert!(plan2.backup_required);
+        let _ = apply_mcworld_import(&mcworld_path, &base_str, None, true).unwrap();
+        assert!(
+            std::fs::read_dir(base.join("worlds/PlanGateWorld/backups"))
+                .unwrap()
+                .count()
+                >= 1
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

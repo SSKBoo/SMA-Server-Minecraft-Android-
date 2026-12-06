@@ -368,8 +368,10 @@ pub fn fluid_engine() -> &'static Mutex<crate::fluids::FluidEngine> {
     FLUID_ENGINE.get_or_init(|| Mutex::new(crate::fluids::FluidEngine::new()))
 }
 
-pub fn conduit_positions() -> &'static Mutex<std::collections::HashSet<(i32, i32, i32)>> {
-    static CONDUITS: OnceLock<Mutex<std::collections::HashSet<(i32, i32, i32)>>> = OnceLock::new();
+pub type ConduitPosSet = std::collections::HashSet<(crate::dimensions::DimensionId, i32, i32, i32)>;
+
+pub fn conduit_positions() -> &'static Mutex<ConduitPosSet> {
+    static CONDUITS: OnceLock<Mutex<ConduitPosSet>> = OnceLock::new();
     CONDUITS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
 }
 
@@ -1172,12 +1174,7 @@ fn ensure_chunk_structures_generated(dim: crate::dimensions::DimensionId, cx: i3
     let should_gen = GENERATED_STRUCTURE_CHUNKS
         .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
         .lock()
-        .map(|mut set| {
-            if set.len() >= 4096 {
-                set.clear();
-            }
-            set.insert(key)
-        })
+        .map(|mut set| set.insert(key))
         .unwrap_or(false);
     if !should_gen {
         return;
@@ -1194,7 +1191,7 @@ fn ensure_chunk_structures_generated(dim: crate::dimensions::DimensionId, cx: i3
     if !generated.loot_chests.is_empty() {
         if let Ok(mut cs) = container_store().lock() {
             for (cpos, items) in generated.loot_chests {
-                let slots = cs.chest_mut(cpos);
+                let slots = cs.chest_mut_in_dim(dim, cpos);
                 for (i, item) in items.into_iter().take(slots.len()).enumerate() {
                     slots[i] = item;
                 }
@@ -1228,6 +1225,37 @@ const MAX_ACTIVE_PEERS: usize = 32;
 
 fn next_unique_session_id() -> u64 {
     NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+fn save_peer_progress_to_disk(progress: &SessionProgress) {
+    if !progress.client_sent_local_player_init {
+        return;
+    }
+    let wb = current_world_base();
+    if wb.trim().is_empty() {
+        return;
+    }
+    let fallback_name = server_config()
+        .lock()
+        .map(|c| c.server_name.clone())
+        .unwrap_or_else(|_| "BedrockDroid".to_string());
+    let world_id = crate::storage::active_world_id(&wb, &fallback_name);
+    let wdir = crate::storage::world_dir(&wb, &world_id);
+    let key = if progress.player_name.trim().is_empty() {
+        format!("{:?}", progress.player_uuid)
+    } else {
+        progress.player_name.clone()
+    };
+    let mut surv = progress.survival.clone();
+    surv.dimension = progress.dimension.as_i32();
+    let _ = crate::storage::save_player_data_full(
+        &wdir,
+        &key,
+        &progress.inventory,
+        &surv,
+        Some(progress.last_position),
+        progress.game_mode as u8,
+    );
 }
 
 fn cleanup_disconnected_peer(sid: u64, remote_addr: SocketAddr) {
@@ -1308,13 +1336,26 @@ fn world_overrides_path(base: &str) -> PathBuf {
 }
 
 fn load_world_overrides(base: &str) -> usize {
-    let level_name = server_config()
+    let fallback_name = server_config()
         .lock()
         .map(|c| c.server_name.clone())
         .unwrap_or_else(|_| "BedrockDroid".to_string());
-    let wdir = crate::storage::world_dir(base, &level_name);
+    let world_id = crate::storage::active_world_id(base, &fallback_name);
+    let wdir = crate::storage::ensure_hermetic_world_bundle(base, &world_id)
+        .unwrap_or_else(|_| crate::storage::world_dir(base, &world_id));
     if let Ok(mut reg) = pack_registry().lock() {
-        *reg = crate::packs::PackRegistry::scan(std::path::Path::new(base));
+        let world_packs = wdir.join("packs");
+        *reg = if world_packs.exists() {
+            crate::packs::PackRegistry::scan(&wdir)
+        } else {
+            crate::packs::PackRegistry::scan(std::path::Path::new(base))
+        };
+    }
+    if let Ok(mut gen_set) = GENERATED_STRUCTURE_CHUNKS
+        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+    {
+        *gen_set = crate::storage::load_generated_structures(&wdir);
     }
     if let Ok(db) = crate::leveldb_store::LevelDbStore::open(&wdir.join("db")) {
         if let (Ok(mut ow), Ok(mut ne), Ok(mut ed)) = (
@@ -1378,11 +1419,22 @@ fn load_world_overrides(base: &str) -> usize {
 }
 
 fn save_world_overrides(base: &str) -> usize {
-    let (level_name, seed) = server_config()
+    let (fallback_name, seed) = server_config()
         .lock()
         .map(|c| (c.server_name.clone(), c.level_seed))
         .unwrap_or_else(|_| ("BedrockDroid".to_string(), 12345));
-    let wdir = crate::storage::world_dir(base, &level_name);
+    let world_id = crate::storage::active_world_id(base, &fallback_name);
+    let wdir = crate::storage::ensure_hermetic_world_bundle(base, &world_id)
+        .unwrap_or_else(|_| crate::storage::world_dir(base, &world_id));
+    let level_name = crate::storage::load_level_dat(&wdir)
+        .map(|d| d.level_name)
+        .unwrap_or(fallback_name);
+    if let Ok(gen_set) = GENERATED_STRUCTURE_CHUNKS
+        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+    {
+        let _ = crate::storage::save_generated_structures(&wdir, &gen_set);
+    }
     let dat = crate::storage::LevelDat {
         level_name,
         random_seed: seed,
@@ -1510,20 +1562,22 @@ fn handle_player_survival_command(
             build_v2225_move_player_packet_bytes(1, 0.5, 65.62, 0.5, 0.0, 0.0, 0.0, 2, true, 0),
         );
         #[cfg(feature = "protocol-core")]
-        if let Ok(store) = store_for_dimension(target_dim).lock() {
-            for cx in -1..=1 {
-                for cz in -1..=1 {
-                    let payload = store.build_chunk_payload_for_dim(
-                        cx,
-                        cz,
-                        DEFAULT_SPAWN_BIOME_ID,
-                        target_dim.as_i32(),
-                    );
-                    if let Ok(pkt) =
-                        build_v2225_level_chunk_packet_for_dim(cx, cz, target_dim.as_i32(), payload)
-                    {
-                        publish_to(BroadcastTarget::Only(peer_addr), pkt);
+        {
+            let mut snaps = Vec::with_capacity(9);
+            if let Ok(store) = store_for_dimension(target_dim).lock() {
+                for cx in -1..=1 {
+                    for cz in -1..=1 {
+                        snaps.push((cx, cz, store.snapshot_chunk_build(cx, cz)));
                     }
+                }
+            }
+            for (cx, cz, snap) in snaps {
+                let payload =
+                    snap.build_chunk_payload_for_dim(DEFAULT_SPAWN_BIOME_ID, target_dim.as_i32());
+                if let Ok(pkt) =
+                    build_v2225_level_chunk_packet_for_dim(cx, cz, target_dim.as_i32(), payload)
+                {
+                    publish_to(BroadcastTarget::Only(peer_addr), pkt);
                 }
             }
         }
@@ -4606,11 +4660,15 @@ pub fn apply_block_place_in_dim(
             fb.spawn_if_unsupported(&mut store, x, y, z, effective_id, sand_id, gravel_id)
         });
         if let Ok(mut fe) = fluid_engine().lock() {
-            fe.on_block_changed(&store, (x, y, z));
+            fe.on_block_changed_in_dim(
+                crate::dimensions::DimensionId::Overworld,
+                &store,
+                (x, y, z),
+            );
         }
         if effective_id == block_state_hash_nbtx("minecraft:conduit") {
             if let Ok(mut cp) = conduit_positions().lock() {
-                cp.insert((x, y, z));
+                cp.insert((crate::dimensions::DimensionId::Overworld, x, y, z));
             }
         } else if effective_id == block_state_hash_nbtx("minecraft:sculk_shrieker") {
             if let Ok(mut sw) = sculk_world().lock() {
@@ -4622,7 +4680,10 @@ pub fn apply_block_place_in_dim(
             }
         } else if effective_id == block_state_hash_nbtx("minecraft:lightning_rod") {
             if let Ok(mut ws) = weather_state().lock() {
-                ws.register_lightning_rod((x, y, z));
+                ws.register_lightning_rod_in_dim(
+                    crate::dimensions::DimensionId::Overworld,
+                    (x, y, z),
+                );
             }
         }
         let hopper_id = block_state_hash_nbtx("minecraft:hopper");
@@ -4708,15 +4769,22 @@ pub fn apply_block_break_in_dim(
             .map(|mut fb| fb.trigger_column_above_spawned(&mut store, x, y, z, sand_id, gravel_id))
             .unwrap_or_default();
         if let Ok(mut fe) = fluid_engine().lock() {
-            fe.on_block_changed(&store, (x, y, z));
+            fe.on_block_changed_in_dim(
+                crate::dimensions::DimensionId::Overworld,
+                &store,
+                (x, y, z),
+            );
         }
         if prev == block_state_hash_nbtx("minecraft:conduit") {
             if let Ok(mut cp) = conduit_positions().lock() {
-                cp.remove(&(x, y, z));
+                cp.remove(&(crate::dimensions::DimensionId::Overworld, x, y, z));
             }
         } else if prev == block_state_hash_nbtx("minecraft:lightning_rod") {
             if let Ok(mut ws) = weather_state().lock() {
-                ws.unregister_lightning_rod((x, y, z));
+                ws.unregister_lightning_rod_in_dim(
+                    crate::dimensions::DimensionId::Overworld,
+                    (x, y, z),
+                );
             }
         }
         let rsu = redstone_engine()
@@ -6301,10 +6369,12 @@ pub fn pump_pending_chunks_batch(
                 ensure_chunk_structures_generated(progress.dimension, cx, cz);
             }
             let chunk_payload = if use_dynamic_chunks {
-                store_for_dimension(progress.dimension)
+                let snap = store_for_dimension(progress.dimension)
                     .lock()
-                    .map(|s| s.build_chunk_payload_for_dim(cx, cz, DEFAULT_SPAWN_BIOME_ID, dim_id))
-                    .unwrap_or_else(|_| template.to_vec())
+                    .ok()
+                    .map(|s| s.snapshot_chunk_build(cx, cz));
+                snap.map(|s| s.build_chunk_payload_for_dim(DEFAULT_SPAWN_BIOME_ID, dim_id))
+                    .unwrap_or_else(|| template.to_vec())
             } else {
                 template.to_vec()
             };
@@ -7569,32 +7639,35 @@ pub fn handle_bedrock_session_data(
                                     progress.sent_chunks.clear();
                                     progress.last_chunk = None;
                                     #[cfg(feature = "protocol-core")]
-                                    if let Ok(store) = store_for_dimension(target_dim).lock() {
+                                    {
                                         let base_cx = tx.div_euclid(16);
                                         let base_cz = tz.div_euclid(16);
-                                        for dx in -1..=1 {
-                                            for dz in -1..=1 {
-                                                let (cx, cz) = (base_cx + dx, base_cz + dz);
-                                                let payload = store.build_chunk_payload_for_dim(
-                                                    cx,
-                                                    cz,
-                                                    DEFAULT_SPAWN_BIOME_ID,
-                                                    target_dim.as_i32(),
-                                                );
-                                                if let Ok(pkt) =
-                                                    build_v2225_level_chunk_packet_for_dim(
+                                        let mut snaps = Vec::with_capacity(9);
+                                        if let Ok(store) = store_for_dimension(target_dim).lock() {
+                                            for dx in -1..=1 {
+                                                for dz in -1..=1 {
+                                                    let (cx, cz) = (base_cx + dx, base_cz + dz);
+                                                    snaps.push((
                                                         cx,
                                                         cz,
-                                                        target_dim.as_i32(),
-                                                        payload,
-                                                    )
-                                                {
-                                                    progress.sent_chunks.insert((cx, cz));
-                                                    publish_to(
-                                                        BroadcastTarget::Only(peer_addr),
-                                                        pkt,
-                                                    );
+                                                        store.snapshot_chunk_build(cx, cz),
+                                                    ));
                                                 }
+                                            }
+                                        }
+                                        for (cx, cz, snap) in snaps {
+                                            let payload = snap.build_chunk_payload_for_dim(
+                                                DEFAULT_SPAWN_BIOME_ID,
+                                                target_dim.as_i32(),
+                                            );
+                                            if let Ok(pkt) = build_v2225_level_chunk_packet_for_dim(
+                                                cx,
+                                                cz,
+                                                target_dim.as_i32(),
+                                                payload,
+                                            ) {
+                                                progress.sent_chunks.insert((cx, cz));
+                                                publish_to(BroadcastTarget::Only(peer_addr), pkt);
                                             }
                                         }
                                     }
@@ -7802,13 +7875,15 @@ pub fn handle_bedrock_session_data(
                         .lock()
                         .map(|c| c.server_name.clone())
                         .unwrap_or_else(|_| "BedrockDroid".to_string());
-                    let wdir = crate::storage::world_dir(&current_world_base(), &level_name);
+                    let wb = current_world_base();
+                    let world_id = crate::storage::active_world_id(&wb, &level_name);
+                    let wdir = crate::storage::world_dir(&wb, &world_id);
                     let pkey = if progress.player_name.trim().is_empty() {
                         format!("{:?}", progress.player_uuid)
                     } else {
                         progress.player_name.clone()
                     };
-                    if crate::storage::load_player_data(
+                    if let Some((saved_pos, saved_gm)) = crate::storage::load_player_data_full(
                         &wdir,
                         &pkey,
                         &mut progress.inventory,
@@ -7819,6 +7894,13 @@ pub fn handle_bedrock_session_data(
                             2 => crate::dimensions::DimensionId::TheEnd,
                             _ => crate::dimensions::DimensionId::Overworld,
                         };
+                        progress.game_mode = crate::config::GameMode::from_u8(saved_gm);
+                        if let Some((px, py, pz)) = saved_pos {
+                            if px.is_finite() && py.is_finite() && pz.is_finite() {
+                                progress.last_position = (px, py, pz);
+                                progress.physics.feet_y = py - 1.62;
+                            }
+                        }
                         let _ = progress.survival.take_dirty_attributes();
                         publish_to(
                             BroadcastTarget::Only(peer_addr),
@@ -10022,7 +10104,15 @@ pub fn start_async_engine(
                     }
                 }
                 _ = task_cancel.cancelled() => {
-                    log::info!("Servidor NetherNet cancelado por CancellationToken");
+                    log::info!("Servidor NetherNet cancelado por CancellationToken; guardando jugadores y mundo");
+                    let snapshots: Vec<SessionProgress> = peers
+                        .lock()
+                        .map(|g| g.values().map(|p| p.progress.clone()).collect())
+                        .unwrap_or_default();
+                    for snap in &snapshots {
+                        save_peer_progress_to_disk(snap);
+                    }
+                    save_world_overrides(&world_base);
                     break;
                 }
                 accept_res = tcp_listener.accept() => {
@@ -10245,6 +10335,7 @@ pub fn start_async_engine(
                         for sid in closed_ids {
                             if let Some(removed) = guard.remove(&sid) {
                                 v4_routes.retain(|_, &mut v| v != sid);
+                                save_peer_progress_to_disk(&removed.progress);
                                 disconnected_peers.push((sid, removed.remote_addr));
                                 if removed.progress.player_logged_in {
                                     logged_out_count += 1;
@@ -10493,7 +10584,10 @@ pub fn start_async_engine(
                                             block_state_hash_nbtx("minecraft:dark_prismarine"),
                                             block_state_hash_nbtx("minecraft:sea_lantern"),
                                         ];
-                                        for &(cx, cy, cz) in cp.iter() {
+                                        for &(cdim, cx, cy, cz) in cp.iter() {
+                                            if cdim != crate::dimensions::DimensionId::Overworld {
+                                                continue;
+                                            }
                                             let frame = crate::fluids::check_conduit_frame(
                                                 &store,
                                                 (cx, cy, cz),
@@ -11410,6 +11504,277 @@ pub fn send_ping_command(bedrock_port: u16) -> String {
             "[PING] Sin respuesta del servidor (timeout).".to_string()
         }
     }
+}
+
+static HARDWARE_TIER_STATE: OnceLock<Mutex<(crate::config::HardwareTier, u32, usize)>> =
+    OnceLock::new();
+
+fn hardware_tier_state() -> &'static Mutex<(crate::config::HardwareTier, u32, usize)> {
+    HARDWARE_TIER_STATE.get_or_init(|| {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        Mutex::new((crate::config::HardwareTier::Auto, 4096, cores))
+    })
+}
+
+pub fn current_hardware_profile() -> crate::config::HardwareProfile {
+    let (tier, ram_mb, cores) = hardware_tier_state().lock().map(|g| *g).unwrap_or((
+        crate::config::HardwareTier::Auto,
+        4096,
+        4,
+    ));
+    tier.profile(ram_mb, cores)
+}
+
+pub fn set_hardware_tier(tier_str: &str, ram_mb: u32) -> String {
+    let tier = crate::config::HardwareTier::from_str_lossy(tier_str);
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    if let Ok(mut g) = hardware_tier_state().lock() {
+        g.0 = tier;
+        if ram_mb > 0 {
+            g.1 = ram_mb;
+        }
+        g.2 = cores;
+    }
+    get_hardware_profile_json()
+}
+
+pub fn get_hardware_profile_json() -> String {
+    let (tier, ram_mb, cores) = hardware_tier_state().lock().map(|g| *g).unwrap_or((
+        crate::config::HardwareTier::Auto,
+        4096,
+        4,
+    ));
+    let prof = tier.profile(ram_mb, cores);
+    serde_json::json!({
+        "configured_tier": tier.as_str(),
+        "effective_tier": prof.effective_tier.as_str(),
+        "simulation_distance": prof.simulation_distance,
+        "max_view_distance": prof.max_view_distance,
+        "max_mobs": prof.max_mobs,
+        "fluid_tick_divisor": prof.fluid_tick_divisor,
+        "particle_budget_per_tick": prof.particle_budget_per_tick,
+        "ram_mb": ram_mb,
+        "cpu_cores": cores
+    })
+    .to_string()
+}
+
+pub fn list_worlds_json(world_base: &str) -> String {
+    let fallback = server_config()
+        .lock()
+        .map(|c| c.server_name.clone())
+        .unwrap_or_else(|_| "BedrockDroid".to_string());
+    let base = if world_base.trim().is_empty() {
+        current_world_base()
+    } else {
+        world_base.to_string()
+    };
+    let worlds = crate::storage::list_worlds(&base, &fallback);
+    serde_json::to_string(&worlds).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn create_world_json(world_base: &str, name: &str, seed: i64, game_type: i32) -> String {
+    let base = if world_base.trim().is_empty() {
+        current_world_base()
+    } else {
+        world_base.to_string()
+    };
+    match crate::storage::create_world_bundle(&base, name, seed, game_type) {
+        Ok(meta) => serde_json::to_string(&meta).unwrap_or_else(|_| "{}".to_string()),
+        Err(e) => serde_json::json!({ "error": e.to_string() }).to_string(),
+    }
+}
+
+pub fn select_active_world(world_base: &str, world_id: &str) -> String {
+    let base = if world_base.trim().is_empty() {
+        current_world_base()
+    } else {
+        world_base.to_string()
+    };
+    match crate::storage::set_active_world_id(&base, world_id) {
+        Ok(id) => serde_json::json!({ "ok": true, "active_world_id": id }).to_string(),
+        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
+    }
+}
+
+pub fn inspect_mcworld_plan_json(src_path: &str, world_base: &str, override_name: &str) -> String {
+    let base = if world_base.trim().is_empty() {
+        current_world_base()
+    } else {
+        world_base.to_string()
+    };
+    let worlds_root = PathBuf::from(&base).join("worlds");
+    let ov = if override_name.trim().is_empty() {
+        None
+    } else {
+        Some(override_name.trim())
+    };
+    match crate::leveldb_store::inspect_mcworld_plan(
+        std::path::Path::new(src_path),
+        &worlds_root,
+        ov,
+    ) {
+        Ok(plan) => serde_json::to_string(&plan).unwrap_or_else(|_| "{}".to_string()),
+        Err(err) => serde_json::json!({
+            "valid": false,
+            "world_name": "",
+            "target_world_id": "",
+            "chunks_detected": 0,
+            "size_bytes": 0,
+            "entry_count": 0,
+            "warnings": [err],
+            "backup_required": false
+        })
+        .to_string(),
+    }
+}
+
+pub fn apply_mcworld_import_json(
+    src_path: &str,
+    world_base: &str,
+    override_name: &str,
+    confirmed: bool,
+) -> String {
+    let base = if world_base.trim().is_empty() {
+        current_world_base()
+    } else {
+        world_base.to_string()
+    };
+    let ov = if override_name.trim().is_empty() {
+        None
+    } else {
+        Some(override_name.trim())
+    };
+    match crate::leveldb_store::apply_mcworld_import(
+        std::path::Path::new(src_path),
+        &base,
+        ov,
+        confirmed,
+    ) {
+        Ok(plan) => serde_json::json!({ "ok": true, "plan": plan }).to_string(),
+        Err(err) => serde_json::json!({ "ok": false, "error": err }).to_string(),
+    }
+}
+
+pub fn list_world_packs_json(world_base: &str) -> String {
+    let base = if world_base.trim().is_empty() {
+        current_world_base()
+    } else {
+        world_base.to_string()
+    };
+    let fallback = server_config()
+        .lock()
+        .map(|c| c.server_name.clone())
+        .unwrap_or_else(|_| "BedrockDroid".to_string());
+    let wid = crate::storage::active_world_id(&base, &fallback);
+    let wdir = crate::storage::world_dir(&base, &wid);
+    let packs_dir = wdir.join("packs");
+    let reg = if packs_dir.exists() {
+        crate::packs::PackRegistry::scan(&wdir)
+    } else {
+        crate::packs::PackRegistry::scan(std::path::Path::new(&base))
+    };
+    let disabled: std::collections::HashSet<String> =
+        std::fs::read_to_string(wdir.join("disabled_packs.txt"))
+            .map(|t| t.lines().map(|l| l.trim().to_string()).collect())
+            .unwrap_or_default();
+    let items: Vec<serde_json::Value> = reg
+        .packs
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "uuid": p.uuid,
+                "name": p.name,
+                "kind": format!("{:?}", p.kind),
+                "size_bytes": p.data.len(),
+                "enabled": !disabled.contains(&p.uuid),
+            })
+        })
+        .collect();
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn toggle_world_pack(world_base: &str, pack_uuid: &str, enabled: bool) -> bool {
+    let base = if world_base.trim().is_empty() {
+        current_world_base()
+    } else {
+        world_base.to_string()
+    };
+    let fallback = server_config()
+        .lock()
+        .map(|c| c.server_name.clone())
+        .unwrap_or_else(|_| "BedrockDroid".to_string());
+    let wid = crate::storage::active_world_id(&base, &fallback);
+    let wdir = crate::storage::world_dir(&base, &wid);
+    let path = wdir.join("disabled_packs.txt");
+    let mut disabled: std::collections::BTreeSet<String> = std::fs::read_to_string(&path)
+        .map(|t| {
+            t.lines()
+                .map(|l| l.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if enabled {
+        disabled.remove(pack_uuid.trim());
+    } else if !pack_uuid.trim().is_empty() {
+        disabled.insert(pack_uuid.trim().to_string());
+    }
+    let body: String = disabled.into_iter().map(|s| format!("{}\n", s)).collect();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&path, body.as_bytes()).is_ok()
+}
+
+pub fn get_ops_json(world_base: &str) -> String {
+    let base = if world_base.trim().is_empty() {
+        current_world_base()
+    } else {
+        world_base.to_string()
+    };
+    let ops = crate::config::OpList::load(&base);
+    let list: Vec<serde_json::Value> = ops
+        .entries()
+        .iter()
+        .map(|(name, &level)| serde_json::json!({ "name": name, "level": level }))
+        .collect();
+    serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn set_op_level(world_base: &str, player_name: &str, level: u8) -> bool {
+    let base = if world_base.trim().is_empty() {
+        current_world_base()
+    } else {
+        world_base.to_string()
+    };
+    let mut ops = crate::config::OpList::load(&base);
+    ops.set_op(player_name, level);
+    ops.save(&base).is_ok()
+}
+
+pub fn list_online_players_json() -> String {
+    let list: Vec<serde_json::Value> = spawned_players()
+        .lock()
+        .map(|m| {
+            m.values()
+                .map(|p| {
+                    serde_json::json!({
+                        "entity_id": p.entity_id,
+                        "name": p.name,
+                        "x": p.x,
+                        "y": p.y,
+                        "z": p.z,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
 }
 
 #[cfg(test)]

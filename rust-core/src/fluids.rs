@@ -1,3 +1,4 @@
+use crate::dimensions::DimensionId;
 use crate::redstone::{block_state_hash_nbtx_props, NbtProp};
 use crate::world::ChunkStore;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -89,13 +90,18 @@ impl FluidTable {
 
 pub const MAX_FLUID_QUEUE: usize = 4096;
 
+#[derive(Default)]
+struct DimFluidQueues {
+    water_queue: VecDeque<(DimensionId, i32, i32, i32)>,
+    water_queued: HashSet<(DimensionId, i32, i32, i32)>,
+    lava_queue: VecDeque<(DimensionId, i32, i32, i32)>,
+    lava_queued: HashSet<(DimensionId, i32, i32, i32)>,
+}
+
 pub struct FluidEngine {
     pub table: FluidTable,
     current_tick: u64,
-    water_queue: VecDeque<(i32, i32, i32)>,
-    water_queued: HashSet<(i32, i32, i32)>,
-    lava_queue: VecDeque<(i32, i32, i32)>,
-    lava_queued: HashSet<(i32, i32, i32)>,
+    by_dim: HashMap<DimensionId, DimFluidQueues>,
 }
 
 impl Default for FluidEngine {
@@ -109,30 +115,34 @@ impl FluidEngine {
         Self {
             table: FluidTable::new(),
             current_tick: 0,
-            water_queue: VecDeque::new(),
-            water_queued: HashSet::new(),
-            lava_queue: VecDeque::new(),
-            lava_queued: HashSet::new(),
+            by_dim: HashMap::new(),
         }
     }
 
-    fn enqueue(&mut self, kind: FluidKind, pos: (i32, i32, i32)) {
+    fn enqueue(&mut self, dim: DimensionId, kind: FluidKind, pos: (i32, i32, i32)) {
+        let q = self.by_dim.entry(dim).or_default();
+        let key = (dim, pos.0, pos.1, pos.2);
         match kind {
             FluidKind::Water => {
-                if self.water_queue.len() < MAX_FLUID_QUEUE && self.water_queued.insert(pos) {
-                    self.water_queue.push_back(pos);
+                if q.water_queue.len() < MAX_FLUID_QUEUE && q.water_queued.insert(key) {
+                    q.water_queue.push_back(key);
                 }
             }
             FluidKind::Lava => {
-                if self.lava_queue.len() < MAX_FLUID_QUEUE && self.lava_queued.insert(pos) {
-                    self.lava_queue.push_back(pos);
+                if q.lava_queue.len() < MAX_FLUID_QUEUE && q.lava_queued.insert(key) {
+                    q.lava_queue.push_back(key);
                 }
             }
         }
     }
 
-    /// Notifica un cambio en `pos` (colocación de agua/lava o rotura adyacente) para agendar flujo.
-    pub fn on_block_changed(&mut self, store: &ChunkStore, pos: (i32, i32, i32)) {
+    /// Notifica un cambio en `pos` en una dimensión específica para agendar flujo aislado por `DimensionId`.
+    pub fn on_block_changed_in_dim(
+        &mut self,
+        dim: DimensionId,
+        store: &ChunkStore,
+        pos: (i32, i32, i32),
+    ) {
         let (x, y, z) = pos;
         let candidates = [
             (x, y, z),
@@ -145,30 +155,59 @@ impl FluidEngine {
         ];
         for c in candidates {
             if let Some((kind, _)) = self.table.classify(store.get_block(c.0, c.1, c.2)) {
-                self.enqueue(kind, c);
+                self.enqueue(dim, kind, c);
             }
         }
     }
 
-    /// Avanza 1 tick (20 TPS) procesando agua cada 5 ticks y lava cada 30 ticks (tope 64 cambios/tick).
-    pub fn drain_tick(&mut self, store: &mut ChunkStore) -> Vec<FluidUpdate> {
-        self.current_tick = self.current_tick.saturating_add(1);
-        let mut updates = Vec::new();
+    /// Notifica un cambio en `pos` (Overworld por defecto) para agendar flujo.
+    pub fn on_block_changed(&mut self, store: &ChunkStore, pos: (i32, i32, i32)) {
+        self.on_block_changed_in_dim(DimensionId::Overworld, store, pos);
+    }
 
-        if self.current_tick.is_multiple_of(WATER_TICK_DELAY) {
-            self.step_kind(store, FluidKind::Water, &mut updates);
+    /// Avanza 1 tick (20 TPS) en una dimensión específica.
+    pub fn drain_tick_in_dim(
+        &mut self,
+        dim: DimensionId,
+        store: &mut ChunkStore,
+    ) -> Vec<FluidUpdate> {
+        self.drain_tick_in_dim_with_intervals(dim, store, WATER_TICK_DELAY, LAVA_TICK_DELAY)
+    }
+
+    /// Avanza 1 tick con intervalos configurables (usado por `HardwareTier` Eco/Standard/Full).
+    pub fn drain_tick_in_dim_with_intervals(
+        &mut self,
+        dim: DimensionId,
+        store: &mut ChunkStore,
+        water_delay: u64,
+        lava_delay: u64,
+    ) -> Vec<FluidUpdate> {
+        if dim == DimensionId::Overworld {
+            self.current_tick = self.current_tick.saturating_add(1);
         }
-        if self.current_tick.is_multiple_of(LAVA_TICK_DELAY)
-            && updates.len() < MAX_FLUID_UPDATES_PER_TICK
-        {
-            self.step_kind(store, FluidKind::Lava, &mut updates);
+        let tick = self.current_tick.max(1);
+        let mut updates = Vec::new();
+        let w_delay = water_delay.max(1);
+        let l_delay = lava_delay.max(1);
+
+        if tick.is_multiple_of(w_delay) {
+            self.step_kind(dim, store, FluidKind::Water, &mut updates);
+        }
+        if tick.is_multiple_of(l_delay) && updates.len() < MAX_FLUID_UPDATES_PER_TICK {
+            self.step_kind(dim, store, FluidKind::Lava, &mut updates);
         }
 
         updates
     }
 
+    /// Avanza 1 tick (20 TPS) procesando agua cada 5 ticks y lava cada 30 ticks (tope 64 cambios/tick).
+    pub fn drain_tick(&mut self, store: &mut ChunkStore) -> Vec<FluidUpdate> {
+        self.drain_tick_in_dim(DimensionId::Overworld, store)
+    }
+
     fn step_kind(
         &mut self,
+        dim: DimensionId,
         store: &mut ChunkStore,
         kind: FluidKind,
         updates: &mut Vec<FluidUpdate>,
@@ -177,29 +216,38 @@ impl FluidEngine {
             FluidKind::Water => WATER_MAX_DEPTH,
             FluidKind::Lava => LAVA_MAX_DEPTH,
         };
-        let batch_len = match kind {
-            FluidKind::Water => self.water_queue.len(),
-            FluidKind::Lava => self.lava_queue.len(),
-        };
+        let batch_len = self
+            .by_dim
+            .get(&dim)
+            .map(|q| match kind {
+                FluidKind::Water => q.water_queue.len(),
+                FluidKind::Lava => q.lava_queue.len(),
+            })
+            .unwrap_or(0);
 
         for _ in 0..batch_len {
             if updates.len() >= MAX_FLUID_UPDATES_PER_TICK {
                 break;
             }
-            let pos = match kind {
-                FluidKind::Water => {
-                    let Some(p) = self.water_queue.pop_front() else {
-                        break;
-                    };
-                    self.water_queued.remove(&p);
-                    p
-                }
-                FluidKind::Lava => {
-                    let Some(p) = self.lava_queue.pop_front() else {
-                        break;
-                    };
-                    self.lava_queued.remove(&p);
-                    p
+            let pos = {
+                let Some(q) = self.by_dim.get_mut(&dim) else {
+                    break;
+                };
+                match kind {
+                    FluidKind::Water => {
+                        let Some(k) = q.water_queue.pop_front() else {
+                            break;
+                        };
+                        q.water_queued.remove(&k);
+                        (k.1, k.2, k.3)
+                    }
+                    FluidKind::Lava => {
+                        let Some(k) = q.lava_queue.pop_front() else {
+                            break;
+                        };
+                        q.lava_queued.remove(&k);
+                        (k.1, k.2, k.3)
+                    }
                 }
             };
 
@@ -252,7 +300,7 @@ impl FluidEngine {
                             .classify(store.get_block(nb.0, nb.1, nb.2))
                             .is_some_and(|(k, _)| k == kind)
                         {
-                            self.enqueue(kind, nb);
+                            self.enqueue(dim, kind, nb);
                         }
                     }
                     continue;
@@ -286,7 +334,7 @@ impl FluidEngine {
                         pos: below,
                         runtime_id: fall_id,
                     });
-                    self.enqueue(kind, below);
+                    self.enqueue(dim, kind, below);
                     continue;
                 }
             }
@@ -321,7 +369,7 @@ impl FluidEngine {
                             pos: nb,
                             runtime_id: next_id,
                         });
-                        self.enqueue(kind, nb);
+                        self.enqueue(dim, kind, nb);
                     }
                 } else if self.table.is_air(nb_id) {
                     store.set_block(nb.0, nb.1, nb.2, next_id);
@@ -329,7 +377,7 @@ impl FluidEngine {
                         pos: nb,
                         runtime_id: next_id,
                     });
-                    self.enqueue(kind, nb);
+                    self.enqueue(dim, kind, nb);
                 }
             }
         }
