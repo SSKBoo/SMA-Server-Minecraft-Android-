@@ -137,6 +137,8 @@ pub struct ServerConfig {
     pub allow_list: bool,
     pub view_distance: u8,
     pub java_port: u16,
+    pub redstone_parity: String,
+    pub max_redstone_updates_per_tick: usize,
 }
 
 impl Default for ServerConfig {
@@ -152,11 +154,20 @@ impl Default for ServerConfig {
             allow_list: false,
             view_distance: 4,
             java_port: 25565,
+            redstone_parity: "bedrock".to_string(),
+            max_redstone_updates_per_tick: 512,
         }
     }
 }
 
 impl ServerConfig {
+    pub fn redstone_parity_mode(&self) -> crate::redstone::RedstoneParity {
+        if self.redstone_parity.eq_ignore_ascii_case("java") {
+            crate::redstone::RedstoneParity::JavaTechnical
+        } else {
+            crate::redstone::RedstoneParity::BedrockVanilla
+        }
+    }
     pub fn properties_path(base: &str) -> PathBuf {
         Path::new(base).join("server.properties")
     }
@@ -235,6 +246,17 @@ impl ServerConfig {
                                     }
                                 }
                             }
+                            "redstone-parity" => {
+                                let mode = val.to_ascii_lowercase();
+                                if matches!(mode.as_str(), "bedrock" | "java") {
+                                    cfg.redstone_parity = mode;
+                                }
+                            }
+                            "max-redstone-updates-per-tick" => {
+                                if let Ok(limit) = val.parse::<usize>() {
+                                    cfg.max_redstone_updates_per_tick = limit.clamp(64, 8192);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -270,7 +292,9 @@ impl ServerConfig {
              online-mode={}\n\
              allow-list={}\n\
              view-distance={}\n\
-             java-port={}\n",
+             java-port={}\n\
+             redstone-parity={}\n\
+             max-redstone-updates-per-tick={}\n",
             sanitize_prop_value(&self.server_name),
             sanitize_prop_value(&self.gamemode),
             self.difficulty,
@@ -280,7 +304,9 @@ impl ServerConfig {
             self.online_mode,
             self.allow_list,
             self.view_distance,
-            self.java_port.max(1024)
+            self.java_port.max(1024),
+            sanitize_prop_value(&self.redstone_parity),
+            self.max_redstone_updates_per_tick.clamp(64, 8192)
         );
         atomic_write(&path, content.as_bytes())
     }

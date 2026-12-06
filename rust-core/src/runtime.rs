@@ -5,9 +5,8 @@ use acacia_nethernet::{
     Connection, Event as RtcEvent, Signal, SignalKind, PROBE_PATH,
 };
 use acacia_session::proto::types::{
-    Action, BlockCoordinates, ContainerSlotType, FullContainerName, GameMode, ItemV4, ItemV4Extra,
-    TransactionTransactionData, TransactionUseItemActionType, UpdateBlockFlags, Vec2f, Vec3f,
-    WindowIDVarint,
+    Action, ContainerSlotType, FullContainerName, GameMode, ItemV4, ItemV4Extra,
+    TransactionTransactionData, TransactionUseItemActionType, Vec2f, Vec3f, WindowIDVarint,
 };
 use acacia_session::proto::{
     encode_packet, packet_name,
@@ -19,7 +18,7 @@ use acacia_session::proto::{
         NetworkSettingsCompressionAlgorithm, PlayStatus, PlayStatusStatus, PlayerAction,
         RequestChunkRadius, RequestNetworkSettings, ResourcePackClientResponse,
         ResourcePackClientResponseResponseStatus, ServerToClientHandshake,
-        SetLocalPlayerAsInitialized, SetPlayerGameType, Text, TextContent, UpdateBlock,
+        SetLocalPlayerAsInitialized, SetPlayerGameType, Text, TextContent,
     },
     Packet, RawPacket,
 };
@@ -71,6 +70,8 @@ fn current_world_base() -> String {
 pub enum BroadcastTarget {
     /// Todos los peers conectados (chat, `/time`, `UpdateBlock`).
     All,
+    /// Todos los peers en una dimensión específica (Overworld/Nether/TheEnd).
+    Dimension(crate::dimensions::DimensionId),
     /// Todos menos el emisor (movimiento: el cliente es autoritativo de su propia posición).
     AllExcept(SocketAddr),
     /// Solo un peer (respuestas a comandos que afectan al propio jugador: `/tp`, `/gamemode`).
@@ -80,11 +81,22 @@ pub enum BroadcastTarget {
 impl BroadcastTarget {
     pub fn includes(&self, addr: SocketAddr) -> bool {
         match self {
-            BroadcastTarget::All => true,
+            BroadcastTarget::All | BroadcastTarget::Dimension(_) => true,
             BroadcastTarget::AllExcept(ex) => *ex != addr,
             BroadcastTarget::Only(only) => *only == addr,
         }
     }
+
+    pub fn includes_in_dim(&self, addr: SocketAddr, dim: crate::dimensions::DimensionId) -> bool {
+        match self {
+            BroadcastTarget::Dimension(target_dim) => *target_dim == dim,
+            _ => self.includes(addr),
+        }
+    }
+}
+
+fn publish_to_dim(dim: crate::dimensions::DimensionId, raw: Bytes) {
+    publish_to(BroadcastTarget::Dimension(dim), raw);
 }
 
 #[derive(Debug, Clone)]
@@ -269,7 +281,10 @@ impl crate::plugins_wasm::WasmHostCallbacks for RuntimeWasmCallbacks {
 fn dispatch_datapack_command(cmd: &str) {
     let trimmed = cmd.trim();
     if let Some(msg) = trimmed.strip_prefix("/say ") {
-        let _ = msg;
+        let text = msg.trim();
+        if !text.is_empty() {
+            publish_broadcast(build_v2225_raw_text_bytes(&format!("[Servidor] {}", text)));
+        }
     } else if let Some(rest) = trimmed.strip_prefix("/time set ") {
         let val = match rest.trim() {
             "day" => 1000,
@@ -4816,6 +4831,56 @@ pub fn apply_block_place(x: i32, y: i32, z: i32, block_runtime_id: u32) {
     );
 }
 
+fn on_block_placed_hook(
+    dim: crate::dimensions::DimensionId,
+    x: i32,
+    y: i32,
+    z: i32,
+    effective_id: u32,
+    rs: &mut crate::redstone::RedstoneEngine,
+) {
+    let dim_id = dim.as_i32();
+    if effective_id == block_state_hash_nbtx("minecraft:sculk_shrieker") {
+        if let Ok(mut sw) = sculk_world().lock() {
+            sw.register_shrieker((x, y, z));
+        }
+    } else if effective_id == block_state_hash_nbtx("minecraft:copper_block") {
+        if let Ok(mut cw) = copper_world().lock() {
+            cw.register((x, y, z), "copper_block");
+        }
+    } else if effective_id == block_state_hash_nbtx("minecraft:lightning_rod") {
+        if let Ok(mut ws) = weather_state().lock() {
+            ws.register_lightning_rod_in_dim(dim, (x, y, z));
+        }
+    }
+    let hopper_id = block_state_hash_nbtx("minecraft:hopper");
+    let dispenser_id = block_state_hash_nbtx("minecraft:dispenser");
+    let dropper_id = block_state_hash_nbtx("minecraft:dropper");
+    let crafter_id = block_state_hash_nbtx("minecraft:crafter");
+    let copper_bulb_id = block_state_hash_nbtx("minecraft:copper_bulb");
+    if effective_id == hopper_id {
+        rs.register_hopper((x, y, z));
+    } else if effective_id == dispenser_id || effective_id == dropper_id {
+        rs.register_dispenser((x, y, z), effective_id == dispenser_id);
+    } else if effective_id == crafter_id {
+        rs.crafters.entry((dim_id, x, y, z)).or_default();
+    } else if effective_id == copper_bulb_id {
+        rs.copper_bulbs.entry((dim_id, x, y, z)).or_default();
+    }
+}
+
+fn on_block_broken_hook(
+    dim: crate::dimensions::DimensionId,
+    x: i32,
+    y: i32,
+    z: i32,
+    prev_id: u32,
+    rs: &mut crate::redstone::RedstoneEngine,
+) {
+    let _ = prev_id;
+    rs.on_block_removed((dim.as_i32(), x, y, z));
+}
+
 /// Registra la colocación de un bloque en la dimensión indicada y la difunde a todos los peers.
 pub fn apply_block_place_in_dim(
     dim: crate::dimensions::DimensionId,
@@ -4889,11 +4954,7 @@ pub fn apply_block_place_in_dim(
         let rsu = redstone_engine()
             .lock()
             .map(|mut rs| {
-                if effective_id == hopper_id {
-                    rs.register_hopper((x, y, z));
-                } else if effective_id == dispenser_id || effective_id == dropper_id {
-                    rs.register_dispenser((x, y, z), effective_id == dispenser_id);
-                }
+                on_block_placed_hook(dim, x, y, z, effective_id, &mut rs);
                 rs.on_block_changed(&mut store, (x, y, z))
             })
             .unwrap_or_default();
@@ -4922,7 +4983,7 @@ pub fn apply_block_place_in_dim(
         effective_id
     };
     invalidate_chunk_cache_block(dim.as_i32(), x, z);
-    publish_broadcast(build_v2225_update_block_bytes(x, y, z, final_id));
+    publish_to_dim(dim, build_v2225_update_block_bytes(x, y, z, final_id));
     invalidate_chunk_cache_block(dim.as_i32(), x, z);
     crate::bridge::cross_play_bus().publish(crate::bridge::UnifiedEvent::BlockUpdate {
         x,
@@ -4979,7 +5040,10 @@ pub fn apply_block_break_in_dim(
         }
         let rsu = redstone_engine()
             .lock()
-            .map(|mut rs| rs.on_block_changed(&mut store, (x, y, z)))
+            .map(|mut rs| {
+                on_block_broken_hook(dim, x, y, z, prev, &mut rs);
+                rs.on_block_changed(&mut store, (x, y, z))
+            })
             .unwrap_or_default();
         let c_items = container_store()
             .lock()
@@ -5066,7 +5130,7 @@ pub fn handle_auth_input_block_actions(
             }
             for a in &extras.block_actions {
                 if is_block_destroy_action(a.action) {
-                    apply_block_break(a.x, a.y, a.z);
+                    apply_block_break_in_dim(progress.dimension, a.x, a.y, a.z);
                     progress.blocks_broken = progress.blocks_broken.saturating_add(1);
                     broken.push((a.x, a.y, a.z));
                     log::info!(
@@ -6463,47 +6527,15 @@ pub fn send_spawn_finish_sequence(
         let mut inv_buf = BytesMut::new();
         encode_packet(&inventory, &mut inv_buf);
         let crafting_pkt = crate::crafting::build_v2225_crafting_data_bytes();
-        let crafting_batch = session.encode(&[crafting_pkt]);
-        conn.send(crafting_batch, now);
-
-        let inv_batch = session.encode(&[inv_buf.freeze()]);
-        conn.send(inv_batch, now);
+        send_session_batch(conn, session, progress, &[crafting_pkt], now);
+        send_session_batch(conn, session, progress, &[inv_buf.freeze()], now);
         log::info!(
             "[Bedrock World] InventoryContent (0x31) enviado a {} (36 slots)",
             peer_addr
         );
 
-        // Fase 4: reenviar bloques modificados antes del PlayStatus de spawn.
-        if let Ok(store) = world_store().lock() {
-            let map = store.overrides_map();
-            if !map.is_empty() {
-                for ((x, y, z), block_id) in map.iter() {
-                    let update = UpdateBlock {
-                        position: BlockCoordinates {
-                            x: *x,
-                            y: *y,
-                            z: *z,
-                        },
-                        block_runtime_id: normalize_override_runtime_id(*block_id),
-                        flags: UpdateBlockFlags(3),
-                        layer: 0,
-                    };
-                    let mut buf = BytesMut::new();
-                    encode_packet(&update, &mut buf);
-                    let batch = session.encode(&[buf.freeze()]);
-                    conn.send(batch, now);
-                }
-                log::info!(
-                    "[Bedrock World] Reenviados {} bloques modificados a {} antes de PlayStatus",
-                    map.len(),
-                    peer_addr
-                );
-            }
-        }
-
         if let Ok(spawn_status) = build_v2225_player_spawn_status_bytes() {
-            let status_batch = session.encode(&[spawn_status]);
-            conn.send(status_batch, now);
+            send_session_batch(conn, session, progress, &[spawn_status], now);
             progress.has_sent_player_spawn_entities = true;
             progress.has_sent_player_spawn_status = true;
             progress.pending_spawn_finish = false;
@@ -6592,8 +6624,7 @@ pub fn pump_pending_chunks_batch(
                 if first_packet_size == 0 {
                     first_packet_size = chunk_bytes.len();
                 }
-                let batch = session.encode(&[chunk_bytes]);
-                conn.send(batch, now);
+                send_session_batch(conn, session, progress, &[chunk_bytes], now);
                 batch_sent += 1;
                 progress.chunks_sent_count = progress.chunks_sent_count.saturating_add(1);
                 if progress.chunks_sent_count == 1 {
@@ -8653,57 +8684,7 @@ pub fn handle_bedrock_session_data(
                                                 || clicked_block == stonecutter_id
                                                 || clicked_block == smithing_id
                                             {
-                                                let shulker_id =
-                                                    block_state_hash_nbtx("minecraft:shulker_box");
-                                                let ender_chest_id =
-                                                    block_state_hash_nbtx("minecraft:ender_chest");
-                                                if clicked_block == shulker_id {
-                                                    let wid =
-                                                        (progress.next_window_id % 100).max(1);
-                                                    progress.next_window_id =
-                                                        wid.wrapping_add(1).max(1);
-                                                    progress.open_container =
-                                                        Some((wid, 13, (pos.x, pos.y, pos.z)));
-                                                    publish_to(
-                                                        BroadcastTarget::Only(peer_addr),
-                                                        crate::containers::build_v2225_container_open_bytes(
-                                                            wid, 0, pos.x, pos.y, pos.z,
-                                                        ),
-                                                    );
-                                                    if let Ok(mut cs) = container_store().lock() {
-                                                        let slots =
-                                                            cs.shulker_mut((pos.x, pos.y, pos.z));
-                                                        publish_to(
-                                                            BroadcastTarget::Only(peer_addr),
-                                                            build_v2225_container_content_bytes(
-                                                                wid, slots, 7,
-                                                            ),
-                                                        );
-                                                    }
-                                                    container_handled = true;
-                                                } else if clicked_block == ender_chest_id {
-                                                    let wid =
-                                                        (progress.next_window_id % 100).max(1);
-                                                    progress.next_window_id =
-                                                        wid.wrapping_add(1).max(1);
-                                                    progress.open_container =
-                                                        Some((wid, 27, (pos.x, pos.y, pos.z)));
-                                                    publish_to(
-                                                        BroadcastTarget::Only(peer_addr),
-                                                        crate::containers::build_v2225_container_open_bytes(
-                                                            wid, 0, pos.x, pos.y, pos.z,
-                                                        ),
-                                                    );
-                                                    publish_to(
-                                                        BroadcastTarget::Only(peer_addr),
-                                                        build_v2225_container_content_bytes(
-                                                            wid,
-                                                            &progress.inventory.ender_chest,
-                                                            7,
-                                                        ),
-                                                    );
-                                                    container_handled = true;
-                                                } else {
+                                                {
                                                     let wid =
                                                         (progress.next_window_id % 100).max(1);
                                                     progress.next_window_id =
@@ -10586,8 +10567,13 @@ pub fn start_async_engine(
                                 && peer.progress.pending_chunks.is_empty()
                             {
                                 let ping_pkt = build_network_stack_latency_packet_bytes(ts_ns, true);
-                                let batch = peer.session.encode(&[ping_pkt]);
-                                peer.conn.send(batch, now);
+                                send_session_batch(
+                                    &mut peer.conn,
+                                    &mut peer.session,
+                                    &mut peer.progress,
+                                    &[ping_pkt],
+                                    now,
+                                );
                                 peer.progress.keepalives_sent =
                                     peer.progress.keepalives_sent.saturating_add(1);
                                 if peer.progress.keepalives_sent == 1 || peer.progress.keepalives_sent % 15 == 0 {
@@ -10654,14 +10640,20 @@ pub fn start_async_engine(
                     // 3) sculk_world() / boss_world() / raid_manager() -> peers
                     let (rs_updates, fluid_updates, drop_res, falling_res, bubble_deltas, conduit_targets) =
                         if let Ok(mut store) = world_store().lock() {
+                        let (rs_budget, rs_parity) = server_config()
+                            .lock()
+                            .map(|c| (c.max_redstone_updates_per_tick, c.redstone_parity_mode()))
+                            .unwrap_or((512, crate::redstone::RedstoneParity::BedrockVanilla));
                         let rsu = if let (Ok(mut cs), Ok(mut dw), Ok(mut pw), Ok(mut rs)) = (
                             container_store().lock(),
                             drop_world().lock(),
                             projectile_world().lock(),
                             redstone_engine().lock(),
                         ) {
-                            rs.drain_tick_with_containers(
+                            rs.set_parity(rs_parity);
+                            rs.drain_tick_budgeted(
                                 &mut store,
+                                rs_budget,
                                 Some(&mut cs),
                                 Some(&mut dw),
                                 Some(&mut pw),
@@ -10669,7 +10661,10 @@ pub fn start_async_engine(
                         } else {
                             redstone_engine()
                                 .lock()
-                                .map(|mut rs| rs.drain_tick(&mut store))
+                                .map(|mut rs| {
+                                    rs.set_parity(rs_parity);
+                                    rs.drain_tick_budgeted(&mut store, rs_budget, None, None, None)
+                                })
                                 .unwrap_or_default()
                         };
                         let flu = fluid_engine()
@@ -11586,11 +11581,16 @@ pub fn start_async_engine(
                         let mut outbound: Vec<(SocketAddr, Vec<u8>)> = Vec::new();
                         if let Ok(mut guard) = peers.lock() {
                             for peer in guard.values_mut() {
-                                if !msg.target.includes(peer.remote_addr) {
+                                if !msg.target.includes_in_dim(peer.remote_addr, peer.progress.dimension) {
                                     continue;
                                 }
-                                let batch = peer.session.encode(std::slice::from_ref(&msg.raw));
-                                peer.conn.send(batch, now);
+                                send_session_batch(
+                                    &mut peer.conn,
+                                    &mut peer.session,
+                                    &mut peer.progress,
+                                    std::slice::from_ref(&msg.raw),
+                                    now,
+                                );
                                 while let Some(tx) = peer.conn.poll_transmit() {
                                     peer.progress.outbound_packets_sent =
                                         peer.progress.outbound_packets_sent.saturating_add(1);

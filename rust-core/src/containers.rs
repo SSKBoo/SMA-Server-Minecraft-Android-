@@ -68,6 +68,7 @@ pub struct FurnaceState {
 
 type BlockPos = (i32, i32, i32);
 type DimBlockPos = (i32, i32, i32, i32);
+pub type DimPos = DimBlockPos;
 type FurnaceDiskEntry = (BlockPos, Vec<SerSlot>, i32, i32, i32);
 type DimFurnaceDiskEntry = (DimBlockPos, Vec<SerSlot>, i32, i32, i32);
 type BrewingStandDiskEntry = (BlockPos, Vec<SerSlot>, SerSlot, SerSlot, u8, u16);
@@ -132,6 +133,9 @@ pub struct ContainerStore {
     shulker_boxes: HashMap<DimBlockPos, [InvSlot; CHEST_SLOTS]>,
     shulker_item_payloads: HashMap<i32, [InvSlot; CHEST_SLOTS]>,
     next_shulker_payload_id: i32,
+    lru_order: std::collections::VecDeque<DimBlockPos>,
+    spilled_disk: ContainersDisk,
+    spill_dir: Option<PathBuf>,
 }
 
 impl ContainerStore {
@@ -139,17 +143,42 @@ impl ContainerStore {
         Self::default()
     }
 
-    fn evict_if_full(&mut self) {
-        let total = self.chests.len()
+    pub fn set_spill_dir(&mut self, dir: PathBuf) {
+        self.spill_dir = Some(dir);
+    }
+
+    pub fn spilled_count(&self) -> usize {
+        self.spilled_disk.dim_chests.len()
+            + self.spilled_disk.dim_furnaces.len()
+            + self.spilled_disk.dim_hoppers.len()
+            + self.spilled_disk.dim_dispensers.len()
+            + self.spilled_disk.dim_brewing_stands.len()
+            + self.spilled_disk.dim_barrels.len()
+            + self.spilled_disk.dim_shulker_boxes.len()
+    }
+
+    fn touch_lru(&mut self, key: DimBlockPos) {
+        if let Some(pos) = self.lru_order.iter().position(|k| *k == key) {
+            self.lru_order.remove(pos);
+        }
+        self.lru_order.push_back(key);
+    }
+
+    fn active_len(&self) -> usize {
+        self.chests.len()
             + self.furnaces.len()
             + self.hoppers.len()
             + self.dispensers.len()
             + self.brewing_stands.len()
             + self.barrels.len()
-            + self.shulker_boxes.len();
-        if total < MAX_CONTAINERS {
+            + self.shulker_boxes.len()
+    }
+
+    fn evict_if_full(&mut self) {
+        if self.active_len() < MAX_CONTAINERS {
             return;
         }
+        // 1) Purgar primero contenedores completamente vacíos sin tocar los que tienen ítems.
         if let Some(&empty_pos) = self
             .chests
             .iter()
@@ -186,16 +215,91 @@ impl ContainerStore {
             self.dispensers.remove(&empty_pos);
             return;
         }
-        if let Some(&any_pos) = self.chests.keys().next() {
-            self.chests.remove(&any_pos);
-        } else if let Some(&any_pos) = self.furnaces.keys().next() {
-            self.furnaces.remove(&any_pos);
-        } else if let Some(&any_pos) = self.hoppers.keys().next() {
-            self.hoppers.remove(&any_pos);
-        } else if let Some(&any_pos) = self.dispensers.keys().next() {
-            self.dispensers.remove(&any_pos);
-        } else if let Some(&any_pos) = self.brewing_stands.keys().next() {
-            self.brewing_stands.remove(&any_pos);
+        if let Some(&empty_pos) = self
+            .barrels
+            .iter()
+            .find(|(_, slots)| slots.iter().all(|s| s.is_empty()))
+            .map(|(p, _)| p)
+        {
+            self.barrels.remove(&empty_pos);
+            return;
+        }
+        if let Some(&empty_pos) = self
+            .shulker_boxes
+            .iter()
+            .find(|(_, slots)| slots.iter().all(|s| s.is_empty()))
+            .map(|(p, _)| p)
+        {
+            self.shulker_boxes.remove(&empty_pos);
+            return;
+        }
+        if let Some(&empty_pos) = self
+            .brewing_stands
+            .iter()
+            .find(|(_, b)| b.bottles.iter().all(|s| s.is_empty()) && b.ingredient.is_empty())
+            .map(|(p, _)| p)
+        {
+            self.brewing_stands.remove(&empty_pos);
+            return;
+        }
+
+        // 2) Si todos contienen ítems, volcar el LRU a disco/archivo de respaldo antes de retirarlo de RAM.
+        let victim = self
+            .lru_order
+            .pop_front()
+            .or_else(|| self.chests.keys().next().copied())
+            .or_else(|| self.furnaces.keys().next().copied())
+            .or_else(|| self.hoppers.keys().next().copied())
+            .or_else(|| self.dispensers.keys().next().copied())
+            .or_else(|| self.barrels.keys().next().copied())
+            .or_else(|| self.shulker_boxes.keys().next().copied())
+            .or_else(|| self.brewing_stands.keys().next().copied());
+
+        if let Some(key) = victim {
+            if let Some(slots) = self.chests.remove(&key) {
+                self.spilled_disk
+                    .dim_chests
+                    .push((key, slots.iter().copied().map(SerSlot::from).collect()));
+            } else if let Some(f) = self.furnaces.remove(&key) {
+                self.spilled_disk.dim_furnaces.push((
+                    key,
+                    f.slots.iter().copied().map(SerSlot::from).collect(),
+                    f.cook_time,
+                    f.burn_time,
+                    f.burn_duration,
+                ));
+            } else if let Some(slots) = self.hoppers.remove(&key) {
+                self.spilled_disk
+                    .dim_hoppers
+                    .push((key, slots.iter().copied().map(SerSlot::from).collect()));
+            } else if let Some(slots) = self.dispensers.remove(&key) {
+                self.spilled_disk
+                    .dim_dispensers
+                    .push((key, slots.iter().copied().map(SerSlot::from).collect()));
+            } else if let Some(slots) = self.barrels.remove(&key) {
+                self.spilled_disk
+                    .dim_barrels
+                    .push((key, slots.iter().copied().map(SerSlot::from).collect()));
+            } else if let Some(slots) = self.shulker_boxes.remove(&key) {
+                self.spilled_disk
+                    .dim_shulker_boxes
+                    .push((key, slots.iter().copied().map(SerSlot::from).collect()));
+            } else if let Some(b) = self.brewing_stands.remove(&key) {
+                self.spilled_disk.dim_brewing_stands.push((
+                    key,
+                    b.bottles.iter().copied().map(SerSlot::from).collect(),
+                    SerSlot::from(b.ingredient),
+                    SerSlot::from(b.fuel),
+                    b.fuel_charges,
+                    b.brew_time,
+                ));
+            }
+            if let Some(dir) = &self.spill_dir {
+                let spill_path = dir.join("containers_spill.json");
+                if let Ok(json) = serde_json::to_vec(&self.spilled_disk) {
+                    let _ = std::fs::write(spill_path, json);
+                }
+            }
         }
     }
 
@@ -447,6 +551,122 @@ impl ContainerStore {
     /// Extrae 1 unidad del primer slot no vacío del contenedor en `pos` (hornos desde `slots[2]`).
     pub fn take_one_from(&mut self, pos: (i32, i32, i32)) -> Option<InvSlot> {
         self.take_one_from_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
+    /// Mueve cualquier contenedor de `from` a `to` (Movable Block Entities).
+    pub fn move_container(&mut self, from: DimPos, to: DimPos) -> bool {
+        if let Some(c) = self.chests.remove(&from) {
+            self.chests.insert(to, c);
+            self.touch_lru(to);
+            return true;
+        }
+        if let Some(f) = self.furnaces.remove(&from) {
+            self.furnaces.insert(to, f);
+            self.touch_lru(to);
+            return true;
+        }
+        if let Some(h) = self.hoppers.remove(&from) {
+            self.hoppers.insert(to, h);
+            self.touch_lru(to);
+            return true;
+        }
+        if let Some(d) = self.dispensers.remove(&from) {
+            self.dispensers.insert(to, d);
+            self.touch_lru(to);
+            return true;
+        }
+        if let Some(b) = self.brewing_stands.remove(&from) {
+            self.brewing_stands.insert(to, b);
+            self.touch_lru(to);
+            return true;
+        }
+        if let Some(b) = self.barrels.remove(&from) {
+            self.barrels.insert(to, b);
+            self.touch_lru(to);
+            return true;
+        }
+        if let Some(s) = self.shulker_boxes.remove(&from) {
+            self.shulker_boxes.insert(to, s);
+            self.touch_lru(to);
+            return true;
+        }
+        false
+    }
+
+    /// Señal de comparador `0..=15` para un contenedor en `DimPos`.
+    pub fn comparator_signal_at(&self, pos: DimPos) -> u8 {
+        let slots: &[InvSlot] = if let Some(c) = self.chests.get(&pos) {
+            c
+        } else if let Some(f) = self.furnaces.get(&pos) {
+            &f.slots
+        } else if let Some(h) = self.hoppers.get(&pos) {
+            h
+        } else if let Some(d) = self.dispensers.get(&pos) {
+            d
+        } else if let Some(b) = self.barrels.get(&pos) {
+            b
+        } else if let Some(s) = self.shulker_boxes.get(&pos) {
+            s
+        } else {
+            return 0;
+        };
+        let total = slots.len().max(1) as f32;
+        let sum: f32 = slots
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| f32::from(s.count) / 64.0)
+            .sum();
+        if sum <= 0.0 {
+            0
+        } else {
+            ((1.0 + (sum / total).clamp(0.0, 1.0) * 14.0).floor() as u8).clamp(1, 15)
+        }
+    }
+
+    /// Inserta 1 ítem respetando caras en hornos (`side == 1` arriba -> input slot 0; lados -> fuel slot 1).
+    pub fn insert_one_from_side(&mut self, pos: DimPos, side: u8, item: InvSlot) -> bool {
+        if item.is_empty() {
+            return false;
+        }
+        if let Some(f) = self.furnaces.get_mut(&pos) {
+            let slot_idx = if side == 1 {
+                0
+            } else if side >= 2 {
+                1
+            } else {
+                return false;
+            };
+            let s = &mut f.slots[slot_idx];
+            if !s.is_empty()
+                && s.network_id == item.network_id
+                && s.block_runtime_id == item.block_runtime_id
+                && s.count < 64
+            {
+                s.count += 1;
+                return true;
+            }
+            if s.is_empty() {
+                *s = InvSlot { count: 1, ..item };
+                return true;
+            }
+            return false;
+        }
+        let dim = match pos.0 {
+            1 => crate::dimensions::DimensionId::Nether,
+            2 => crate::dimensions::DimensionId::TheEnd,
+            _ => crate::dimensions::DimensionId::Overworld,
+        };
+        self.insert_one_into_in_dim(dim, (pos.1, pos.2, pos.3), item)
+    }
+
+    /// Extrae 1 ítem desde abajo (en hornos solo extrae de `slots[2]` output).
+    pub fn take_one_from_bottom(&mut self, pos: DimPos) -> Option<InvSlot> {
+        let dim = match pos.0 {
+            1 => crate::dimensions::DimensionId::Nether,
+            2 => crate::dimensions::DimensionId::TheEnd,
+            _ => crate::dimensions::DimensionId::Overworld,
+        };
+        self.take_one_from_in_dim(dim, (pos.1, pos.2, pos.3))
     }
 
     pub fn take_all_items_at_in_dim(
@@ -1298,5 +1518,26 @@ mod tests {
         assert_eq!(ne.network_id, 264);
         assert_eq!(ne.stack_network_id, 99);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn evict_if_full_never_drops_containers_with_items() {
+        let mut store = ContainerStore::new();
+        for i in 0..(MAX_CONTAINERS as i32) {
+            store.chest_mut((i, 64, 0))[0] = InvSlot {
+                network_id: 264,
+                count: 5,
+                ..Default::default()
+            };
+            store.touch_lru((0, i, 64, 0));
+        }
+        // Agregar un cofre más dispara evict_if_full() volcando el LRU a spilled_disk sin perder ítems
+        store.chest_mut((99999, 64, 0))[0] = InvSlot {
+            network_id: 265,
+            count: 3,
+            ..Default::default()
+        };
+        assert_eq!(store.spilled_count(), 1);
+        assert_eq!(store.spilled_disk.dim_chests[0].1[0].count, 5);
     }
 }

@@ -504,17 +504,259 @@ fn dir4_side_offsets(dir: u8) -> [(i32, i32, i32); 2] {
 }
 
 type BlockPos = (i32, i32, i32);
+pub type DimPos = (i32, i32, i32, i32);
 type ScheduledTick = (u64, BlockPos);
+
+pub const PISTON_PUSH_LIMIT: usize = 12;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RedstoneParity {
+    #[default]
+    BedrockVanilla,
+    JavaTechnical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HopperState {
+    pub cooldown_ticks: u8,
+    pub last_transfer_tick: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DispenserState {
+    pub is_dispenser: bool,
+    pub was_powered: bool,
+    pub facing: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CrafterState {
+    pub slots_occupied: [bool; 9],
+    pub disabled_slots: [bool; 9],
+    pub was_powered: bool,
+}
+
+impl CrafterState {
+    pub fn comparator_signal(&self) -> u8 {
+        let count = (0..9)
+            .filter(|&i| self.slots_occupied[i] || self.disabled_slots[i])
+            .count();
+        count.min(9) as u8
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CopperBulbState {
+    pub lit: bool,
+    pub was_powered: bool,
+}
+
+impl CopperBulbState {
+    /// T-Flip-Flop: solo cambia `lit` en flanco ascendente (`!was_powered && powered`).
+    pub fn on_power_change(&mut self, powered: bool) -> bool {
+        let rising = !self.was_powered && powered;
+        self.was_powered = powered;
+        if rising {
+            self.lit = !self.lit;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn comparator_signal(&self) -> u8 {
+        if self.lit {
+            15
+        } else {
+            0
+        }
+    }
+}
+
+#[inline]
+pub fn facing_delta(facing: u8) -> (i32, i32, i32) {
+    facing6_offset(facing)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockConductivity {
+    Transparent,
+    Conductive,
+    Immovable,
+}
+
+pub fn block_conductivity(
+    world: &ChunkStore,
+    registry: &RedstoneRegistry,
+    pos: BlockPos,
+) -> BlockConductivity {
+    let id = world.get_block(pos.0, pos.1, pos.2);
+    if id == 0 || id == world.air_id() {
+        return BlockConductivity::Transparent;
+    }
+    if id == registry.bedrock_id
+        || id == block_state_hash_nbtx_props("minecraft:obsidian", &[])
+        || id == block_state_hash_nbtx_props("minecraft:crying_obsidian", &[])
+        || id == block_state_hash_nbtx_props("minecraft:barrier", &[])
+        || id == block_state_hash_nbtx_props("minecraft:end_portal_frame", &[])
+    {
+        return BlockConductivity::Immovable;
+    }
+    if registry.lookup(id).is_some()
+        || id == block_state_hash_nbtx_props("minecraft:glass", &[])
+        || id == block_state_hash_nbtx_props("minecraft:slime", &[])
+        || id == block_state_hash_nbtx_props("minecraft:honey_block", &[])
+    {
+        return BlockConductivity::Transparent;
+    }
+    BlockConductivity::Conductive
+}
+
+/// Rastreador de burnout (8 cambios en 60 ticks).
+#[derive(Debug, Default)]
+pub struct BurnoutTracker {
+    history: HashMap<BlockPos, std::collections::VecDeque<u64>>,
+    burned_until: HashMap<BlockPos, u64>,
+}
+
+impl BurnoutTracker {
+    pub fn record_toggle(&mut self, pos: BlockPos, tick: u64) -> bool {
+        if let Some(&until) = self.burned_until.get(&pos) {
+            if tick < until {
+                return true;
+            }
+            self.burned_until.remove(&pos);
+        }
+        let q = self.history.entry(pos).or_default();
+        while let Some(&front) = q.front() {
+            if tick.saturating_sub(front) > 60 {
+                q.pop_front();
+            } else {
+                break;
+            }
+        }
+        q.push_back(tick);
+        if q.len() >= 8 {
+            self.burned_until.insert(pos, tick.saturating_add(60));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn is_burned_out(&self, pos: BlockPos, tick: u64) -> bool {
+        self.burned_until
+            .get(&pos)
+            .map(|&until| tick < until)
+            .unwrap_or(false)
+    }
+
+    pub fn remove(&mut self, pos: BlockPos) {
+        self.history.remove(&pos);
+        self.burned_until.remove(&pos);
+    }
+}
+
+fn is_movable_block_entity(id: u32) -> bool {
+    id == block_state_hash_nbtx_props("minecraft:chest", &[])
+        || id == block_state_hash_nbtx_props("minecraft:furnace", &[])
+        || id == block_state_hash_nbtx_props("minecraft:hopper", &[])
+        || id == block_state_hash_nbtx_props("minecraft:dispenser", &[])
+        || id == block_state_hash_nbtx_props("minecraft:dropper", &[])
+        || id == block_state_hash_nbtx_props("minecraft:barrel", &[])
+        || id == block_state_hash_nbtx_props("minecraft:crafter", &[])
+}
+
+/// Resuelve empuje de pistón con Slime/Honey sin adherirse entre sí, límite 12, inamovibles y Movable Block Entities.
+pub fn resolve_piston_push(
+    world: &ChunkStore,
+    registry: &RedstoneRegistry,
+    piston_pos: BlockPos,
+    facing: u8,
+    parity: RedstoneParity,
+) -> Option<Vec<BlockPos>> {
+    let (fx, fy, fz) = facing_delta(facing);
+    let start = (piston_pos.0 + fx, piston_pos.1 + fy, piston_pos.2 + fz);
+    let start_id = world.get_block(start.0, start.1, start.2);
+    if start_id == 0 || start_id == world.air_id() {
+        return Some(Vec::new());
+    }
+
+    let slime_id = block_state_hash_nbtx_props("minecraft:slime", &[]);
+    let honey_id = block_state_hash_nbtx_props("minecraft:honey_block", &[]);
+
+    let mut visited = HashSet::new();
+    let mut order = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    visited.insert(start);
+    queue.push_back(start);
+
+    while let Some(cur) = queue.pop_front() {
+        let id = world.get_block(cur.0, cur.1, cur.2);
+        if id == 0 || id == world.air_id() {
+            continue;
+        }
+        if matches!(
+            block_conductivity(world, registry, cur),
+            BlockConductivity::Immovable
+        ) || matches!(
+            registry.lookup(id),
+            Some(RedstoneBlockKind::PistonArm { .. })
+        ) {
+            return None;
+        }
+        if parity == RedstoneParity::JavaTechnical && is_movable_block_entity(id) {
+            return None;
+        }
+        order.push(cur);
+        if order.len() > PISTON_PUSH_LIMIT {
+            return None;
+        }
+
+        // Bloque frente al bloque actual en dirección del empuje
+        let ahead = (cur.0 + fx, cur.1 + fy, cur.2 + fz);
+        let ahead_id = world.get_block(ahead.0, ahead.1, ahead.2);
+        if ahead_id != 0 && ahead_id != world.air_id() && visited.insert(ahead) {
+            queue.push_back(ahead);
+        }
+
+        // Adherencia Slime / Honey (no se adhieren entre sí)
+        if id == slime_id || id == honey_id {
+            for (dx, dy, dz) in NEIGHBORS_6 {
+                let nb = (cur.0 + dx, cur.1 + dy, cur.2 + dz);
+                if nb == piston_pos {
+                    continue;
+                }
+                let nb_id = world.get_block(nb.0, nb.1, nb.2);
+                if nb_id == 0 || nb_id == world.air_id() {
+                    continue;
+                }
+                if (id == slime_id && nb_id == honey_id) || (id == honey_id && nb_id == slime_id) {
+                    continue;
+                }
+                if visited.insert(nb) {
+                    queue.push_back(nb);
+                }
+            }
+        }
+    }
+
+    Some(order)
+}
 
 pub struct RedstoneEngine {
     pub registry: RedstoneRegistry,
     pub current_tick: u64,
+    pub parity: RedstoneParity,
     tick_heap: BinaryHeap<Reverse<ScheduledTick>>,
     scheduled_set: HashSet<ScheduledTick>,
     comparator_mem: HashMap<BlockPos, u8>,
     hoppers: HashSet<BlockPos>,
     dispensers: HashMap<BlockPos, (bool, bool)>,
     piston_extended_at: HashMap<BlockPos, u64>,
+    pub crafters: HashMap<DimPos, CrafterState>,
+    pub copper_bulbs: HashMap<DimPos, CopperBulbState>,
+    pub burnout: BurnoutTracker,
 }
 
 impl Default for RedstoneEngine {
@@ -528,12 +770,44 @@ impl RedstoneEngine {
         Self {
             registry: RedstoneRegistry::new(),
             current_tick: 0,
+            parity: RedstoneParity::BedrockVanilla,
             tick_heap: BinaryHeap::new(),
             scheduled_set: HashSet::new(),
             comparator_mem: HashMap::new(),
             hoppers: HashSet::new(),
             dispensers: HashMap::new(),
             piston_extended_at: HashMap::new(),
+            crafters: HashMap::new(),
+            copper_bulbs: HashMap::new(),
+            burnout: BurnoutTracker::default(),
+        }
+    }
+
+    pub fn set_parity(&mut self, parity: RedstoneParity) {
+        self.parity = parity;
+    }
+
+    pub fn on_block_removed(&mut self, dpos: DimPos) {
+        let pos = (dpos.1, dpos.2, dpos.3);
+        self.hoppers.remove(&pos);
+        self.dispensers.remove(&pos);
+        self.comparator_mem.remove(&pos);
+        self.piston_extended_at.remove(&pos);
+        self.burnout.remove(pos);
+        self.crafters.remove(&dpos);
+        self.copper_bulbs.remove(&dpos);
+    }
+
+    pub fn notify_comparators_around(&mut self, world: &ChunkStore, dpos: DimPos) {
+        let pos = (dpos.1, dpos.2, dpos.3);
+        for (dx, dy, dz) in NEIGHBORS_6 {
+            let np = (pos.0 + dx, pos.1 + dy, pos.2 + dz);
+            if matches!(
+                self.registry.lookup(world.get_block(np.0, np.1, np.2)),
+                Some(RedstoneBlockKind::Comparator { .. })
+            ) {
+                self.schedule_tick(np, 1);
+            }
         }
     }
 
@@ -1321,7 +1595,7 @@ impl RedstoneEngine {
 
     /// Drena todos los block ticks vencidos al ritmo de 20 TPS.
     pub fn drain_tick(&mut self, world: &mut ChunkStore) -> Vec<RedstoneUpdate> {
-        self.drain_tick_with_containers(world, None, None, None)
+        self.drain_tick_budgeted(world, 512, None, None, None)
     }
 
     /// Drena ticks de redstone incluyendo tolvas (cada 8 ticks), dispensadores/droppers y comparadores leyendo contenedores.
@@ -1329,19 +1603,40 @@ impl RedstoneEngine {
         &mut self,
         world: &mut ChunkStore,
         containers: Option<&mut crate::containers::ContainerStore>,
+        drops: Option<&mut crate::drops::DropWorld>,
+        projectiles: Option<&mut crate::projectiles::ProjectileWorld>,
+    ) -> Vec<RedstoneUpdate> {
+        self.drain_tick_budgeted(world, 512, containers, drops, projectiles)
+    }
+
+    /// Drena ticks de redstone con presupuesto acotado (`budget`), re-encolando cualquier excedente al siguiente tick sin descartar trabajo.
+    pub fn drain_tick_budgeted(
+        &mut self,
+        world: &mut ChunkStore,
+        budget: usize,
+        containers: Option<&mut crate::containers::ContainerStore>,
         mut drops: Option<&mut crate::drops::DropWorld>,
         mut projectiles: Option<&mut crate::projectiles::ProjectileWorld>,
     ) -> Vec<RedstoneUpdate> {
         self.current_tick = self.current_tick.saturating_add(1);
+        let max_due = budget.max(1);
         let mut updates = Vec::new();
         let mut due = Vec::new();
+        let mut overflow = Vec::new();
         while let Some(&Reverse((tick, pos))) = self.tick_heap.peek() {
             if tick > self.current_tick {
                 break;
             }
             self.tick_heap.pop();
             self.scheduled_set.remove(&(tick, pos));
-            due.push(pos);
+            if due.len() < max_due {
+                due.push(pos);
+            } else {
+                overflow.push(pos);
+            }
+        }
+        for pos in overflow {
+            self.schedule_tick(pos, 1);
         }
 
         let mut changed_positions = Vec::new();
@@ -1515,7 +1810,12 @@ impl RedstoneEngine {
         }
 
         let mut seen_cascades = HashSet::new();
-        for cp in changed_positions.into_iter().take(128) {
+        let cascade_limit = max_due;
+        for (idx, cp) in changed_positions.into_iter().enumerate() {
+            if idx >= cascade_limit {
+                self.schedule_tick(cp, 1);
+                continue;
+            }
             if seen_cascades.insert(cp) {
                 let mut cascade = self.on_block_changed(world, cp);
                 updates.append(&mut cascade);
@@ -2171,5 +2471,78 @@ mod tests {
         // Al retraerse tras un pulso de 1 tick, el bloque queda soltado en (2, 65, 0) sin duplicarse en (1, 65, 0)
         assert_eq!(world.get_block(1, 65, 0), 0);
         assert_eq!(world.get_block(2, 65, 0), 999);
+    }
+
+    #[test]
+    fn resolve_piston_push_slime_honey_limit_12_and_movable_entities() {
+        let mut world = ChunkStore::flat_for_test(0, 1, 2);
+        let reg = RedstoneRegistry::new();
+        let slime = block_state_hash_nbtx_props("minecraft:slime", &[]);
+        let honey = block_state_hash_nbtx_props("minecraft:honey_block", &[]);
+        let chest = block_state_hash_nbtx_props("minecraft:chest", &[]);
+
+        // Slime en (1,65,0) + piedra adherida en (1,66,0) + Honey adyacente en (1,65,1) que NO debe adherirse
+        world.set_block(1, 65, 0, slime);
+        world.set_block(1, 66, 0, 1);
+        world.set_block(1, 65, 1, honey);
+        let pushed =
+            resolve_piston_push(&world, &reg, (0, 65, 0), 5, RedstoneParity::BedrockVanilla)
+                .expect("slime push debe resolverse");
+        assert!(pushed.contains(&(1, 65, 0)));
+        assert!(pushed.contains(&(1, 66, 0)));
+        assert!(!pushed.contains(&(1, 65, 1)));
+
+        // Movable Block Entities: BedrockVanilla permite cofre, JavaTechnical lo rechaza
+        let mut w2 = ChunkStore::flat_for_test(0, 1, 2);
+        w2.set_block(1, 64, 0, chest);
+        assert!(
+            resolve_piston_push(&w2, &reg, (0, 64, 0), 5, RedstoneParity::BedrockVanilla).is_some()
+        );
+        assert!(
+            resolve_piston_push(&w2, &reg, (0, 64, 0), 5, RedstoneParity::JavaTechnical).is_none()
+        );
+
+        // Límite 12 bloques: 13 bloques en línea debe abortar
+        let mut w3 = ChunkStore::flat_for_test(0, 1, 2);
+        for x in 1..=13 {
+            w3.set_block(x, 64, 0, 1);
+        }
+        assert!(
+            resolve_piston_push(&w3, &reg, (0, 64, 0), 5, RedstoneParity::BedrockVanilla).is_none()
+        );
+    }
+
+    #[test]
+    fn crafter_copper_bulb_burnout_and_budgeted_drain_without_drops() {
+        let mut crafter = CrafterState::default();
+        crafter.slots_occupied[0] = true;
+        crafter.disabled_slots[4] = true;
+        assert_eq!(crafter.comparator_signal(), 2);
+
+        let mut bulb = CopperBulbState::default();
+        assert_eq!(bulb.comparator_signal(), 0);
+        assert!(bulb.on_power_change(true));
+        assert_eq!(bulb.comparator_signal(), 15);
+        assert!(!bulb.on_power_change(true)); // mantener señal no alterna
+        assert!(!bulb.on_power_change(false));
+        assert!(bulb.on_power_change(true)); // nuevo flanco ascendente apaga
+        assert_eq!(bulb.comparator_signal(), 0);
+
+        let mut burnout = BurnoutTracker::default();
+        for t in 1..=7 {
+            assert!(!burnout.record_toggle((0, 64, 0), t * 2));
+        }
+        assert!(burnout.record_toggle((0, 64, 0), 16));
+        assert!(burnout.is_burned_out((0, 64, 0), 30));
+
+        // drain_tick_budgeted con budget=1 procesa 1 y re-encola el restante al siguiente tick
+        let mut world = ChunkStore::flat_for_test(0, 1, 2);
+        let mut engine = RedstoneEngine::new();
+        engine.schedule_tick((1, 64, 0), 1);
+        engine.schedule_tick((2, 64, 0), 1);
+        let _ = engine.drain_tick_budgeted(&mut world, 1, None, None, None);
+        assert_eq!(engine.scheduled_set.len(), 1);
+        let _ = engine.drain_tick_budgeted(&mut world, 1, None, None, None);
+        assert_eq!(engine.scheduled_set.len(), 0);
     }
 }
