@@ -137,7 +137,12 @@ pub fn verify_xbl_chain_with_root(
         }
 
         let vk = decode_spki_key(&expected_pubkey)?;
-        let _ = &header.x5u;
+        if let Some(ref x5u) = header.x5u {
+            let x5u_vk = decode_spki_key(x5u)?;
+            if x5u_vk != vk {
+                return Err(format!("JWT #{} x5u no coincide con clave esperada", idx));
+            }
+        }
 
         let sig_bytes = URL_SAFE_NO_PAD
             .decode(s_b64)

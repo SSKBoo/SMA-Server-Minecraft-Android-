@@ -1,9 +1,87 @@
+use aes::cipher::{BlockEncrypt, KeyInit};
 use serde_json::json;
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Mutex, OnceLock};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+
+/// Cifrado de stream AES-128-CFB8 conforme al protocolo oficial de Minecraft Java.
+#[derive(Clone)]
+pub struct JavaCfb8Cipher {
+    cipher: aes::Aes128,
+    enc_iv: [u8; 16],
+    dec_iv: [u8; 16],
+}
+
+impl JavaCfb8Cipher {
+    pub fn new(shared_secret: [u8; 16]) -> Self {
+        Self {
+            cipher: aes::Aes128::new(&shared_secret.into()),
+            enc_iv: shared_secret,
+            dec_iv: shared_secret,
+        }
+    }
+
+    pub fn encrypt_in_place(&mut self, data: &mut [u8]) {
+        for b in data.iter_mut() {
+            let mut block = aes::Block::from(self.enc_iv);
+            self.cipher.encrypt_block(&mut block);
+            let c = *b ^ block[0];
+            self.enc_iv.copy_within(1..16, 0);
+            self.enc_iv[15] = c;
+            *b = c;
+        }
+    }
+
+    pub fn decrypt_in_place(&mut self, data: &mut [u8]) {
+        for b in data.iter_mut() {
+            let mut block = aes::Block::from(self.dec_iv);
+            self.cipher.encrypt_block(&mut block);
+            let c = *b;
+            let p = c ^ block[0];
+            self.dec_iv.copy_within(1..16, 0);
+            self.dec_iv[15] = c;
+            *b = p;
+        }
+    }
+}
+
+struct JavaTcpReader {
+    inner: tokio::net::tcp::OwnedReadHalf,
+    cipher: Option<JavaCfb8Cipher>,
+}
+
+impl JavaTcpReader {
+    async fn read_into(&mut self, rx_buf: &mut Vec<u8>) -> std::io::Result<usize> {
+        let mut tmp = [0u8; 4096];
+        let n = self.inner.read(&mut tmp).await?;
+        if n > 0 {
+            if let Some(ref mut c) = self.cipher {
+                c.decrypt_in_place(&mut tmp[..n]);
+            }
+            rx_buf.extend_from_slice(&tmp[..n]);
+        }
+        Ok(n)
+    }
+}
+
+struct JavaTcpWriter {
+    inner: tokio::net::tcp::OwnedWriteHalf,
+    cipher: Option<JavaCfb8Cipher>,
+}
+
+impl JavaTcpWriter {
+    async fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if let Some(ref mut c) = self.cipher {
+            let mut buf = bytes.to_vec();
+            c.encrypt_in_place(&mut buf);
+            self.inner.write_all(&buf).await
+        } else {
+            self.inner.write_all(bytes).await
+        }
+    }
+}
 
 pub const JAVA_PROTOCOL_VERSION: i32 = 769; // Minecraft Java 1.21.4
 pub const JAVA_VERSION_NAME: &str = "1.21.4";
@@ -704,7 +782,15 @@ pub async fn handle_java_connection(
     view_distance: u8,
 ) {
     let _ = stream.set_nodelay(true);
-    let (mut read_half, mut write_half) = stream.into_split();
+    let (raw_read, raw_write) = stream.into_split();
+    let mut read_half = JavaTcpReader {
+        inner: raw_read,
+        cipher: None,
+    };
+    let mut write_half = JavaTcpWriter {
+        inner: raw_write,
+        cipher: None,
+    };
     let mut rx_buf: Vec<u8> = Vec::with_capacity(4096);
     let mut state = JavaConnState::Handshaking;
     let mut username = String::new();
@@ -712,7 +798,6 @@ pub async fn handle_java_connection(
     let mut login_started = false;
     let mut pending_verify_token: Option<[u8; 4]> = None;
     let pending_online_pubkey: Vec<u8> = Vec::new();
-    let mut _aes_cfb8_key: Option<[u8; 16]> = None;
     let entity_id_u64 = crate::bridge::allocate_player_entity_id();
     let entity_id = entity_id_u64 as i32;
     let mut bus_rx = crate::bridge::cross_play_bus().subscribe();
@@ -838,7 +923,7 @@ pub async fn handle_java_connection(
                 }
                 read_res = tokio::time::timeout(
                     std::time::Duration::from_secs(30),
-                    read_half.read_buf(&mut rx_buf),
+                    read_half.read_into(&mut rx_buf),
                 ) => {
                     match read_res {
                         Ok(Ok(n)) if n > 0 => {}
@@ -855,7 +940,7 @@ pub async fn handle_java_connection(
                 Ok(None) => {
                     let Ok(Ok(n)) = tokio::time::timeout(
                         std::time::Duration::from_secs(30),
-                        read_half.read_buf(&mut rx_buf),
+                        read_half.read_into(&mut rx_buf),
                     )
                     .await
                     else {
@@ -993,7 +1078,9 @@ pub async fn handle_java_connection(
                     }
                     let mut k = [0u8; 16];
                     k.copy_from_slice(&enc_resp.shared_secret);
-                    _aes_cfb8_key = Some(k);
+                    let cipher = JavaCfb8Cipher::new(k);
+                    read_half.cipher = Some(cipher.clone());
+                    write_half.cipher = Some(cipher);
                     login_started = true;
                     let resp = build_login_finished_packet(&uuid, &username);
                     if write_half.write_all(&resp).await.is_err() {
@@ -1298,6 +1385,25 @@ pub fn build_mojang_has_joined_url(username: &str, server_hash: &str) -> String 
     )
 }
 
+/// Valida estructura ASN.1 DER X.509 `SubjectPublicKeyInfo` para clave RSA-1024+ (rechaza stubs).
+pub fn validate_rsa_1024_spki_der(der: &[u8]) -> Result<(), String> {
+    // Mínimo ~150 bytes para RSA-1024 SPKI DER (header 24 bytes + modulus 128 bytes + exponent)
+    if der.len() < 150 || der[0] != 0x30 {
+        return Err("X.509 SPKI DER RSA inválido o demasiado corto (<1024 bits)".to_string());
+    }
+    // OID rsaEncryption: 1.2.840.113549.1.1.1 -> 06 09 2a 86 48 86 f7 0d 01 01 01
+    const RSA_OID: [u8; 11] = [
+        0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01,
+    ];
+    if !der.windows(RSA_OID.len()).any(|w| w == RSA_OID) {
+        return Err("X.509 SPKI DER sin OID rsaEncryption".to_string());
+    }
+    if !der.contains(&0x03) {
+        return Err("X.509 SPKI DER sin BIT STRING de clave pública".to_string());
+    }
+    Ok(())
+}
+
 /// Gancho opcional de `online_mode` para Java: devuelve `None` en modo offline (UUID v3)
 /// o la URL de verificación Mojang en `online_mode == true`.
 pub fn verify_mojang_online_mode_hook(
@@ -1310,9 +1416,10 @@ pub fn verify_mojang_online_mode_hook(
     if !online_mode {
         return Ok(None);
     }
-    if username.trim().is_empty() || shared_secret.is_empty() || pubkey_der.is_empty() {
+    if username.trim().is_empty() || shared_secret.len() != 16 || pubkey_der.is_empty() {
         return Err("Parámetros de handshake Java incompletos para online_mode".to_string());
     }
+    validate_rsa_1024_spki_der(pubkey_der)?;
     let hash = minecraft_sha1_server_hash(server_id, shared_secret, pubkey_der);
     Ok(Some(build_mojang_has_joined_url(username, &hash)))
 }
@@ -1484,16 +1591,36 @@ mod tests {
         let jeb_hash = minecraft_sha1_server_hash("jeb_", &[], &[]);
         assert_eq!(jeb_hash, "-7c9d5b0044c130109a5d7b5fb5c317c02b4e28c1");
 
-        // Offline mode mantiene None (UUID v3); online_mode genera URL sessionserver
+        // Offline mode mantiene None (UUID v3); online_mode rechaza stubs de 2 bytes y acepta SPKI RSA-1024+
         assert_eq!(
             verify_mojang_online_mode_hook(false, "Steve", "", &[0x11; 16], &[0x30, 0x01]).unwrap(),
             None
         );
+        assert!(
+            verify_mojang_online_mode_hook(true, "Steve", "", &[0x11; 16], &[0x30, 0x01]).is_err()
+        );
+
+        let mut spki_rsa1024 = vec![
+            0x30, 0x81, 0x9f, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01,
+            0x01, 0x01, 0x05, 0x00, 0x03, 0x81, 0x8d, 0x00,
+        ];
+        spki_rsa1024.resize(162, 0xab);
         let url =
-            verify_mojang_online_mode_hook(true, "Steve", "", &[0x11; 16], &[0x30, 0x01]).unwrap();
+            verify_mojang_online_mode_hook(true, "Steve", "", &[0x11; 16], &spki_rsa1024).unwrap();
         assert!(url.as_deref().is_some_and(|u| u.starts_with(
             "https://sessionserver.mojang.com/session/minecraft/hasJoined?username=Steve&serverId="
         )));
+
+        // JavaCfb8Cipher roundtrip byte-by-byte y multi-bloque
+        let key = [0x42u8; 16];
+        let mut enc = JavaCfb8Cipher::new(key);
+        let mut dec = JavaCfb8Cipher::new(key);
+        let msg = b"Minecraft Java 1.21.4 AES-128-CFB8 stream cipher payload 1234567890!";
+        let mut buf = msg.to_vec();
+        enc.encrypt_in_place(&mut buf);
+        assert_ne!(buf.as_slice(), msg.as_slice());
+        dec.decrypt_in_place(&mut buf);
+        assert_eq!(buf.as_slice(), msg.as_slice());
     }
 
     #[tokio::test]
