@@ -53,6 +53,7 @@ import com.bedrockdroid.rs.model.EngineLane
 import com.bedrockdroid.rs.model.LauncherPrefs
 import com.bedrockdroid.rs.model.MeshInviteValidator
 import com.bedrockdroid.rs.model.NetworkStateKind
+import com.bedrockdroid.rs.model.resolveMeshPlayPort
 import com.bedrockdroid.rs.nativebridge.RustCoreBridge
 import com.bedrockdroid.rs.security.BiometricAuthManager
 import com.bedrockdroid.rs.security.SecureKeyStore
@@ -160,7 +161,7 @@ fun PanelScreen(
     var showPlayersDialog by remember { mutableStateOf(false) }
     var onlinePlayersJson by remember { mutableStateOf("[]") }
     var showNewTaskDialog by remember { mutableStateOf(false) }
-    var activeClientMeshPort by remember(config.bedrockPort) { mutableIntStateOf(config.bedrockPort) }
+    val storedClientMeshPort by ServerRuntimeState.activeClientMeshPort.collectAsState()
 
     suspend fun refreshBdpackAndWorld() {
         val (bpRaw, worldsRaw) = withContext(Dispatchers.IO) {
@@ -625,6 +626,7 @@ fun PanelScreen(
         // Túnel Mesh (Noise IKpsk2)
         val meshObj = runCatching { JSONObject(meshStatusRaw) }.getOrNull()
         val meshRole = meshObj?.optString("role", "off") ?: "off"
+        val meshStatusClientPort = meshObj?.optInt("local_bedrock_port", 0)?.takeIf { it in 1024..65535 }
         val meshRoute = meshObj?.optString("route", "direct_p2p") ?: "direct_p2p"
         val meshRtt = meshObj?.optInt("rtt_ms", 0) ?: 0
         val relayObj = runCatching { JSONObject(relayStatusRaw) }.getOrNull()
@@ -681,7 +683,8 @@ fun PanelScreen(
                 var meshNotice by remember { mutableStateOf("") }
                 fun applyMeshResult(raw: String) {
                     meshStatusRaw = raw
-                    val err = runCatching { JSONObject(raw).optString("error", "") }.getOrDefault("")
+                    val parsed = runCatching { JSONObject(raw) }.getOrNull()
+                    val err = parsed?.optString("error", "").orEmpty()
                     if (err.isNotBlank()) {
                         meshError = "Mesh error: $err"
                         statusIsError = true
@@ -689,12 +692,22 @@ fun PanelScreen(
                     } else {
                         meshError = ""
                         statusIsError = false
+                        val nextRole = parsed?.optString("role", "off").orEmpty()
+                        if (nextRole == "client") {
+                            val port = parsed?.optInt("local_bedrock_port", 0)?.takeIf { it in 1024..65535 }
+                            if (port != null) {
+                                ServerRuntimeState.setActiveClientMeshPort(port)
+                            }
+                        } else if (nextRole.isNotBlank()) {
+                            ServerRuntimeState.setActiveClientMeshPort(null)
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val onOffClick: () -> Unit = {
                         meshError = ""
                         meshNotice = ""
+                        ServerRuntimeState.setActiveClientMeshPort(null)
                         scope.launch {
                             val res = withContext(Dispatchers.IO) {
                                 RustCoreBridge.setMeshRoleJsonSafe("{\"role\":\"off\"}")
@@ -715,6 +728,7 @@ fun PanelScreen(
                     val onHostClick: () -> Unit = {
                         meshError = ""
                         meshNotice = ""
+                        ServerRuntimeState.setActiveClientMeshPort(null)
                         scope.launch {
                             val hostCfg = JSONObject().apply {
                                 put("role", "host")
@@ -754,7 +768,7 @@ fun PanelScreen(
                             }
                             meshInviteInput = normalizedInv
                             val clientBedrockPort = if (isRunning) config.bedrockPort + 2 else config.bedrockPort
-                            activeClientMeshPort = clientBedrockPort
+                            ServerRuntimeState.setActiveClientMeshPort(clientBedrockPort)
                             meshNotice = if (isRunning) {
                                 "Servidor local activo en ${config.bedrockPort} -> Cliente Mesh escuchando en 127.0.0.1:$clientBedrockPort"
                             } else {
@@ -792,9 +806,27 @@ fun PanelScreen(
                         fontWeight = FontWeight.Medium
                     )
                 }
-                if (meshNotice.isNotEmpty()) {
+                val effectiveClientPort = resolveMeshPlayPort(
+                    meshRole = meshRole,
+                    meshStatusPort = meshStatusClientPort,
+                    storedClientMeshPort = storedClientMeshPort,
+                    bedrockPort = config.bedrockPort,
+                    serverRunning = isRunning
+                )
+                val visibleMeshNotice = meshNotice.ifEmpty {
+                    if (meshRole == "client") {
+                        if (isRunning) {
+                            "Servidor local activo en ${config.bedrockPort} -> Cliente Mesh escuchando en 127.0.0.1:$effectiveClientPort"
+                        } else {
+                            "Cliente Mesh escuchando en 127.0.0.1:$effectiveClientPort"
+                        }
+                    } else {
+                        ""
+                    }
+                }
+                if (visibleMeshNotice.isNotEmpty()) {
                     Text(
-                        text = meshNotice,
+                        text = visibleMeshNotice,
                         color = MaterialTheme.colorScheme.primary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
@@ -1036,11 +1068,13 @@ fun PanelScreen(
                     Button(
                         onClick = {
                             val liveCfg = com.bedrockdroid.rs.model.LauncherPrefs.load(context)
-                            val playPort = if (meshRole == "client") {
-                                activeClientMeshPort
-                            } else {
-                                liveCfg.bedrockPort
-                            }
+                            val playPort = resolveMeshPlayPort(
+                                meshRole = meshRole,
+                                meshStatusPort = meshStatusClientPort,
+                                storedClientMeshPort = storedClientMeshPort,
+                                bedrockPort = liveCfg.bedrockPort,
+                                serverRunning = isRunning
+                            )
                             val encodedArg = Uri.encode("BedrockDroid Mesh|127.0.0.1:$playPort")
                             val uri = Uri.parse("minecraft://?addExternalServer=$encodedArg")
                             runCatching {

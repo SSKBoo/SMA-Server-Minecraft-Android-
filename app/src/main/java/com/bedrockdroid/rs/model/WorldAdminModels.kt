@@ -327,3 +327,30 @@ fun parseOnlinePlayersJson(raw: String): List<OnlinePlayerUi> {
         )
     }
 }
+
+@Suppress("UNCHECKED_CAST")
+fun parseConfiguredHardwareTier(rawJson: String): HardwareTierOption? {
+    val obj = SimpleJson.parse(rawJson) as? Map<String, Any?> ?: return null
+    val configured = (obj["configured_tier"] as? String)?.trim().orEmpty()
+    val effective = (obj["effective_tier"] as? String)?.trim().orEmpty()
+    val candidate = configured.ifBlank { effective }
+    return if (candidate.isBlank()) null else HardwareTierOption.fromId(candidate)
+}
+
+@Suppress("UNCHECKED_CAST")
+fun mergeServerPropertiesIntoConfig(
+    current: AndroidLauncherConfig,
+    propsJson: String,
+    allowJavaPortUpdate: Boolean = true
+): AndroidLauncherConfig {
+    val obj = SimpleJson.parse(propsJson) as? Map<String, Any?> ?: return current
+    val rawName = (obj["server_name"] as? String)?.trim().orEmpty()
+    val rawJavaPort = (obj["java_port"] as? Number)?.toInt()
+    val nextName = if (rawName.isNotEmpty()) rawName else current.serverName
+    val nextJavaPort = if (allowJavaPortUpdate && rawJavaPort != null && rawJavaPort in 1024..65535) {
+        rawJavaPort
+    } else {
+        current.javaPort
+    }
+    return current.copy(serverName = nextName, javaPort = nextJavaPort)
+}

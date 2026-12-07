@@ -1,7 +1,10 @@
 package com.bedrockdroid.rs
 
 import com.bedrockdroid.rs.model.HardwareTierOption
+import com.bedrockdroid.rs.model.LauncherPrefs
 import com.bedrockdroid.rs.model.isAdminActionAllowed
+import com.bedrockdroid.rs.model.mergeServerPropertiesIntoConfig
+import com.bedrockdroid.rs.model.parseConfiguredHardwareTier
 import com.bedrockdroid.rs.model.parseMcworldPlanJson
 import com.bedrockdroid.rs.model.requiredOpLevel
 import com.bedrockdroid.rs.model.selectHardwareTier
@@ -60,5 +63,46 @@ class WorldAdminModelsTest {
         assertTrue(isAdminActionAllowed(3, "/kick Steve"))
         assertFalse(isAdminActionAllowed(3, "/stop"))
         assertTrue(isAdminActionAllowed(4, "/stop"))
+    }
+
+    @Test
+    fun parseConfiguredHardwareTierHydratesExplicitAndFallbackValues() {
+        assertEquals(
+            HardwareTierOption.FULL,
+            parseConfiguredHardwareTier("""{"configured_tier":"Full","effective_tier":"Eco"}""")
+        )
+        assertEquals(
+            HardwareTierOption.STANDARD,
+            parseConfiguredHardwareTier("""{"effective_tier":"Standard"}""")
+        )
+        assertEquals(null, parseConfiguredHardwareTier("{}"))
+    }
+
+    @Test
+    fun mergeServerPropertiesIntoConfigSyncsNameAndJavaPortSafely() {
+        val base = LauncherPrefs.defaultConfig()
+        val synced = mergeServerPropertiesIntoConfig(
+            current = base,
+            propsJson = """{"server_name":"Mi Reino ARM64","java_port":25575}""",
+            allowJavaPortUpdate = true
+        )
+        assertEquals("Mi Reino ARM64", synced.serverName)
+        assertEquals(25575, synced.javaPort)
+
+        val runningLocked = mergeServerPropertiesIntoConfig(
+            current = base,
+            propsJson = """{"server_name":"Nombre En Vivo","java_port":25575}""",
+            allowJavaPortUpdate = false
+        )
+        assertEquals("Nombre En Vivo", runningLocked.serverName)
+        assertEquals(base.javaPort, runningLocked.javaPort)
+
+        val invalidPortIgnored = mergeServerPropertiesIntoConfig(
+            current = base,
+            propsJson = """{"server_name":"Valido","java_port":80}""",
+            allowJavaPortUpdate = true
+        )
+        assertEquals("Valido", invalidPortIgnored.serverName)
+        assertEquals(base.javaPort, invalidPortIgnored.javaPort)
     }
 }

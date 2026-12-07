@@ -27,12 +27,16 @@ import com.bedrockdroid.rs.engine.EngineLaunchPlanner
 import com.bedrockdroid.rs.model.AndroidLauncherConfig
 import com.bedrockdroid.rs.model.HardwareTierOption
 import com.bedrockdroid.rs.model.ServerRuntimeState
+import com.bedrockdroid.rs.model.mergeServerPropertiesIntoConfig
+import com.bedrockdroid.rs.model.parseConfiguredHardwareTier
 import com.bedrockdroid.rs.nativebridge.RustCoreBridge
 import com.bedrockdroid.rs.ui.theme.MinecraftThemeKind
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 
 @Composable
 fun SettingsScreen(
@@ -67,11 +71,36 @@ fun SettingsScreen(
     var srvRedstoneBudget by remember { mutableIntStateOf(512) }
     var selectedHwTier by remember { mutableStateOf(HardwareTierOption.AUTO) }
     var propsStatus by remember { mutableStateOf("") }
+    var propsLoaded by remember(laneDir) { mutableStateOf(false) }
+    var lastSyncedServerName by remember(laneDir) { mutableStateOf("") }
+    var lastSyncedJavaPort by remember(laneDir) { mutableIntStateOf(0) }
+    val latestConfig by rememberUpdatedState(config)
+
+    fun buildServerPropertiesPayload(serverName: String, javaPort: Int): String = JSONObject().apply {
+        put("server_name", serverName.trim().ifEmpty { "BedrockDroid Survival ARM64" })
+        put("generator", srvGenerator)
+        put("level_seed", srvSeed.toLongOrNull() ?: 12345L)
+        put("gamemode", srvGamemode)
+        put("difficulty", srvDifficulty)
+        put("max_players", (srvMaxPlayers.toIntOrNull() ?: 10).coerceIn(1, 100))
+        put("view_distance", srvViewDist.coerceIn(2, 16))
+        put("online_mode", srvOnlineMode)
+        put("allow_list", srvAllowList)
+        put("java_port", javaPort.coerceIn(1024, 65535))
+        put("redstone_parity", srvRedstoneParity)
+        put("max_redstone_updates_per_tick", srvRedstoneBudget.coerceIn(128, 2048))
+    }.toString()
 
     LaunchedEffect(laneDir) {
-        val raw = withContext(Dispatchers.IO) {
-            RustCoreBridge.getServerConfigJsonSafe(laneDir)
+        val (propsExistedBefore, raw, hwRaw) = withContext(Dispatchers.IO) {
+            val existed = File(laneDir, "server.properties").exists()
+            Triple(
+                existed,
+                RustCoreBridge.getServerConfigJsonSafe(laneDir),
+                RustCoreBridge.getHardwareProfileJsonSafe()
+            )
         }
+        parseConfiguredHardwareTier(hwRaw)?.let { selectedHwTier = it }
         runCatching {
             val o = JSONObject(raw)
             srvGenerator = o.optString("generator", "flat")
@@ -85,31 +114,57 @@ fun SettingsScreen(
             srvRedstoneParity = o.optString("redstone_parity", "bedrock")
             srvRedstoneBudget = o.optInt("max_redstone_updates_per_tick", 512)
         }
+        if (propsExistedBefore) {
+            val currentCfg = latestConfig
+            val merged = mergeServerPropertiesIntoConfig(
+                current = currentCfg,
+                propsJson = raw,
+                allowJavaPortUpdate = !isRunning
+            )
+            lastSyncedServerName = merged.serverName
+            lastSyncedJavaPort = merged.javaPort
+            if (merged != currentCfg) {
+                onUpdateConfig(merged)
+            }
+        } else {
+            lastSyncedServerName = ""
+            lastSyncedJavaPort = 0
+        }
+        propsLoaded = true
+    }
+
+    LaunchedEffect(laneDir, propsLoaded, config.serverName, config.javaPort) {
+        if (!propsLoaded) return@LaunchedEffect
+        val cleanName = config.serverName.trim()
+        val port = config.javaPort
+        if (cleanName.isEmpty() || port !in 1024..65535) return@LaunchedEffect
+        if (config.serverName == lastSyncedServerName && port == lastSyncedJavaPort) return@LaunchedEffect
+        delay(400L)
+        val payload = buildServerPropertiesPayload(config.serverName, port)
+        val ok = withContext(Dispatchers.IO) {
+            val res = RustCoreBridge.updateServerConfigJsonSafe(laneDir, payload)
+            runCatching { JSONObject(res).optBoolean("ok", false) }.getOrDefault(false)
+        }
+        if (ok) {
+            lastSyncedServerName = config.serverName
+            lastSyncedJavaPort = port
+        }
     }
 
     fun persistServerProperties() {
+        val targetName = config.serverName
+        val targetJavaPort = config.javaPort
         scope.launch(Dispatchers.IO) {
-            val payload = JSONObject().apply {
-                put("server_name", config.serverName)
-                put("generator", srvGenerator)
-                put("level_seed", srvSeed.toLongOrNull() ?: 12345L)
-                put("gamemode", srvGamemode)
-                put("difficulty", srvDifficulty)
-                put("max_players", (srvMaxPlayers.toIntOrNull() ?: 10).coerceIn(1, 100))
-                put("view_distance", srvViewDist.coerceIn(2, 16))
-                put("online_mode", srvOnlineMode)
-                put("allow_list", srvAllowList)
-                put("java_port", config.javaPort)
-                put("redstone_parity", srvRedstoneParity)
-                put("max_redstone_updates_per_tick", srvRedstoneBudget.coerceIn(128, 2048))
-            }.toString()
+            val payload = buildServerPropertiesPayload(targetName, targetJavaPort)
             val res = RustCoreBridge.updateServerConfigJsonSafe(laneDir, payload)
             val ok = runCatching { JSONObject(res).optBoolean("ok", false) }.getOrDefault(false)
             withContext(Dispatchers.Main) {
-                propsStatus = if (ok) {
-                    "server.properties guardado y mundo sincronizado."
+                if (ok) {
+                    lastSyncedServerName = targetName
+                    lastSyncedJavaPort = targetJavaPort
+                    propsStatus = "server.properties guardado y mundo sincronizado."
                 } else {
-                    "Error guardando: $res"
+                    propsStatus = "Error guardando: $res"
                 }
             }
         }

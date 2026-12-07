@@ -313,8 +313,15 @@ object ServerRuntimeState {
     private val _isProbingNetwork = MutableStateFlow(false)
     val isProbingNetwork: StateFlow<Boolean> = _isProbingNetwork.asStateFlow()
 
+    private val _activeClientMeshPort = MutableStateFlow<Int?>(null)
+    val activeClientMeshPort: StateFlow<Int?> = _activeClientMeshPort.asStateFlow()
+
     val logs: StateFlow<List<ConsoleLogLine>>
         get() = LogBuffer.logs
+
+    fun setActiveClientMeshPort(port: Int?) {
+        _activeClientMeshPort.value = port?.takeIf { it in 1024..65535 }
+    }
 
     fun setPlayerConnected(connected: Boolean, count: Int, playerName: String) {
         _connectedPlayer.value = ConnectedPlayerSnapshot(
@@ -473,3 +480,16 @@ data class LauncherStartupUiState(
     val isHydratingBackground: Boolean = true,
     val quota: HardwareTierQuota = HardwareTierQuota.ECO
 )
+
+fun resolveMeshPlayPort(
+    meshRole: String,
+    meshStatusPort: Int?,
+    storedClientMeshPort: Int?,
+    bedrockPort: Int,
+    serverRunning: Boolean
+): Int {
+    if (meshRole != "client") return bedrockPort
+    if (meshStatusPort != null && meshStatusPort in 1024..65535) return meshStatusPort
+    if (storedClientMeshPort != null && storedClientMeshPort in 1024..65535) return storedClientMeshPort
+    return if (serverRunning) bedrockPort + 2 else bedrockPort
+}

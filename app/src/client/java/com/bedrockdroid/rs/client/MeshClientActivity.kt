@@ -1,8 +1,10 @@
 package com.bedrockdroid.rs.client
 
+import android.Manifest
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -74,6 +76,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.bedrockdroid.rs.model.MeshInviteValidator
 import com.bedrockdroid.rs.nativebridge.RustCoreBridge
@@ -88,6 +91,17 @@ class MeshClientActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    1002
+                )
+            }
+        }
         incomingInvite = extractInviteFromIntent(intent)
         setContent {
             MaterialTheme(
@@ -177,12 +191,22 @@ private fun MeshClientScreen(initialInvite: String = "") {
     var isIgnoringBattery by remember {
         mutableStateOf(powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: true)
     }
+    fun checkNotificationPermission(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+    var hasNotificationPermission by remember {
+        mutableStateOf(checkNotificationPermission())
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, powerManager) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isIgnoringBattery =
                     powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+                hasNotificationPermission = checkNotificationPermission()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -246,6 +270,45 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             maxLines = 1,
                             softWrap = false
                         )
+                    }
+                }
+            }
+
+            if (!hasNotificationPermission) {
+                ElevatedCard(
+                    colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFFFFFBEB)),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = "Notificaciones requeridas",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = Color(0xFF92400E)
+                            )
+                            Text(
+                                text = "Mantén visible la notificación del túnel para evitar cierres en Android 13+",
+                                fontSize = 11.sp,
+                                color = Color(0xFF78350F)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                                runCatching { context.startActivity(intent) }
+                            }
+                        ) {
+                            Text("Activar", fontSize = 12.sp)
+                        }
                     }
                 }
             }

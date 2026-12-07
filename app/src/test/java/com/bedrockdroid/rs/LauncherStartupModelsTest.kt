@@ -2,6 +2,8 @@ package com.bedrockdroid.rs
 
 import com.bedrockdroid.rs.model.HardwareTierQuota
 import com.bedrockdroid.rs.model.LauncherStartupUiState
+import com.bedrockdroid.rs.model.ServerRuntimeState
+import com.bedrockdroid.rs.model.resolveMeshPlayPort
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -25,5 +27,52 @@ class LauncherStartupModelsTest {
 
         assertEquals(256, HardwareTierQuota.fromTierName("full").chunkCacheCapacity)
         assertEquals(8, HardwareTierQuota.fromTierName("full").maxTickingAreas)
+    }
+
+    @Test
+    fun resolveMeshPlayPortSurvivesTabSwitchAndUsesClientPortWhenActive() {
+        ServerRuntimeState.setActiveClientMeshPort(null)
+        assertEquals(
+            19132,
+            resolveMeshPlayPort(
+                meshRole = "off",
+                meshStatusPort = 19134,
+                storedClientMeshPort = 19134,
+                bedrockPort = 19132,
+                serverRunning = true
+            )
+        )
+        assertEquals(
+            19134,
+            resolveMeshPlayPort(
+                meshRole = "client",
+                meshStatusPort = 19134,
+                storedClientMeshPort = null,
+                bedrockPort = 19132,
+                serverRunning = true
+            )
+        )
+        ServerRuntimeState.setActiveClientMeshPort(19134)
+        assertEquals(
+            19134,
+            resolveMeshPlayPort(
+                meshRole = "client",
+                meshStatusPort = null,
+                storedClientMeshPort = ServerRuntimeState.activeClientMeshPort.value,
+                bedrockPort = 19132,
+                serverRunning = false
+            )
+        )
+        ServerRuntimeState.setActiveClientMeshPort(null)
+        assertEquals(
+            19134,
+            resolveMeshPlayPort(
+                meshRole = "client",
+                meshStatusPort = null,
+                storedClientMeshPort = null,
+                bedrockPort = 19132,
+                serverRunning = true
+            )
+        )
     }
 }
