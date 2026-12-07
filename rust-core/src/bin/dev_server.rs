@@ -59,7 +59,16 @@ fn main() {
         wan_mtu_bytes: 1400,
     };
 
-    match start_async_engine(&data_dir, "BedrockDroid Dev", "BEDROCK", port, 4096, 4, cfg) {
+    match start_async_engine(
+        &data_dir,
+        "BedrockDroid Dev",
+        "BEDROCK",
+        port,
+        25565,
+        4096,
+        4,
+        cfg,
+    ) {
         Ok(status) => println!("DEV_SERVER listo: {}", status),
         Err(e) => {
             eprintln!("DEV_SERVER ERROR: {}", e);

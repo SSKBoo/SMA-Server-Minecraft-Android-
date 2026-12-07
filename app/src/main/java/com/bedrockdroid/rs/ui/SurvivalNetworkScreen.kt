@@ -232,8 +232,11 @@ fun SurvivalNetworkScreen(
                     }
                     ServerRuntimeState.refreshChecklist(context)
                 }
-                ChecklistRow("WakeLock + WifiLock + Multicast (al iniciar)", wakeLocksPass) {
-                    solicitarExencionBateria(context)
+                ChecklistRow("WakeLock + WifiLock + Multicast (automático al iniciar)", wakeLocksPass) {
+                    val intent = Intent(context, com.bedrockdroid.rs.service.ServerForegroundService::class.java)
+                    if (!isServerRunning) {
+                        runCatching { androidx.core.content.ContextCompat.startForegroundService(context, intent) }
+                    }
                     ServerRuntimeState.refreshChecklist(context)
                 }
                 ChecklistRow("Regla OEM (Xiaomi/OneUI/ColorOS)", oemGranted) {

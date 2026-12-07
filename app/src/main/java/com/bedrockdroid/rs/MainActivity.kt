@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -146,7 +147,14 @@ class MainActivity : FragmentActivity() {
                 var selectedTheme by remember {
                     mutableStateOf(MinecraftThemePrefs.load(this@MainActivity))
                 }
-                BedrockDroidTheme(themeKind = selectedTheme) {
+                var oledMode by remember {
+                    mutableStateOf(MinecraftThemePrefs.loadOledMode(this@MainActivity))
+                }
+                var navIconsOnly by remember {
+                    mutableStateOf(MinecraftThemePrefs.loadNavIconsOnly(this@MainActivity))
+                }
+                var showChangelogDialog by remember { mutableStateOf(false) }
+                BedrockDroidTheme(themeKind = selectedTheme, oledMode = oledMode) {
                     var unlocked by appUnlockedState
                     var lockMessage by remember { mutableStateOf("") }
                     val onAuthSuccess: () -> Unit = {
@@ -346,33 +354,36 @@ class MainActivity : FragmentActivity() {
                         },
                         bottomBar = {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                                val navLabel: (String) -> (@Composable () -> Unit)? = { text ->
+                                    if (navIconsOnly) null else ({ Text(text) })
+                                }
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.PANEL,
                                     onClick = { currentTab = AppTab.PANEL },
                                     icon = { Icon(Icons.Default.Info, contentDescription = "Panel") },
-                                    label = { Text("Panel") },
-                                    alwaysShowLabel = false
+                                    label = navLabel("Panel"),
+                                    alwaysShowLabel = !navIconsOnly
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.CONSOLE,
                                     onClick = { currentTab = AppTab.CONSOLE },
                                     icon = { Icon(Icons.Default.Home, contentDescription = "Consola") },
-                                    label = { Text("Consola") },
-                                    alwaysShowLabel = false
+                                    label = navLabel("Consola"),
+                                    alwaysShowLabel = !navIconsOnly
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.WORLDS,
                                     onClick = { currentTab = AppTab.WORLDS },
                                     icon = { Icon(Icons.Default.Public, contentDescription = "Mundos") },
-                                    label = { Text("Mundos") },
-                                    alwaysShowLabel = false
+                                    label = navLabel("Mundos"),
+                                    alwaysShowLabel = !navIconsOnly
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.SETTINGS,
                                     onClick = { currentTab = AppTab.SETTINGS },
                                     icon = { Icon(Icons.Default.Settings, contentDescription = "Ajustes") },
-                                    label = { Text("Ajustes") },
-                                    alwaysShowLabel = false
+                                    label = navLabel("Ajustes"),
+                                    alwaysShowLabel = !navIconsOnly
                                 )
                             }
                         }
@@ -391,6 +402,20 @@ class MainActivity : FragmentActivity() {
                                 config = config,
                                 isRunning = isRunning,
                                 onUpdateConfig = updateConfig,
+                                onStartOrStop = {
+                                    runCatching {
+                                        if (isRunning) {
+                                            stopService(Intent(this@MainActivity, ServerForegroundService::class.java))
+                                        } else {
+                                            ContextCompat.startForegroundService(
+                                                this@MainActivity,
+                                                Intent(this@MainActivity, ServerForegroundService::class.java)
+                                            )
+                                        }
+                                    }.onFailure { t ->
+                                        CrashHandler.logCriticalThrowable(this@MainActivity, "Panel.onStartOrStop", t)
+                                    }
+                                },
                                 modifier = contentModifier
                             )
                             AppTab.WORLDS -> WorldsAdminScreen(
@@ -532,6 +557,21 @@ class MainActivity : FragmentActivity() {
                                 config = config,
                                 isRunning = isRunning,
                                 onUpdateConfig = updateConfig,
+                                selectedTheme = selectedTheme,
+                                onSelectTheme = { k ->
+                                    selectedTheme = k
+                                    MinecraftThemePrefs.save(this@MainActivity, k)
+                                },
+                                oledMode = oledMode,
+                                onToggleOledMode = { en ->
+                                    oledMode = en
+                                    MinecraftThemePrefs.saveOledMode(this@MainActivity, en)
+                                },
+                                navIconsOnly = navIconsOnly,
+                                onToggleNavIconsOnly = { icons ->
+                                    navIconsOnly = icons
+                                    MinecraftThemePrefs.saveNavIconsOnly(this@MainActivity, icons)
+                                },
                                 modifier = contentModifier
                             )
 
@@ -751,9 +791,37 @@ class MainActivity : FragmentActivity() {
                                         Text("Crash")
                                     }
                                 }
+                                OutlinedButton(
+                                    onClick = { showChangelogDialog = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Novedades y Cambios")
+                                }
                                 Spacer(Modifier.height(12.dp))
                             }
                         }
+                    }
+
+                    if (showChangelogDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showChangelogDialog = false },
+                            title = { Text("Novedades (Fase 2 · v0.21.1)", fontWeight = FontWeight.Bold) },
+                            text = {
+                                Text(
+                                    text = "• Paquetes .bdpack v1 con verificación SHA-256 e importación en 1 toque.\n" +
+                                        "• Control Iniciar/Detener directo en el Panel + puerto real en Jugar (incl. 19134 Cliente Mesh).\n" +
+                                        "• Consola optimizada con LazyColumn y nuevos comandos (/gamemode, /weather, /op, /kick, /reload, /seed, /tp).\n" +
+                                        "• Editor real de server.properties, Redstone 26.60 y Modo OLED Negro Puro + barra de navegación configurable.\n" +
+                                        "• Recarga de mundos en RAM sin reiniciar el proceso (GAP-04).",
+                                    fontSize = 13.sp
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { showChangelogDialog = false }) { Text("Cerrar") }
+                            }
+                        )
                     }
                 }
             }

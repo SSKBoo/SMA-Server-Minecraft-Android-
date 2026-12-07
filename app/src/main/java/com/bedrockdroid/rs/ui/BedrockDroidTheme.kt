@@ -7,7 +7,8 @@ import com.bedrockdroid.rs.ui.theme.MinecraftThemeKind
 @Composable
 fun BedrockDroidTheme(
     themeKind: MinecraftThemeKind = MinecraftThemeKind.OVERWORLD,
+    oledMode: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    MinecraftTheme(kind = themeKind, content = content)
+    MinecraftTheme(kind = themeKind, oledMode = oledMode, content = content)
 }

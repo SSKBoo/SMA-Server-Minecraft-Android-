@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.bedrockdroid.rs.engine.EngineLaunchPlanner
 import com.bedrockdroid.rs.model.*
 import com.bedrockdroid.rs.nativebridge.RustCoreBridge
@@ -53,8 +54,13 @@ fun WorldsAdminScreen(
 
     var newWorldName by remember { mutableStateOf("") }
     var newWorldSeed by remember { mutableStateOf("12345") }
+    var newWorldGamemode by remember { mutableStateOf("survival") }
+    var newWorldGenerator by remember { mutableStateOf("overworld") }
     var pendingMcworldPath by remember { mutableStateOf<String?>(null) }
     var pendingPlan by remember { mutableStateOf<McworldPlanUi?>(null) }
+    var installedBdpacks by remember { mutableStateOf<List<org.json.JSONObject>>(emptyList()) }
+    var pendingBdpackPath by remember { mutableStateOf<String?>(null) }
+    var pendingBdpackPlan by remember { mutableStateOf<org.json.JSONObject?>(null) }
 
     var opPlayerInput by remember { mutableStateOf("") }
     var opLevelInput by remember { mutableIntStateOf(2) }
@@ -67,11 +73,16 @@ fun WorldsAdminScreen(
             val p = parseWorldPacksJson(RustCoreBridge.listWorldPacksJsonSafe(laneDir))
             val o = parseOpsListJson(RustCoreBridge.getOpsJsonSafe(laneDir))
             val pl = parseOnlinePlayersJson(RustCoreBridge.listOnlinePlayersJsonSafe())
+            val bpArr = runCatching {
+                val a = org.json.JSONArray(RustCoreBridge.listInstalledBdpacksJsonSafe(laneDir))
+                List(a.length()) { a.getJSONObject(it) }
+            }.getOrDefault(emptyList())
             withContext(Dispatchers.Main) {
                 worlds = w
                 packs = p
                 ops = o
                 onlinePlayers = pl
+                installedBdpacks = bpArr
             }
         }
     }
@@ -104,6 +115,27 @@ fun WorldsAdminScreen(
             withContext(Dispatchers.Main) {
                 pendingMcworldPath = tmpFile.absolutePath
                 pendingPlan = parsed
+            }
+        }
+    }
+
+    val bdpackPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val tmpFile = copyUriToTempFile(context, uri, "world_import.bdpack")
+            if (tmpFile == null) {
+                withContext(Dispatchers.Main) {
+                    statusBanner = "No se pudo leer el archivo .bdpack seleccionado"
+                }
+                return@launch
+            }
+            val planRaw = RustCoreBridge.inspectBdpackPlanSafe(tmpFile.absolutePath)
+            val parsed = runCatching { org.json.JSONObject(planRaw) }.getOrNull()
+            withContext(Dispatchers.Main) {
+                pendingBdpackPath = tmpFile.absolutePath
+                pendingBdpackPlan = parsed
             }
         }
     }
@@ -190,6 +222,108 @@ fun WorldsAdminScreen(
                     }
                 }
 
+                // Paquetes de Mundo (.bdpack v1)
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Paquetes de Mundo (.bdpack v1)", fontWeight = FontWeight.Bold)
+                                HelpTooltipIcon(
+                                    title = "Paquete .bdpack v1",
+                                    explanation = "Contenedor validado por SHA-256 que extrae registros pesados (ítems, biomas y entidades V2225) del APK y los activa en caliente."
+                                )
+                            }
+                            OutlinedButton(onClick = { bdpackPicker.launch(arrayOf("*/*")) }) {
+                                Text("Importar .bdpack", fontSize = 11.sp)
+                            }
+                        }
+                        pendingBdpackPlan?.let { plan ->
+                            val valid = plan.optBoolean("valid", false)
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (valid) {
+                                        Text(
+                                            "Previsualización .bdpack: ${plan.optString("pack_id")} (${plan.optString("kind")})",
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp
+                                        )
+                                        Text(
+                                            "Proto ${plan.optInt("target_protocol")} · ${(plan.optLong("size_bytes") / 1024)} KB · SHA-256 OK",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(onClick = {
+                                                val p = pendingBdpackPath ?: return@Button
+                                                scope.launch(Dispatchers.IO) {
+                                                    val res = RustCoreBridge.importAndActivateBdpackSafe(p, laneDir, true)
+                                                    withContext(Dispatchers.Main) {
+                                                        pendingBdpackPath = null
+                                                        pendingBdpackPlan = null
+                                                        statusBanner = "Importación .bdpack: $res"
+                                                    }
+                                                    refreshAll()
+                                                }
+                                            }) { Text("Confirmar e Instalar") }
+                                            OutlinedButton(onClick = {
+                                                pendingBdpackPath = null
+                                                pendingBdpackPlan = null
+                                            }) { Text("Cancelar") }
+                                        }
+                                    } else {
+                                        Text(
+                                            "Archivo .bdpack inválido: ${plan.optString("error")}",
+                                            color = MaterialTheme.colorScheme.error,
+                                            fontSize = 12.sp
+                                        )
+                                        OutlinedButton(onClick = {
+                                            pendingBdpackPath = null
+                                            pendingBdpackPlan = null
+                                        }) { Text("Cerrar") }
+                                    }
+                                }
+                            }
+                        }
+                        if (installedBdpacks.isEmpty()) {
+                            Text(
+                                "Sin .bdpack externo instalado (usando registros embebidos de respaldo).",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        } else {
+                            installedBdpacks.forEach { bp ->
+                                val pid = bp.optString("pack_id")
+                                val isAct = bp.optBoolean("active", false)
+                                val sizeKb = bp.optLong("size_bytes") / 1024
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("$pid (${bp.optString("kind")})", fontWeight = FontWeight.Medium)
+                                        Text(
+                                            "Proto ${bp.optInt("target_protocol")} · $sizeKb KB · ${if (isAct) "ACTIVO" else "En espera"}",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    Switch(
+                                        checked = isAct,
+                                        onCheckedChange = { next ->
+                                            scope.launch(Dispatchers.IO) {
+                                                RustCoreBridge.setBdpackActiveSafe(laneDir, pid, next)
+                                                refreshAll()
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Create + Import .mcworld (Terr PlanGate)
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -208,16 +342,45 @@ fun WorldsAdminScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("survival" to 0, "creative" to 1, "adventure" to 2).forEach { (gm, _) ->
+                                FilterChip(
+                                    selected = newWorldGamemode == gm,
+                                    onClick = { newWorldGamemode = gm },
+                                    label = { Text(gm.replaceFirstChar { it.uppercase() }) }
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("overworld" to "Overworld", "flat" to "Plano").forEach { (g, lbl) ->
+                                FilterChip(
+                                    selected = newWorldGenerator == g,
+                                    onClick = { newWorldGenerator = g },
+                                    label = { Text(lbl) }
+                                )
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
                                     val name = newWorldName.trim().ifEmpty { "Mundo_${worlds.size + 1}" }
                                     val seed = newWorldSeed.trim().toLongOrNull() ?: 12345L
+                                    val gameTypeInt = when (newWorldGamemode) {
+                                        "creative" -> 1
+                                        "adventure" -> 2
+                                        else -> 0
+                                    }
                                     scope.launch(Dispatchers.IO) {
-                                        RustCoreBridge.createWorldJsonSafe(laneDir, name, seed, 0)
+                                        RustCoreBridge.createWorldJsonSafe(laneDir, name, seed, gameTypeInt)
+                                        val cfgRaw = RustCoreBridge.getServerConfigJsonSafe(laneDir)
+                                        val cfgObj = runCatching { org.json.JSONObject(cfgRaw) }.getOrDefault(org.json.JSONObject())
+                                        cfgObj.put("level_seed", seed)
+                                        cfgObj.put("gamemode", newWorldGamemode)
+                                        cfgObj.put("generator", newWorldGenerator)
+                                        RustCoreBridge.updateServerConfigJsonSafe(laneDir, cfgObj.toString())
                                         withContext(Dispatchers.Main) {
                                             newWorldName = ""
-                                            statusBanner = "Mundo '$name' creado"
+                                            statusBanner = "Mundo '$name' creado ($newWorldGenerator · $newWorldGamemode)"
                                         }
                                         refreshAll()
                                     }
@@ -275,7 +438,26 @@ fun WorldsAdminScreen(
             WorldsAdminSubTab.ADDONS -> {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Add-ons / Packs del Mundo Activo (${packs.size})", fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Add-ons / Packs (${packs.size})", fontWeight = FontWeight.Bold)
+                                HelpTooltipIcon(
+                                    title = "Recarga en caliente (/reload)",
+                                    explanation = "Vuelve a leer resource/behavior packs, JSON blueprints, .bdpack y server.properties sin reiniciar la app."
+                                )
+                            }
+                            OutlinedButton(onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    val res = RustCoreBridge.executeServerConsoleCommandSafe("/reload")
+                                    withContext(Dispatchers.Main) { statusBanner = res }
+                                    refreshAll()
+                                }
+                            }) { Text("Recargar (/reload)", fontSize = 11.sp) }
+                        }
                         if (packs.isEmpty()) {
                             Text(
                                 "Coloca archivos .mcpack o .mcaddon en worlds/<id>/packs/ para gestionarlos aquí.",

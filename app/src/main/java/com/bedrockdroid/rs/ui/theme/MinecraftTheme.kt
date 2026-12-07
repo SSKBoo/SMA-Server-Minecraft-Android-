@@ -22,6 +22,8 @@ enum class MinecraftThemeKind(
 object MinecraftThemePrefs {
     private const val PREFS_NAME = "bedrockdroid_theme"
     private const val KEY_THEME = "selected_theme"
+    private const val KEY_OLED_MODE = "oled_mode"
+    private const val KEY_NAV_ICONS_ONLY = "nav_icons_only"
 
     fun load(context: Context): MinecraftThemeKind {
         val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -37,25 +39,51 @@ object MinecraftThemePrefs {
             .putString(KEY_THEME, kind.name)
             .apply()
     }
+
+    fun loadOledMode(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_OLED_MODE, false)
+
+    fun saveOledMode(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_OLED_MODE, enabled)
+            .apply()
+    }
+
+    fun loadNavIconsOnly(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_NAV_ICONS_ONLY, true)
+
+    fun saveNavIconsOnly(context: Context, iconsOnly: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_NAV_ICONS_ONLY, iconsOnly)
+            .apply()
+    }
 }
 
 @Composable
 fun MinecraftTheme(
     kind: MinecraftThemeKind = MinecraftThemeKind.OVERWORLD,
+    oledMode: Boolean = false,
     content: @Composable () -> Unit
 ) {
+    val bgColor = if (oledMode) Color(0xFF000000) else kind.background
+    val surfaceColor = if (oledMode) Color(0xFF0A0A0A) else kind.surface
+    val variantColor = if (oledMode) Color(0xFF121212) else kind.surface
     val scheme = darkColorScheme(
         primary = kind.accent,
         onPrimary = Color(0xFF090D0B),
-        primaryContainer = kind.surface,
+        primaryContainer = surfaceColor,
         onPrimaryContainer = kind.accent,
         secondary = kind.accent.copy(alpha = 0.85f),
         onSecondary = Color(0xFF090D0B),
-        background = kind.background,
+        background = bgColor,
         onBackground = Color(0xFFE2E8F0),
-        surface = kind.surface,
+        surface = surfaceColor,
         onSurface = Color(0xFFE2E8F0),
-        surfaceVariant = kind.surface,
+        surfaceVariant = variantColor,
         onSurfaceVariant = Color(0xFF94A3B8),
         outline = Color(0xFF334155),
         error = Color(0xFFEF4444),

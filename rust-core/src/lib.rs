@@ -5,6 +5,7 @@ pub mod advancements;
 pub mod anvil;
 pub mod auth_online;
 pub mod backup;
+pub mod bdpack;
 pub mod block_catalog;
 pub mod bosses;
 pub mod brewing;
@@ -282,6 +283,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_init
     server_name: JString,
     lane_name: JString,
     bedrock_port: jint,
+    java_port: jint,
     max_ram_mb: jint,
     blocking_threads: jint,
     local_fast_path: jboolean,
@@ -312,6 +314,12 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_init
             bedrock_port as u16
         };
 
+        let tcp_java_port = if !(1024..=65535).contains(&java_port) {
+            25565
+        } else {
+            java_port as u16
+        };
+
         let rust_ram_mb = if max_ram_mb <= 0 {
             4096u32
         } else {
@@ -338,7 +346,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_init
             thermal_guard_c,
         );
 
-        match runtime::start_async_engine(&dir, &motd_name, &lane, udp_port, rust_ram_mb, threads, net_cfg) {
+        match runtime::start_async_engine(&dir, &motd_name, &lane, udp_port, tcp_java_port, rust_ram_mb, threads, net_cfg) {
             Ok(summary) => format!(
                 "OK bedrock={} motd={} proto={} {} max_ram={}MB blocking_threads={} dir={} fast_path={} nodelay={} jitter={}ms mtu={} {}",
                 runtime::TARGET_BEDROCK_VERSION,
@@ -1160,6 +1168,102 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_purg
     let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let pid = get_jstring_safe(&mut env, &player_id).unwrap_or_default();
         runtime::purge_voice_consent(&pid)
+    }))
+    .unwrap_or(false);
+    if ok {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getServerConfigJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_base: JString,
+) -> jstring {
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wb = get_jstring_safe(&mut env, &world_base).unwrap_or_default();
+        runtime::get_server_config_json(&wb)
+    }))
+    .unwrap_or_else(|_| "{}".to_string());
+    into_jstring_or_null(&env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_updateServerConfigJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    world_base: JString,
+    config_json: JString,
+) -> jstring {
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let wb = get_jstring_safe(&mut env, &world_base).unwrap_or_default();
+        let cj = get_jstring_safe(&mut env, &config_json).unwrap_or_default();
+        runtime::update_server_config_json(&wb, &cj)
+    }))
+    .unwrap_or_else(|_| r#"{"ok":false,"error":"panic"}"#.to_string());
+    into_jstring_or_null(&env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_inspectBdpackPlan(
+    mut env: JNIEnv,
+    _class: JClass,
+    src_path: JString,
+) -> jstring {
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let sp = get_jstring_safe(&mut env, &src_path).unwrap_or_default();
+        runtime::inspect_bdpack_plan_json(&sp)
+    }))
+    .unwrap_or_else(|_| r#"{"valid":false,"error":"panic"}"#.to_string());
+    into_jstring_or_null(&env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_importAndActivateBdpack(
+    mut env: JNIEnv,
+    _class: JClass,
+    src_path: JString,
+    engine_dir: JString,
+    auto_activate: jboolean,
+) -> jstring {
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let sp = get_jstring_safe(&mut env, &src_path).unwrap_or_default();
+        let ed = get_jstring_safe(&mut env, &engine_dir).unwrap_or_default();
+        runtime::import_and_activate_bdpack_json(&sp, &ed, auto_activate == JNI_TRUE)
+    }))
+    .unwrap_or_else(|_| r#"{"ok":false,"error":"panic"}"#.to_string());
+    into_jstring_or_null(&env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listInstalledBdpacksJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_dir: JString,
+) -> jstring {
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let ed = get_jstring_safe(&mut env, &engine_dir).unwrap_or_default();
+        runtime::list_installed_bdpacks_json(&ed)
+    }))
+    .unwrap_or_else(|_| "[]".to_string());
+    into_jstring_or_null(&env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setBdpackActive(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_dir: JString,
+    pack_id: JString,
+    active: jboolean,
+) -> jboolean {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let ed = get_jstring_safe(&mut env, &engine_dir).unwrap_or_default();
+        let pid = get_jstring_safe(&mut env, &pack_id).unwrap_or_default();
+        runtime::set_bdpack_active(&ed, &pid, active == JNI_TRUE)
     }))
     .unwrap_or(false);
     if ok {

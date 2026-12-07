@@ -83,6 +83,7 @@ object RustCoreBridge {
         serverName: String,
         laneName: String,
         bedrockPort: Int,
+        javaPort: Int,
         maxRamMb: Int,
         blockingThreads: Int,
         localFastPath: Boolean,
@@ -103,6 +104,7 @@ object RustCoreBridge {
                 serverName,
                 laneName,
                 bedrockPort,
+                javaPort,
                 maxRamMb,
                 blockingThreads,
                 localFastPath,
@@ -345,6 +347,60 @@ object RustCoreBridge {
         }
     }
 
+    fun getServerConfigJsonSafe(worldBase: String): String {
+        if (!nativeLoaded) return "{}"
+        return try {
+            getServerConfigJson(worldBase)
+        } catch (_: Throwable) {
+            "{}"
+        }
+    }
+
+    fun updateServerConfigJsonSafe(worldBase: String, configJson: String): String {
+        if (!nativeLoaded) return "{\"ok\":false,\"error\":\"JNI no disponible\"}"
+        return try {
+            updateServerConfigJson(worldBase, configJson)
+        } catch (t: Throwable) {
+            "{\"ok\":false,\"error\":\"${t.message}\"}"
+        }
+    }
+
+    fun inspectBdpackPlanSafe(srcPath: String): String {
+        if (!nativeLoaded) return "{\"valid\":false,\"error\":\"JNI no disponible\"}"
+        return try {
+            inspectBdpackPlan(srcPath)
+        } catch (t: Throwable) {
+            "{\"valid\":false,\"error\":\"${t.message}\"}"
+        }
+    }
+
+    fun importAndActivateBdpackSafe(srcPath: String, engineDir: String, autoActivate: Boolean): String {
+        if (!nativeLoaded) return "{\"ok\":false,\"error\":\"JNI no disponible\"}"
+        return try {
+            importAndActivateBdpack(srcPath, engineDir, autoActivate)
+        } catch (t: Throwable) {
+            "{\"ok\":false,\"error\":\"${t.message}\"}"
+        }
+    }
+
+    fun listInstalledBdpacksJsonSafe(engineDir: String): String {
+        if (!nativeLoaded) return "[]"
+        return try {
+            listInstalledBdpacksJson(engineDir)
+        } catch (_: Throwable) {
+            "[]"
+        }
+    }
+
+    fun setBdpackActiveSafe(engineDir: String, packId: String, active: Boolean): Boolean {
+        if (!nativeLoaded) return false
+        return try {
+            setBdpackActive(engineDir, packId, active)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun pollServerMetricsJsonSafe(): String {
         if (!nativeLoaded) return "{}"
         return try {
@@ -561,6 +617,7 @@ object RustCoreBridge {
         serverName: String,
         laneName: String,
         bedrockPort: Int,
+        javaPort: Int,
         maxRamMb: Int,
         blockingThreads: Int,
         localFastPath: Boolean,
@@ -720,4 +777,22 @@ object RustCoreBridge {
 
     @JvmStatic
     external fun purgeVoiceConsent(playerId: String): Boolean
+
+    @JvmStatic
+    external fun getServerConfigJson(worldBase: String): String
+
+    @JvmStatic
+    external fun updateServerConfigJson(worldBase: String, configJson: String): String
+
+    @JvmStatic
+    external fun inspectBdpackPlan(srcPath: String): String
+
+    @JvmStatic
+    external fun importAndActivateBdpack(srcPath: String, engineDir: String, autoActivate: Boolean): String
+
+    @JvmStatic
+    external fun listInstalledBdpacksJson(engineDir: String): String
+
+    @JvmStatic
+    external fun setBdpackActive(engineDir: String, packId: String, active: Boolean): Boolean
 }

@@ -139,7 +139,7 @@ fun CrashScreen(
                 }
                 Text(
                     text = if (protectionEnabled) {
-                        "Modo pruebas activo: signal-hook, catch_unwind, set_hook y Kotlin guardan los errores en ${crashFile.absolutePath}"
+                        "Modo pruebas activo: catch_unwind, set_hook y Kotlin/OOM guardan los errores en ${crashFile.absolutePath} (sin interceptar SIGSEGV de ART)"
                     } else {
                         "Desactivada para no guardar todo siempre en disco. Pulsa el botón solo cuando quieras hacer pruebas."
                     },
@@ -155,7 +155,7 @@ fun CrashScreen(
                             Toast.makeText(
                                 context,
                                 if (next) {
-                                    "Protección de pruebas ACTIVADA: capturando SIGSEGV/SIGABRT y Panics en crash_log.txt"
+                                    "Protección de pruebas ACTIVADA: capturando Rust Panics y excepciones Kotlin/OOM en crash_log.txt (sin interceptar SIGSEGV de ART)"
                                 } else {
                                     "Protección de pruebas DESACTIVADA: modo normal sin guardado"
                                 },

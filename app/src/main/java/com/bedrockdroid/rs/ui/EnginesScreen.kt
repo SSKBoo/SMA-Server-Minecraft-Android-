@@ -67,7 +67,14 @@ fun EnginesScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("1. Bedrock Nativo (RakNet)", fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("1. Bedrock Nativo (NetherNet WebRTC · V2225)", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        StatusBadge("LISTO", Color(0xFF064E3B), Color(0xFF6EE7B7))
+                    }
                     if (config.activeLane == EngineLane.BEDROCK) {
                         Button(onClick = { onUpdateConfig(config.copy(activeLane = EngineLane.BEDROCK)) }) {
                             Text("Activo")
@@ -83,14 +90,25 @@ fun EnginesScreen(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     listOf("26.60", "26.63", "1.21.51", "1.21.44").forEach { ver ->
                         FilterChip(
                             selected = config.bedrockVersion == ver,
                             onClick = { onUpdateConfig(config.copy(bedrockVersion = ver)) },
-                            label = { Text(ver) }
+                            label = {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(ver)
+                                    if (ver == "1.21.51" || ver == "1.21.44") {
+                                        Text("LEGACY", fontSize = 9.sp, color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
                         )
                     }
+                    HelpTooltipIcon(
+                        title = "Versiones Legacy / Perfil",
+                        explanation = "El protocolo compilado activo es V2225 (26.60+). Las versiones 1.21.x se conservan como perfil legacy/MOTD mientras ViaVersion traduce rangos compatibles."
+                    )
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 JsonPackSelectorSection(
@@ -116,7 +134,14 @@ fun EnginesScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("2. Java Edition ARM64", fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("2. Java Edition ARM64", fontWeight = FontWeight.Bold)
+                        StatusBadge("BETA NATIVO (1.21.4)", Color(0xFF1E3A8A), Color(0xFF93C5FD))
+                    }
                     if (config.activeLane == EngineLane.JAVA) {
                         Button(onClick = { onUpdateConfig(config.copy(activeLane = EngineLane.JAVA)) }) {
                             Text("Activo")
@@ -126,6 +151,9 @@ fun EnginesScreen(
                             Text("Seleccionar")
                         }
                     }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StatusBadge("PERFILES (PENDIENTE RUNTIME EXTERNO)", Color(0xFF451A03), Color(0xFFFCD34D))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     JavaFlavor.entries.forEach { fl ->
@@ -191,11 +219,18 @@ fun EnginesScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        "3. Híbrido (Java + GeyserMC + Floodgate)",
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            "3. Híbrido (Java + GeyserMC + Floodgate)",
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusBadge("PENDIENTE RUNTIME EXTERNO", Color(0xFF451A03), Color(0xFFFCD34D))
+                    }
                     if (config.activeLane == EngineLane.HYBRID) {
                         Button(onClick = { onUpdateConfig(config.copy(activeLane = EngineLane.HYBRID)) }) {
                             Text("Activo")

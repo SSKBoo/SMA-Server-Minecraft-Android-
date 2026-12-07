@@ -2,21 +2,20 @@ package com.bedrockdroid.rs.ui
 
 import android.app.ActivityManager
 import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -24,18 +23,97 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bedrockdroid.rs.engine.EngineLaunchPlanner
 import com.bedrockdroid.rs.model.AndroidLauncherConfig
+import com.bedrockdroid.rs.model.HardwareTierOption
 import com.bedrockdroid.rs.model.ServerRuntimeState
+import com.bedrockdroid.rs.nativebridge.RustCoreBridge
+import com.bedrockdroid.rs.ui.theme.MinecraftThemeKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 @Composable
 fun SettingsScreen(
     config: AndroidLauncherConfig,
     isRunning: Boolean = false,
     onUpdateConfig: (AndroidLauncherConfig) -> Unit,
+    selectedTheme: MinecraftThemeKind = MinecraftThemeKind.OVERWORLD,
+    onSelectTheme: (MinecraftThemeKind) -> Unit = {},
+    oledMode: Boolean = false,
+    onToggleOledMode: (Boolean) -> Unit = {},
+    navIconsOnly: Boolean = true,
+    onToggleNavIconsOnly: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val hardwareReport by ServerRuntimeState.hardwareReport.collectAsState()
+    val laneDir = remember(config.activeLane) {
+        EngineLaunchPlanner.laneDirectory(context.filesDir, config.activeLane).absolutePath
+    }
+
+    // Bloque A & B: Estado server.properties + Redstone + HardwareTier desde Rust
+    var srvGenerator by remember { mutableStateOf("flat") }
+    var srvSeed by remember { mutableStateOf("12345") }
+    var srvGamemode by remember { mutableStateOf("survival") }
+    var srvDifficulty by remember { mutableIntStateOf(1) }
+    var srvMaxPlayers by remember { mutableStateOf("10") }
+    var srvViewDist by remember { mutableIntStateOf(4) }
+    var srvOnlineMode by remember { mutableStateOf(false) }
+    var srvAllowList by remember { mutableStateOf(false) }
+    var srvRedstoneParity by remember { mutableStateOf("bedrock") }
+    var srvRedstoneBudget by remember { mutableIntStateOf(512) }
+    var selectedHwTier by remember { mutableStateOf(HardwareTierOption.AUTO) }
+    var propsStatus by remember { mutableStateOf("") }
+
+    LaunchedEffect(laneDir) {
+        val raw = withContext(Dispatchers.IO) {
+            RustCoreBridge.getServerConfigJsonSafe(laneDir)
+        }
+        runCatching {
+            val o = JSONObject(raw)
+            srvGenerator = o.optString("generator", "flat")
+            srvSeed = o.optLong("level_seed", 12345L).toString()
+            srvGamemode = o.optString("gamemode", "survival")
+            srvDifficulty = o.optInt("difficulty", 1)
+            srvMaxPlayers = o.optInt("max_players", 10).toString()
+            srvViewDist = o.optInt("view_distance", 4)
+            srvOnlineMode = o.optBoolean("online_mode", false)
+            srvAllowList = o.optBoolean("allow_list", false)
+            srvRedstoneParity = o.optString("redstone_parity", "bedrock")
+            srvRedstoneBudget = o.optInt("max_redstone_updates_per_tick", 512)
+        }
+    }
+
+    fun persistServerProperties() {
+        scope.launch(Dispatchers.IO) {
+            val payload = JSONObject().apply {
+                put("server_name", config.serverName)
+                put("generator", srvGenerator)
+                put("level_seed", srvSeed.toLongOrNull() ?: 12345L)
+                put("gamemode", srvGamemode)
+                put("difficulty", srvDifficulty)
+                put("max_players", (srvMaxPlayers.toIntOrNull() ?: 10).coerceIn(1, 100))
+                put("view_distance", srvViewDist.coerceIn(2, 16))
+                put("online_mode", srvOnlineMode)
+                put("allow_list", srvAllowList)
+                put("java_port", config.javaPort)
+                put("redstone_parity", srvRedstoneParity)
+                put("max_redstone_updates_per_tick", srvRedstoneBudget.coerceIn(128, 2048))
+            }.toString()
+            val res = RustCoreBridge.updateServerConfigJsonSafe(laneDir, payload)
+            val ok = runCatching { JSONObject(res).optBoolean("ok", false) }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                propsStatus = if (ok) {
+                    "server.properties guardado y mundo sincronizado."
+                } else {
+                    "Error guardando: $res"
+                }
+            }
+        }
+    }
 
     val (totalRamMb, largeHeapMb) = remember(hardwareReport) {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -68,10 +146,128 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "Ajustes de Red, JVM y Snapdragon",
+            text = "Ajustes de Mundo, Redstone, Red y Apariencia",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold
         )
+
+        // Bloque A: Reglas del Mundo (server.properties)
+        ElevatedCard(
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Reglas del Mundo (server.properties)", fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = srvSeed,
+                    onValueChange = { srvSeed = it },
+                    label = { Text("Semilla (level-seed)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("overworld" to "Overworld", "flat" to "Plano").forEach { (g, lbl) ->
+                        FilterChip(
+                            selected = srvGenerator == g,
+                            onClick = { srvGenerator = g },
+                            label = { Text(lbl) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("survival", "creative", "adventure", "spectator").forEach { gm ->
+                        FilterChip(
+                            selected = srvGamemode == gm,
+                            onClick = { srvGamemode = gm },
+                            label = { Text(gm.replaceFirstChar { it.uppercase() }, fontSize = 11.sp) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0 to "Pacífico", 1 to "Fácil", 2 to "Normal", 3 to "Difícil").forEach { (d, lbl) ->
+                        FilterChip(
+                            selected = srvDifficulty == d,
+                            onClick = { srvDifficulty = d },
+                            label = { Text(lbl, fontSize = 11.sp) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = srvMaxPlayers,
+                        onValueChange = { srvMaxPlayers = it.filter { c -> c.isDigit() }.take(3) },
+                        label = { Text("Máx. jugadores") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Visión: $srvViewDist chunks", fontSize = 12.sp)
+                        Slider(
+                            value = srvViewDist.toFloat(),
+                            onValueChange = { srvViewDist = it.toInt().coerceIn(2, 16) },
+                            valueRange = 2f..16f
+                        )
+                    }
+                }
+                SettingSwitch(
+                    label = "Autenticación Xbox Live (online-mode)",
+                    checked = srvOnlineMode,
+                    helpTitle = "Online Mode (XBL)",
+                    helpText = "Exige firma criptográfica ES384 de Mojang/Xbox Live para entrar al servidor. Desactívalo solo para LAN local sin cuenta."
+                ) { srvOnlineMode = it }
+                SettingSwitch("Allowlist / Whitelist activa", srvAllowList) { srvAllowList = it }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("Paridad Redstone 26.60 y Hardware", fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("bedrock" to "Bedrock Vanilla", "java" to "Java Técnico").forEach { (p, lbl) ->
+                        FilterChip(
+                            selected = srvRedstoneParity == p,
+                            onClick = { srvRedstoneParity = p },
+                            label = { Text(lbl, fontSize = 12.sp) }
+                        )
+                    }
+                    HelpTooltipIcon(
+                        title = "Paridad Redstone",
+                        explanation = "Bedrock Vanilla usa actualización en 2 fases + Movable Block Entities. Java Técnico prioriza pulso 1-tick (spit) y orden determinista."
+                    )
+                }
+                Text("Presupuesto Redstone/tick: $srvRedstoneBudget (128..2048)", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                Slider(
+                    value = srvRedstoneBudget.toFloat(),
+                    onValueChange = { srvRedstoneBudget = ((it.toInt() / 64) * 64).coerceIn(128, 2048) },
+                    valueRange = 128f..2048f
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HardwareTierOption.entries.forEach { tier ->
+                        FilterChip(
+                            selected = selectedHwTier == tier,
+                            onClick = {
+                                selectedHwTier = tier
+                                val ramMb = hardwareReport?.ramTotalMb ?: config.rustMaxRamMb
+                                scope.launch(Dispatchers.IO) {
+                                    RustCoreBridge.setHardwareTierSafe(tier.id, ramMb)
+                                }
+                            },
+                            label = { Text(tier.id, fontSize = 11.sp) }
+                        )
+                    }
+                    HelpTooltipIcon(
+                        title = "Hardware Tier / Páginas 16 KB",
+                        explanation = "Ajusta la caché de chunks, distancia máxima de simulación y cuota de mobs según la RAM y CPU del teléfono."
+                    )
+                }
+                Button(onClick = { persistServerProperties() }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Guardar server.properties en Rust")
+                }
+                if (propsStatus.isNotEmpty()) {
+                    Text(propsStatus, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
 
         ElevatedCard(
             colors = CardDefaults.elevatedCardColors(
@@ -195,7 +391,12 @@ fun SettingsScreen(
                         )
                     }
                 }
-                SettingSwitch("Fast-Path Local (<1 ms en 127.0.0.1/LAN)", config.localFastPath) {
+                SettingSwitch(
+                    "Fast-Path Local (<1 ms en 127.0.0.1/LAN)",
+                    config.localFastPath,
+                    helpTitle = "Fast-Path Local",
+                    helpText = "Elimina el jitter artificial en localhost y red LAN para latencia mínima."
+                ) {
                     onUpdateConfig(config.copy(localFastPath = it))
                 }
                 SettingSwitch("TCP_NODELAY + IP_TOS baja latencia", config.tcpNoDelay) {
@@ -204,7 +405,12 @@ fun SettingsScreen(
                 SettingSwitch("Anuncio mDNS LAN (_minecraft._udp)", config.enableMdns) {
                     onUpdateConfig(config.copy(enableMdns = it))
                 }
-                SettingSwitch("Apertura automática UPnP IGD en Wi-Fi", config.enableUpnp) {
+                SettingSwitch(
+                    "Apertura automática UPnP IGD en Wi-Fi",
+                    config.enableUpnp,
+                    helpTitle = "UPnP IGD",
+                    helpText = "Intenta mapear el puerto UDP automáticamente en routers compatibles. Si estás en CGNAT usa el Túnel Mesh o Relay NM2."
+                ) {
                     onUpdateConfig(config.copy(enableUpnp = it))
                 }
                 SettingSwitch("Dual-Stack IPv4 + IPv6", config.dualStackIpv6) {
@@ -295,17 +501,79 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // Bloque D: Apariencia Humana y Accesibilidad
+        ElevatedCard(
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Apariencia y Navegación Humana", fontWeight = FontWeight.Bold)
+                SettingSwitch(
+                    label = "Modo Oscuro OLED Negro Puro (#000000)",
+                    checked = oledMode,
+                    helpTitle = "Modo OLED",
+                    helpText = "Combina cualquier tema Minecraft con fondo negro puro para ahorrar batería en pantallas AMOLED."
+                ) { onToggleOledMode(it) }
+                SettingSwitch(
+                    label = "Barra inferior: Solo Iconos (compacta)",
+                    checked = navIconsOnly
+                ) { onToggleNavIconsOnly(it) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Tema: ${selectedTheme.label}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MinecraftThemeKind.entries.forEach { kind ->
+                            val isSel = kind == selectedTheme
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(kind.accent)
+                                    .border(
+                                        width = if (isSel) 2.dp else 1.dp,
+                                        color = if (isSel) Color.White else MaterialTheme.colorScheme.outline,
+                                        shape = CircleShape
+                                    )
+                                    .clickable { onSelectTheme(kind) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SettingSwitch(
+    label: String,
+    checked: Boolean,
+    helpTitle: String? = null,
+    helpText: String? = null,
+    onChange: (Boolean) -> Unit
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
+        Row(
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
+            if (helpTitle != null && helpText != null) {
+                Spacer(Modifier.width(4.dp))
+                HelpTooltipIcon(title = helpTitle, explanation = helpText)
+            }
+        }
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }

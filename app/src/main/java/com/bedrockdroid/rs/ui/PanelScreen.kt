@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Hub
@@ -131,12 +134,16 @@ fun PanelScreen(
     config: AndroidLauncherConfig = LauncherPrefs.defaultConfig(),
     isRunning: Boolean = false,
     onUpdateConfig: (AndroidLauncherConfig) -> Unit = {},
+    onStartOrStop: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
+    val laneDir = remember(config.activeLane) {
+        com.bedrockdroid.rs.engine.EngineLaunchPlanner.laneDirectory(context.filesDir, config.activeLane).absolutePath
+    }
     var metrics by remember { mutableStateOf(PanelMetricsUi()) }
     var backups by remember { mutableStateOf<List<BackupItemUi>>(emptyList()) }
     var tasks by remember { mutableStateOf<List<ScheduledTaskUi>>(emptyList()) }
@@ -148,6 +155,66 @@ fun PanelScreen(
     var relayStatusRaw by remember { mutableStateOf("{}") }
     var meshInviteInput by remember { mutableStateOf("") }
     var revealedInvite by remember { mutableStateOf("") }
+    var activeBdpackLabel by remember { mutableStateOf<String?>(null) }
+    var activeWorldLabel by remember { mutableStateOf(config.serverName) }
+    var showPlayersDialog by remember { mutableStateOf(false) }
+    var onlinePlayersJson by remember { mutableStateOf("[]") }
+    var showNewTaskDialog by remember { mutableStateOf(false) }
+    var activeClientMeshPort by remember(config.bedrockPort) { mutableIntStateOf(config.bedrockPort) }
+
+    suspend fun refreshBdpackAndWorld() {
+        val (bpRaw, worldsRaw) = withContext(Dispatchers.IO) {
+            RustCoreBridge.listInstalledBdpacksJsonSafe(laneDir) to RustCoreBridge.listWorldsJsonSafe(laneDir)
+        }
+        val bpLabel = runCatching {
+            val arr = JSONArray(bpRaw)
+            (0 until arr.length())
+                .map { arr.getJSONObject(it) }
+                .firstOrNull { it.optBoolean("active", false) }
+                ?.let {
+                    val pid = it.optString("pack_id", "core")
+                    val mb = it.optLong("size_bytes", 0L) / (1024.0 * 1024.0)
+                    String.format("%s · %.2f MB", pid, mb)
+                }
+        }.getOrNull()
+        val wLabel = runCatching {
+            val arr = JSONArray(worldsRaw)
+            (0 until arr.length())
+                .map { arr.getJSONObject(it) }
+                .firstOrNull { it.optBoolean("active", false) }
+                ?.optString("name", "")
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+        activeBdpackLabel = bpLabel
+        if (wLabel != null) activeWorldLabel = wLabel
+    }
+
+    val bdpackPanelPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val tmp = copyUriToTempFile(context, uri, "panel_import.bdpack")
+            if (tmp == null) {
+                withContext(Dispatchers.Main) {
+                    statusIsError = true
+                    statusMsg = "No se pudo leer el archivo .bdpack seleccionado."
+                }
+                return@launch
+            }
+            val resRaw = RustCoreBridge.importAndActivateBdpackSafe(tmp.absolutePath, laneDir, true)
+            val ok = runCatching { JSONObject(resRaw).optBoolean("ok", false) }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                statusIsError = !ok
+                statusMsg = if (ok) {
+                    "Paquete .bdpack importado y activado correctamente."
+                } else {
+                    "Error .bdpack: ${runCatching { JSONObject(resRaw).optString("error") }.getOrDefault(resRaw)}"
+                }
+            }
+            refreshBdpackAndWorld()
+        }
+    }
 
     fun withStepUpAuth(reason: String, action: () -> Unit) {
         if (activity == null) {
@@ -171,8 +238,9 @@ fun PanelScreen(
         tasks = parseTasks(tRaw)
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(laneDir) {
         refreshLists()
+        refreshBdpackAndWorld()
         while (true) {
             val (mRaw, meshRaw, relRaw) = withContext(Dispatchers.IO) {
                 Triple(
@@ -196,6 +264,106 @@ fun PanelScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Panel del Servidor", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+
+        // Control Principal + Chips de Estado Real
+        val activeDisplayPort = if (config.activeLane == EngineLane.JAVA) config.javaPort else config.bedrockPort
+        val isBatteryIgnored = remember(metrics.uptimeSecs) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            } else {
+                true
+            }
+        }
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isRunning) "Servidor ACTIVO" else "Servidor DETENIDO",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Carril: ${config.activeLane.label} · Puerto: $activeDisplayPort · Mundo: $activeWorldLabel",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = onStartOrStop,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isRunning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (isRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                            contentDescription = if (isRunning) "Detener Servidor" else "Iniciar Servidor",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isRunning) "Detener" else "Iniciar")
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusBadge(
+                        text = if (isRunning) "ON" else "OFF",
+                        containerColor = if (isRunning) Color(0xFF064E3B) else Color(0xFF334155),
+                        contentColor = if (isRunning) Color(0xFF6EE7B7) else Color(0xFFCBD5E1)
+                    )
+                    StatusBadge(
+                        text = if (config.activeLane == EngineLane.HYBRID) "UDP ${config.bedrockPort} + TCP ${config.javaPort}" else "${config.activeLane.label} :$activeDisplayPort",
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.primary
+                    )
+                    StatusBadge(
+                        text = if (isBatteryIgnored) "24/7 OK" else "Batería!",
+                        containerColor = if (isBatteryIgnored) Color(0xFF064E3B) else Color(0xFF451A03),
+                        contentColor = if (isBatteryIgnored) Color(0xFF6EE7B7) else Color(0xFFFCD34D)
+                    )
+                }
+            }
+        }
+
+        // Banner Estado de Paquete .bdpack
+        Card(
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = if (activeBdpackLabel != null) Color(0xFF064E3B) else Color(0xFF451A03)
+            )
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (activeBdpackLabel != null) "Paquete Core 26.60 Activo" else "Modo Ligero: Importar .bdpack",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = if (activeBdpackLabel != null) Color(0xFF6EE7B7) else Color(0xFFFCD34D)
+                    )
+                    Text(
+                        text = activeBdpackLabel ?: "Usando registros mínimos/embebidos. Importa un .bdpack v1 por SAF.",
+                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.85f)
+                    )
+                }
+                OutlinedButton(onClick = { bdpackPanelPicker.launch(arrayOf("*/*")) }) {
+                    Text(if (activeBdpackLabel != null) "Cambiar" else "Importar", fontSize = 11.sp, color = Color.White)
+                }
+            }
+        }
 
         // Selector de Carril / Modo del Servidor
         Card(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
@@ -261,15 +429,6 @@ fun PanelScreen(
             }
         }
 
-        // Estado de batería 24/7
-        val isBatteryIgnored = remember(metrics.uptimeSecs) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-            } else {
-                true
-            }
-        }
         Card(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -300,7 +459,19 @@ fun PanelScreen(
                     Text(String.format("RAM: %.1f MB", metrics.rssMb), fontFamily = FontFamily.Monospace)
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Jugadores: ${metrics.onlinePlayers}", fontFamily = FontFamily.Monospace)
+                    Text(
+                        text = "Jugadores: ${metrics.onlinePlayers}",
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable {
+                            scope.launch {
+                                onlinePlayersJson = withContext(Dispatchers.IO) {
+                                    RustCoreBridge.listOnlinePlayersJsonSafe()
+                                }
+                                showPlayersDialog = true
+                            }
+                        }
+                    )
                     Text("Mobs: ${metrics.entityCount}", fontFamily = FontFamily.Monospace)
                     Text("Drops: ${metrics.dropCount}", fontFamily = FontFamily.Monospace)
                 }
@@ -315,15 +486,24 @@ fun PanelScreen(
         Card(shape = RoundedCornerShape(12.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Comandos rápidos", fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("/save" to "Guardar", "/time set day" to "Día", "/time set night" to "Noche", "/list" to "Lista").forEach { (cmd, lbl) ->
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                cmdOutput = withContext(Dispatchers.IO) {
-                                    RustCoreBridge.executeServerConsoleCommandSafe(cmd)
-                                }
-                            }
-                        }) { Text(lbl, fontSize = 12.sp) }
+                val quickRow1 = listOf("/save" to "Guardar", "/time set day" to "Día", "/time set night" to "Noche")
+                val quickRow2 = listOf("/weather clear" to "Despejar", "/reload" to "Recargar Packs", "/list" to "Lista")
+                listOf(quickRow1, quickRow2).forEach { rowItems ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rowItems.forEach { (cmd, lbl) ->
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        cmdOutput = withContext(Dispatchers.IO) {
+                                            RustCoreBridge.executeServerConsoleCommandSafe(cmd)
+                                        }
+                                        if (cmd == "/reload") refreshBdpackAndWorld()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                            ) { Text(lbl, fontSize = 11.sp, maxLines = 1) }
+                        }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -392,6 +572,11 @@ fun PanelScreen(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Tareas programadas", fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { showNewTaskDialog = true }) {
+                            Icon(Icons.Default.Add, contentDescription = "Nueva tarea", modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text("Nueva", fontSize = 11.sp)
+                        }
                         OutlinedButton(onClick = {
                             scope.launch {
                                 withContext(Dispatchers.IO) {
@@ -399,7 +584,7 @@ fun PanelScreen(
                                 }
                                 refreshLists()
                             }
-                        }) { Text("+Backup 5m", fontSize = 12.sp) }
+                        }) { Text("+Backup 5m", fontSize = 11.sp) }
                         OutlinedButton(onClick = {
                             scope.launch {
                                 withContext(Dispatchers.IO) {
@@ -407,7 +592,7 @@ fun PanelScreen(
                                 }
                                 refreshLists()
                             }
-                        }) { Text("+Save 1m", fontSize = 12.sp) }
+                        }) { Text("+Save 1m", fontSize = 11.sp) }
                     }
                 }
                 if (tasks.isEmpty()) {
@@ -534,8 +719,8 @@ fun PanelScreen(
                             val hostCfg = JSONObject().apply {
                                 put("role", "host")
                                 put("mesh_port", 19150)
-                                put("local_bedrock_port", 19132)
-                                put("local_java_port", 25565)
+                                put("local_bedrock_port", config.bedrockPort)
+                                put("local_java_port", config.javaPort)
                                 if (meshRelayInput.isNotBlank()) {
                                     put("relay_url", meshRelayInput.trim())
                                 }
@@ -568,17 +753,18 @@ fun PanelScreen(
                                 MeshInviteValidator.normalizeBase64(meshInviteInput)
                             }
                             meshInviteInput = normalizedInv
-                            val clientBedrockPort = if (isRunning) 19134 else 19132
+                            val clientBedrockPort = if (isRunning) config.bedrockPort + 2 else config.bedrockPort
+                            activeClientMeshPort = clientBedrockPort
                             meshNotice = if (isRunning) {
-                                "Servidor local activo en 19132 -> Cliente Mesh escuchando en 127.0.0.1:19134"
+                                "Servidor local activo en ${config.bedrockPort} -> Cliente Mesh escuchando en 127.0.0.1:$clientBedrockPort"
                             } else {
-                                ""
+                                "Cliente Mesh escuchando en 127.0.0.1:$clientBedrockPort"
                             }
                             scope.launch {
                                 val cfg = JSONObject().apply {
                                     put("role", "client")
                                     put("local_bedrock_port", clientBedrockPort)
-                                    put("local_java_port", 25565)
+                                    put("local_java_port", config.javaPort)
                                     put("invite_b64", normalizedInv)
                                 }.toString()
                                 val res = withContext(Dispatchers.IO) {
@@ -685,8 +871,8 @@ fun PanelScreen(
                                     val hostCfg = JSONObject().apply {
                                         put("role", "host")
                                         put("mesh_port", 19150)
-                                        put("local_bedrock_port", 19132)
-                                        put("local_java_port", 25565)
+                                        put("local_bedrock_port", config.bedrockPort)
+                                        put("local_java_port", config.javaPort)
                                         if (meshRelayInput.isNotBlank()) put("relay_url", meshRelayInput.trim())
                                     }.toString()
                                     val res = withContext(Dispatchers.IO) {
@@ -714,8 +900,8 @@ fun PanelScreen(
                                     val hostCfg = JSONObject().apply {
                                         put("role", "host")
                                         put("mesh_port", 19150)
-                                        put("local_bedrock_port", 19132)
-                                        put("local_java_port", 25565)
+                                        put("local_bedrock_port", config.bedrockPort)
+                                        put("local_java_port", config.javaPort)
                                         if (meshRelayInput.isNotBlank()) put("relay_url", meshRelayInput.trim())
                                     }.toString()
                                     val res = withContext(Dispatchers.IO) {
@@ -849,7 +1035,12 @@ fun PanelScreen(
                     }
                     Button(
                         onClick = {
-                            val playPort = com.bedrockdroid.rs.model.LauncherPrefs.load(context).bedrockPort
+                            val liveCfg = com.bedrockdroid.rs.model.LauncherPrefs.load(context)
+                            val playPort = if (meshRole == "client") {
+                                activeClientMeshPort
+                            } else {
+                                liveCfg.bedrockPort
+                            }
                             val encodedArg = Uri.encode("BedrockDroid Mesh|127.0.0.1:$playPort")
                             val uri = Uri.parse("minecraft://?addExternalServer=$encodedArg")
                             runCatching {
@@ -886,6 +1077,87 @@ fun PanelScreen(
                     Text(revealedInvite, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+        }
+
+        if (showPlayersDialog) {
+            OnlinePlayersDialog(
+                playersJson = onlinePlayersJson,
+                onOp = { name ->
+                    scope.launch(Dispatchers.IO) {
+                        val out = RustCoreBridge.executeServerConsoleCommandSafe("/op $name")
+                        withContext(Dispatchers.Main) { cmdOutput = out }
+                    }
+                },
+                onKick = { name ->
+                    scope.launch(Dispatchers.IO) {
+                        val out = RustCoreBridge.executeServerConsoleCommandSafe("/kick $name")
+                        val refreshed = RustCoreBridge.listOnlinePlayersJsonSafe()
+                        withContext(Dispatchers.Main) {
+                            cmdOutput = out
+                            onlinePlayersJson = refreshed
+                        }
+                    }
+                },
+                onDismiss = { showPlayersDialog = false }
+            )
+        }
+
+        if (showNewTaskDialog) {
+            var taskName by remember { mutableStateOf("Tarea personalizada") }
+            var taskAction by remember { mutableStateOf("backup") }
+            var taskInterval by remember { mutableStateOf("300") }
+            var taskArg by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { showNewTaskDialog = false },
+                title = { Text("Nueva tarea programada", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = taskName,
+                            onValueChange = { taskName = it },
+                            label = { Text("Nombre") },
+                            singleLine = true
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("backup", "save", "say", "time").forEach { act ->
+                                FilterChip(
+                                    selected = taskAction == act,
+                                    onClick = { taskAction = act },
+                                    label = { Text(act, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = taskInterval,
+                            onValueChange = { taskInterval = it.filter { c -> c.isDigit() }.take(6) },
+                            label = { Text("Intervalo (segundos)") },
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = taskArg,
+                            onValueChange = { taskArg = it },
+                            label = { Text("Argumento opcional (ej. day o mensaje)") },
+                            singleLine = true
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        val secs = (taskInterval.toLongOrNull() ?: 300L).coerceAtLeast(10L)
+                        val name = taskName.trim().ifEmpty { "Tarea $taskAction" }
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                RustCoreBridge.addScheduledTaskSafe(name, secs, taskAction, taskArg.trim())
+                            }
+                            refreshLists()
+                        }
+                        showNewTaskDialog = false
+                    }) { Text("Crear") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showNewTaskDialog = false }) { Text("Cancelar") }
+                }
+            )
         }
 
         // Apartado Relay UDP NM2 embebido en el servidor

@@ -462,6 +462,10 @@ pub fn execute_console_command(cmd: &str) -> String {
     if trimmed.is_empty() {
         return "Comando vacío.".to_string();
     }
+    let world_base = current_world_base();
+    if trimmed.eq_ignore_ascii_case("/help") || trimmed == "?" {
+        return "[Console] Comandos: /help, /say <msg>, /save, /backup, /time <day|noon|night|midnight|n>, /weather <clear|rain|thunder>, /gamemode <mode> [player], /tp <player> <x> <y> <z>, /op <player>, /deop <player>, /kick <player>, /allowlist <add|remove|list|on|off> [player], /tickingarea <add|remove|list>, /reload, /seed, /list, /lab ...".to_string();
+    }
     if let Some(rest) = trimmed.strip_prefix("/say") {
         let msg = rest.trim();
         if !msg.is_empty() {
@@ -469,8 +473,8 @@ pub fn execute_console_command(cmd: &str) -> String {
             return format!("[Console] Anunciado: {}", msg);
         }
     }
-    if trimmed.eq_ignore_ascii_case("/save") {
-        let n = save_world_overrides(&current_world_base());
+    if trimmed.eq_ignore_ascii_case("/save") || trimmed.eq_ignore_ascii_case("/save-all") {
+        let n = save_world_overrides(&world_base);
         return format!("[Console] Mundo guardado ({} overrides).", n);
     }
     if trimmed.eq_ignore_ascii_case("/backup") {
@@ -493,15 +497,271 @@ pub fn execute_console_command(cmd: &str) -> String {
             return format!("[Console] Hora ajustada a {}.", norm);
         }
     }
+    if let Some(rest) = trimmed.strip_prefix("/weather") {
+        let arg = rest.trim().to_ascii_lowercase();
+        let kind = match arg.as_str() {
+            "clear" => Some(crate::weather::WeatherKind::Clear),
+            "rain" => Some(crate::weather::WeatherKind::Rain),
+            "thunder" => Some(crate::weather::WeatherKind::Thunder),
+            _ => None,
+        };
+        if let Some(wkind) = kind {
+            let pkts = weather_state()
+                .lock()
+                .map(|mut ws| ws.set_weather(wkind, None))
+                .unwrap_or_default();
+            for pkt in pkts {
+                publish_broadcast(pkt);
+            }
+            return format!("[Console] Clima cambiado a {}.", wkind.as_str());
+        }
+        return "[Console] Uso: /weather <clear|rain|thunder>".to_string();
+    }
+    if trimmed.eq_ignore_ascii_case("/seed") {
+        let seed = server_config()
+            .lock()
+            .map(|c| c.level_seed)
+            .unwrap_or(12345);
+        return format!("[Console] Semilla del mundo: {}", seed);
+    }
+    if trimmed.eq_ignore_ascii_case("/reload") {
+        if !world_base.trim().is_empty() {
+            let cfg = crate::config::ServerConfig::load_or_create(&world_base);
+            if let Ok(mut g) = server_config().lock() {
+                *g = cfg;
+            }
+            let _ = crate::packs::reload_active_packs(&world_base);
+            let _ = crate::bdpack::reload_active_bdpacks(std::path::Path::new(&world_base));
+            reload_world_stores(&world_base);
+        }
+        publish_broadcast(build_v2225_raw_text_bytes(
+            "[Server] Packs y configuración recargados.",
+        ));
+        return "[Console] Packs, .bdpack y configuración recargados en caliente.".to_string();
+    }
+    if let Some(rest) = trimmed.strip_prefix("/op") {
+        let target = rest.trim();
+        if target.is_empty() {
+            return "[Console] Uso: /op <jugador>".to_string();
+        }
+        let ok = set_op_level(&world_base, target, 4);
+        return if ok {
+            format!("[Console] {} ahora es OP (nivel 4).", target)
+        } else {
+            format!("[Console] No se pudo otorgar OP a {}.", target)
+        };
+    }
+    if let Some(rest) = trimmed.strip_prefix("/deop") {
+        let target = rest.trim();
+        if target.is_empty() {
+            return "[Console] Uso: /deop <jugador>".to_string();
+        }
+        let ok = set_op_level(&world_base, target, 0);
+        return if ok {
+            format!("[Console] Se retiró OP a {}.", target)
+        } else {
+            format!("[Console] No se pudo retirar OP a {}.", target)
+        };
+    }
+    if let Some(rest) = trimmed.strip_prefix("/kick") {
+        let mut parts = rest.split_whitespace();
+        let Some(target) = parts.next() else {
+            return "[Console] Uso: /kick <jugador> [motivo]".to_string();
+        };
+        let reason: String = parts.collect::<Vec<_>>().join(" ");
+        let msg = if reason.is_empty() {
+            format!("[Server] {} fue expulsado.", target)
+        } else {
+            format!("[Server] {} fue expulsado ({}).", target, reason)
+        };
+        if let Ok(mut map) = spawned_players().lock() {
+            let key = map
+                .iter()
+                .find(|(_, info)| info.name.eq_ignore_ascii_case(target))
+                .map(|(addr, _)| *addr);
+            if let Some(addr) = key {
+                map.remove(&addr);
+            }
+        }
+        publish_broadcast(build_v2225_raw_text_bytes(&msg));
+        return format!("[Console] {}", msg);
+    }
+    if let Some(rest) = trimmed.strip_prefix("/gamemode") {
+        let parts: Vec<_> = rest.split_whitespace().collect();
+        let Some(mode_raw) = parts.first().copied() else {
+            return "[Console] Uso: /gamemode <survival|creative|adventure|spectator> [jugador]"
+                .to_string();
+        };
+        let Some(gm) = crate::config::GameMode::from_str_name(mode_raw) else {
+            return format!("[Console] Modo de juego inválido: {}", mode_raw);
+        };
+        let gm_label = match gm {
+            crate::config::GameMode::Survival => "survival",
+            crate::config::GameMode::Creative => "creative",
+            crate::config::GameMode::Adventure => "adventure",
+            crate::config::GameMode::Spectator => "spectator",
+        };
+        if let Some(player) = parts.get(1) {
+            publish_broadcast(build_v2225_raw_text_bytes(&format!(
+                "[Server] Modo de {} -> {}",
+                player, gm_label
+            )));
+            return format!(
+                "[Console] Modo de {} ajustado a {} ({}).",
+                player,
+                gm_label,
+                gm.as_i32()
+            );
+        }
+        if let Ok(mut cfg) = server_config().lock() {
+            cfg.gamemode = gm_label.to_string();
+            let _ = cfg.save(&world_base);
+        }
+        return format!(
+            "[Console] Modo de juego por defecto -> {} ({}).",
+            gm_label,
+            gm.as_i32()
+        );
+    }
+    if let Some(rest) = trimmed.strip_prefix("/tp") {
+        let parts: Vec<_> = rest.split_whitespace().collect();
+        if parts.len() == 4 {
+            if let (Ok(x), Ok(y), Ok(z)) = (
+                parts[1].parse::<f32>(),
+                parts[2].parse::<f32>(),
+                parts[3].parse::<f32>(),
+            ) {
+                if let Ok(mut map) = spawned_players().lock() {
+                    if let Some((_, info)) = map
+                        .iter_mut()
+                        .find(|(_, info)| info.name.eq_ignore_ascii_case(parts[0]))
+                    {
+                        info.x = x;
+                        info.y = y;
+                        info.z = z;
+                    }
+                }
+                publish_broadcast(build_v2225_raw_text_bytes(&format!(
+                    "[Server] {} teletransportado a ({:.1}, {:.1}, {:.1})",
+                    parts[0], x, y, z
+                )));
+                return format!(
+                    "[Console] Teletransportado {} a ({:.1}, {:.1}, {:.1}).",
+                    parts[0], x, y, z
+                );
+            }
+        }
+        return "[Console] Uso: /tp <jugador> <x> <y> <z>".to_string();
+    }
+    if let Some(rest) = trimmed.strip_prefix("/allowlist") {
+        let parts: Vec<_> = rest.split_whitespace().collect();
+        match parts
+            .first()
+            .copied()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("add") if parts.len() >= 2 => {
+                if let Ok(mut al) = allow_list().lock() {
+                    al.add(parts[1]);
+                    let _ = al.save(&world_base);
+                }
+                return format!("[Console] Añadido {} a la allowlist.", parts[1]);
+            }
+            Some("remove") if parts.len() >= 2 => {
+                if let Ok(mut al) = allow_list().lock() {
+                    al.remove(parts[1]);
+                    let _ = al.save(&world_base);
+                }
+                return format!("[Console] Eliminado {} de la allowlist.", parts[1]);
+            }
+            Some("on") => {
+                if let Ok(mut cfg) = server_config().lock() {
+                    cfg.allow_list = true;
+                    let _ = cfg.save(&world_base);
+                }
+                return "[Console] Allowlist activada.".to_string();
+            }
+            Some("off") => {
+                if let Ok(mut cfg) = server_config().lock() {
+                    cfg.allow_list = false;
+                    let _ = cfg.save(&world_base);
+                }
+                return "[Console] Allowlist desactivada.".to_string();
+            }
+            Some("list") => {
+                let names = allow_list()
+                    .lock()
+                    .map(|al| al.names_sorted().join(", "))
+                    .unwrap_or_default();
+                return format!(
+                    "[Console] Allowlist: {}",
+                    if names.is_empty() { "(vacía)" } else { &names }
+                );
+            }
+            _ => return "[Console] Uso: /allowlist <add|remove|list|on|off> [jugador]".to_string(),
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("/tickingarea") {
+        let parts: Vec<_> = rest.split_whitespace().collect();
+        return match parts.first().copied() {
+            Some("add") if parts.len() >= 6 => {
+                let name = parts[1];
+                let cx1 = parts[2].parse::<i32>().unwrap_or(0).div_euclid(16);
+                let cz1 = parts[3].parse::<i32>().unwrap_or(0).div_euclid(16);
+                let cx2 = parts[4].parse::<i32>().unwrap_or(0).div_euclid(16);
+                let cz2 = parts[5].parse::<i32>().unwrap_or(0).div_euclid(16);
+                ticking_areas()
+                    .lock()
+                    .map(|mut mgr| match mgr.add(name, 0, cx1, cz1, cx2, cz2) {
+                        Ok(area) => format!(
+                            "[Console] TickingArea '{}' ({},{}..={},{}).",
+                            area.name, area.min_cx, area.min_cz, area.max_cx, area.max_cz
+                        ),
+                        Err(e) => format!("[Console] {}", e),
+                    })
+                    .unwrap_or_else(|_| "[Console] TickingArea ocupado.".to_string())
+            }
+            Some("remove") if parts.len() >= 2 => {
+                let removed = ticking_areas()
+                    .lock()
+                    .map(|mut mgr| mgr.remove(parts[1]))
+                    .unwrap_or(false);
+                format!(
+                    "[Console] TickingArea '{}' eliminada={}.",
+                    parts[1], removed
+                )
+            }
+            Some("list") => {
+                let names: Vec<String> = ticking_areas()
+                    .lock()
+                    .map(|mgr| {
+                        mgr.list()
+                            .iter()
+                            .map(|a| format!("{}(d{})", a.name, a.dim_id))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                format!(
+                    "[Console] TickingAreas: {}",
+                    if names.is_empty() {
+                        "(ninguna)".to_string()
+                    } else {
+                        names.join(", ")
+                    }
+                )
+            }
+            _ => "[Console] Uso: /tickingarea <add|remove|list> ...".to_string(),
+        };
+    }
     if let Some(rest) = trimmed.strip_prefix("/lab") {
-        let wb = current_world_base();
         let wid = active_world_id_for_runtime();
         let hw = current_hardware_profile();
         return experimental_lab()
             .lock()
             .map(|mut lab| {
                 lab.dispatch_lab_command(
-                    &wb,
+                    &world_base,
                     &wid,
                     4,
                     rest,
@@ -1087,121 +1347,154 @@ pub fn allow_list() -> &'static Mutex<crate::config::AllowList> {
     ALLOW_LIST.get_or_init(|| Mutex::new(crate::config::AllowList::default()))
 }
 
-pub fn world_store() -> &'static Mutex<crate::world::ChunkStore> {
-    WORLD_STORE.get_or_init(|| {
-        let air = air_block_runtime_id();
-        let stone = block_state_hash_nbtx("minecraft:stone");
-        let surface = block_state_hash_nbtx("minecraft:dirt");
-        let bedrock = block_state_hash_nbtx("minecraft:bedrock");
-        let (is_overworld, seed) = server_config()
-            .lock()
-            .map(|c| (c.generator == "overworld", c.level_seed))
-            .unwrap_or((false, 12345));
-        let generator: Box<dyn crate::world::WorldGenerator> = if is_overworld {
-            Box::new(
-                crate::world::OverworldGenerator::new(seed, air, bedrock, stone, surface)
-                    .with_survival_blocks(
-                        block_state_hash_nbtx("minecraft:oak_log"),
-                        block_state_hash_nbtx("minecraft:oak_leaves"),
-                        block_state_hash_nbtx("minecraft:coal_ore"),
-                        block_state_hash_nbtx("minecraft:iron_ore"),
-                        block_state_hash_nbtx("minecraft:redstone_ore"),
-                    )
-                    .with_biome_blocks(
-                        block_state_hash_nbtx("minecraft:sand"),
-                        block_state_hash_nbtx("minecraft:sandstone"),
-                        crate::redstone::block_state_hash_nbtx_props(
-                            "minecraft:water",
-                            &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
-                        ),
-                    )
-                    .with_marine_blocks(
-                        block_state_hash_nbtx("minecraft:kelp"),
-                        block_state_hash_nbtx("minecraft:seagrass"),
-                        block_state_hash_nbtx("minecraft:sea_pickle"),
-                        [
-                            block_state_hash_nbtx("minecraft:tube_coral_block"),
-                            block_state_hash_nbtx("minecraft:brain_coral_block"),
-                            block_state_hash_nbtx("minecraft:bubble_coral_block"),
-                            block_state_hash_nbtx("minecraft:fire_coral_block"),
-                            block_state_hash_nbtx("minecraft:horn_coral_block"),
-                        ],
-                        block_state_hash_nbtx("minecraft:sponge"),
-                        block_state_hash_nbtx("minecraft:packed_ice"),
-                        block_state_hash_nbtx("minecraft:blue_ice"),
-                    )
-                    .with_ola32_blocks(
-                        block_state_hash_nbtx("minecraft:deepslate"),
-                        block_state_hash_nbtx("minecraft:copper_ore"),
-                        block_state_hash_nbtx("minecraft:gold_ore"),
-                        block_state_hash_nbtx("minecraft:lapis_ore"),
-                        block_state_hash_nbtx("minecraft:emerald_ore"),
-                        block_state_hash_nbtx("minecraft:diamond_ore"),
-                        [
-                            block_state_hash_nbtx("minecraft:deepslate_coal_ore"),
-                            block_state_hash_nbtx("minecraft:deepslate_iron_ore"),
-                            block_state_hash_nbtx("minecraft:deepslate_copper_ore"),
-                            block_state_hash_nbtx("minecraft:deepslate_gold_ore"),
-                            block_state_hash_nbtx("minecraft:deepslate_redstone_ore"),
-                            block_state_hash_nbtx("minecraft:deepslate_lapis_ore"),
-                            block_state_hash_nbtx("minecraft:deepslate_emerald_ore"),
-                            block_state_hash_nbtx("minecraft:deepslate_diamond_ore"),
-                        ],
-                        block_state_hash_nbtx("minecraft:mycelium"),
-                        block_state_hash_nbtx("minecraft:red_mushroom_block"),
-                        block_state_hash_nbtx("minecraft:mud"),
-                        block_state_hash_nbtx("minecraft:moss_block"),
-                        block_state_hash_nbtx("minecraft:dripstone_block"),
-                        block_state_hash_nbtx("minecraft:sculk"),
-                        block_state_hash_nbtx("minecraft:pale_oak_log"),
-                        block_state_hash_nbtx("minecraft:pale_oak_leaves"),
-                        block_state_hash_nbtx("minecraft:creaking_heart"),
-                        block_state_hash_nbtx("minecraft:cherry_log"),
-                        block_state_hash_nbtx("minecraft:cherry_leaves"),
+fn build_overworld_store() -> crate::world::ChunkStore {
+    let air = air_block_runtime_id();
+    let stone = block_state_hash_nbtx("minecraft:stone");
+    let surface = block_state_hash_nbtx("minecraft:dirt");
+    let bedrock = block_state_hash_nbtx("minecraft:bedrock");
+    let (is_overworld, seed) = server_config()
+        .lock()
+        .map(|c| (c.generator == "overworld", c.level_seed))
+        .unwrap_or((false, 12345));
+    let generator: Box<dyn crate::world::WorldGenerator> = if is_overworld {
+        Box::new(
+            crate::world::OverworldGenerator::new(seed, air, bedrock, stone, surface)
+                .with_survival_blocks(
+                    block_state_hash_nbtx("minecraft:oak_log"),
+                    block_state_hash_nbtx("minecraft:oak_leaves"),
+                    block_state_hash_nbtx("minecraft:coal_ore"),
+                    block_state_hash_nbtx("minecraft:iron_ore"),
+                    block_state_hash_nbtx("minecraft:redstone_ore"),
+                )
+                .with_biome_blocks(
+                    block_state_hash_nbtx("minecraft:sand"),
+                    block_state_hash_nbtx("minecraft:sandstone"),
+                    crate::redstone::block_state_hash_nbtx_props(
+                        "minecraft:water",
+                        &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
                     ),
-            )
-        } else {
-            Box::new(crate::world::FlatSpawnGenerator::new(air, stone, surface))
-        };
-        Mutex::new(crate::world::ChunkStore::new(air, generator))
-    })
+                )
+                .with_marine_blocks(
+                    block_state_hash_nbtx("minecraft:kelp"),
+                    block_state_hash_nbtx("minecraft:seagrass"),
+                    block_state_hash_nbtx("minecraft:sea_pickle"),
+                    [
+                        block_state_hash_nbtx("minecraft:tube_coral_block"),
+                        block_state_hash_nbtx("minecraft:brain_coral_block"),
+                        block_state_hash_nbtx("minecraft:bubble_coral_block"),
+                        block_state_hash_nbtx("minecraft:fire_coral_block"),
+                        block_state_hash_nbtx("minecraft:horn_coral_block"),
+                    ],
+                    block_state_hash_nbtx("minecraft:sponge"),
+                    block_state_hash_nbtx("minecraft:packed_ice"),
+                    block_state_hash_nbtx("minecraft:blue_ice"),
+                )
+                .with_ola32_blocks(
+                    block_state_hash_nbtx("minecraft:deepslate"),
+                    block_state_hash_nbtx("minecraft:copper_ore"),
+                    block_state_hash_nbtx("minecraft:gold_ore"),
+                    block_state_hash_nbtx("minecraft:lapis_ore"),
+                    block_state_hash_nbtx("minecraft:emerald_ore"),
+                    block_state_hash_nbtx("minecraft:diamond_ore"),
+                    [
+                        block_state_hash_nbtx("minecraft:deepslate_coal_ore"),
+                        block_state_hash_nbtx("minecraft:deepslate_iron_ore"),
+                        block_state_hash_nbtx("minecraft:deepslate_copper_ore"),
+                        block_state_hash_nbtx("minecraft:deepslate_gold_ore"),
+                        block_state_hash_nbtx("minecraft:deepslate_redstone_ore"),
+                        block_state_hash_nbtx("minecraft:deepslate_lapis_ore"),
+                        block_state_hash_nbtx("minecraft:deepslate_emerald_ore"),
+                        block_state_hash_nbtx("minecraft:deepslate_diamond_ore"),
+                    ],
+                    block_state_hash_nbtx("minecraft:mycelium"),
+                    block_state_hash_nbtx("minecraft:red_mushroom_block"),
+                    block_state_hash_nbtx("minecraft:mud"),
+                    block_state_hash_nbtx("minecraft:moss_block"),
+                    block_state_hash_nbtx("minecraft:dripstone_block"),
+                    block_state_hash_nbtx("minecraft:sculk"),
+                    block_state_hash_nbtx("minecraft:pale_oak_log"),
+                    block_state_hash_nbtx("minecraft:pale_oak_leaves"),
+                    block_state_hash_nbtx("minecraft:creaking_heart"),
+                    block_state_hash_nbtx("minecraft:cherry_log"),
+                    block_state_hash_nbtx("minecraft:cherry_leaves"),
+                ),
+        )
+    } else {
+        Box::new(crate::world::FlatSpawnGenerator::new(air, stone, surface))
+    };
+    crate::world::ChunkStore::new(air, generator)
+}
+
+fn build_nether_store() -> crate::world::ChunkStore {
+    let air = air_block_runtime_id();
+    let bedrock = block_state_hash_nbtx("minecraft:bedrock");
+    let netherrack = block_state_hash_nbtx("minecraft:netherrack");
+    let lava = crate::redstone::block_state_hash_nbtx_props(
+        "minecraft:lava",
+        &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
+    );
+    let quartz = block_state_hash_nbtx("minecraft:nether_quartz_ore");
+    let seed = server_config()
+        .lock()
+        .map(|c| c.level_seed)
+        .unwrap_or(12345);
+    crate::world::ChunkStore::new(
+        air,
+        Box::new(crate::dimensions::NetherGenerator::new(
+            seed, air, bedrock, netherrack, lava, quartz,
+        )),
+    )
+}
+
+fn build_end_store() -> crate::world::ChunkStore {
+    let air = air_block_runtime_id();
+    let end_stone = block_state_hash_nbtx("minecraft:end_stone");
+    let obsidian = block_state_hash_nbtx("minecraft:obsidian");
+    crate::world::ChunkStore::new(
+        air,
+        Box::new(crate::dimensions::TheEndGenerator::new(
+            air, end_stone, obsidian,
+        )),
+    )
+}
+
+pub fn world_store() -> &'static Mutex<crate::world::ChunkStore> {
+    WORLD_STORE.get_or_init(|| Mutex::new(build_overworld_store()))
 }
 
 pub fn nether_store() -> &'static Mutex<crate::world::ChunkStore> {
-    NETHER_STORE.get_or_init(|| {
-        let air = air_block_runtime_id();
-        let bedrock = block_state_hash_nbtx("minecraft:bedrock");
-        let netherrack = block_state_hash_nbtx("minecraft:netherrack");
-        let lava = crate::redstone::block_state_hash_nbtx_props(
-            "minecraft:lava",
-            &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
-        );
-        let quartz = block_state_hash_nbtx("minecraft:nether_quartz_ore");
-        let seed = server_config()
-            .lock()
-            .map(|c| c.level_seed)
-            .unwrap_or(12345);
-        Mutex::new(crate::world::ChunkStore::new(
-            air,
-            Box::new(crate::dimensions::NetherGenerator::new(
-                seed, air, bedrock, netherrack, lava, quartz,
-            )),
-        ))
-    })
+    NETHER_STORE.get_or_init(|| Mutex::new(build_nether_store()))
 }
 
 pub fn end_store() -> &'static Mutex<crate::world::ChunkStore> {
-    END_STORE.get_or_init(|| {
-        let air = air_block_runtime_id();
-        let end_stone = block_state_hash_nbtx("minecraft:end_stone");
-        let obsidian = block_state_hash_nbtx("minecraft:obsidian");
-        Mutex::new(crate::world::ChunkStore::new(
-            air,
-            Box::new(crate::dimensions::TheEndGenerator::new(
-                air, end_stone, obsidian,
-            )),
-        ))
-    })
+    END_STORE.get_or_init(|| Mutex::new(build_end_store()))
+}
+
+/// Reconstruye los stores de Overworld/Nether/End en RAM sin reiniciar el proceso (GAP-04).
+pub fn reload_world_stores(world_base: &str) {
+    let new_ow = build_overworld_store();
+    let new_ne = build_nether_store();
+    let new_ed = build_end_store();
+    if let Ok(mut ow) = world_store().lock() {
+        *ow = new_ow;
+    }
+    if let Ok(mut ne) = nether_store().lock() {
+        *ne = new_ne;
+    }
+    if let Ok(mut ed) = end_store().lock() {
+        *ed = new_ed;
+    }
+    dimension_shards().for_each_ordered(|shard| {
+        if let Ok(mut cache) = shard.chunk_cache.lock() {
+            cache.clear();
+        }
+    });
+    if let Ok(mut cache) = chunk_payload_cache().lock() {
+        cache.clear();
+    }
+    if !world_base.trim().is_empty() {
+        let _ = load_world_overrides(world_base);
+    }
 }
 
 pub fn store_for_dimension(
@@ -3758,7 +4051,12 @@ impl EngineProfile {
         }
     }
 
-    pub fn load(data_dir: &str, fallback_lane: &str, fallback_bedrock_port: u16) -> Self {
+    pub fn load(
+        data_dir: &str,
+        fallback_lane: &str,
+        fallback_bedrock_port: u16,
+        fallback_java_port: u16,
+    ) -> Self {
         let mut prof = Self::default();
         if !fallback_lane.trim().is_empty() {
             prof.active_lane = fallback_lane.trim().to_ascii_uppercase();
@@ -3766,9 +4064,21 @@ impl EngineProfile {
         if fallback_bedrock_port > 0 {
             prof.bedrock_port = fallback_bedrock_port;
         }
+        if fallback_java_port >= 1024 {
+            prof.java_port = fallback_java_port;
+        }
         let path = std::path::Path::new(data_dir).join("engine-profile.json");
         if let Ok(raw) = std::fs::read_to_string(path) {
-            if let Ok(parsed) = serde_json::from_str::<Self>(&raw) {
+            if let Ok(mut parsed) = serde_json::from_str::<Self>(&raw) {
+                if parsed.active_lane.trim().is_empty() && !fallback_lane.trim().is_empty() {
+                    parsed.active_lane = fallback_lane.trim().to_ascii_uppercase();
+                }
+                if parsed.bedrock_port == 0 && fallback_bedrock_port > 0 {
+                    parsed.bedrock_port = fallback_bedrock_port;
+                }
+                if parsed.java_port < 1024 && fallback_java_port >= 1024 {
+                    parsed.java_port = fallback_java_port;
+                }
                 return parsed;
             }
         }
@@ -5539,6 +5849,7 @@ pub fn build_network_stack_latency_packet_bytes(timestamp: i64, from_server: boo
 pub fn send_chunk_radius_updated(
     conn: &mut Connection,
     session: &mut ServerConnection,
+    progress: &mut SessionProgress,
     _peer_addr: SocketAddr,
     now: Instant,
     radius: i32,
@@ -5549,8 +5860,7 @@ pub fn send_chunk_radius_updated(
     if let Ok(rad_pkt) = encode_bedrock_v2225_packet(&ChunkRadiusUpdatedPacket {
         chunk_radius: clamped_radius,
     }) {
-        let batch = session.encode(&[rad_pkt]);
-        conn.send(batch, now);
+        send_session_batch(conn, session, progress, &[rad_pkt], now);
     }
     clamped_radius
 }
@@ -5626,12 +5936,22 @@ fn build_v2225_biome_definition_list_fallback_bytes() -> Bytes {
     Bytes::from(raw)
 }
 
-/// Construye `BiomeDefinitionListPacket` (0x7a / 122) en formato `V2225` (1.26.60) con los 89 biomas vanilla completos y tags (cacheado con `ZlibDecoder`).
+/// Construye `BiomeDefinitionListPacket` (0x7a / 122) en formato `V2225` (1.26.60) con los 89 biomas vanilla completos y tags (prioriza `.bdpack` activo, luego fallback embebido).
 pub fn build_v2225_biome_definition_list_bytes() -> Bytes {
+    if let Some(pack_bytes) = crate::bdpack::active_biome_definitions_bytes() {
+        return Bytes::from(pack_bytes);
+    }
     VANILLA_BIOME_DEFINITIONS_CACHE
         .get_or_init(|| {
-            decode_zlib_b64_bytes(VANILLA_BIOME_DEFINITIONS_ZLIB_B64)
-                .unwrap_or_else(build_v2225_biome_definition_list_fallback_bytes)
+            #[cfg(feature = "embedded-registries")]
+            {
+                decode_zlib_b64_bytes(VANILLA_BIOME_DEFINITIONS_ZLIB_B64)
+                    .unwrap_or_else(build_v2225_biome_definition_list_fallback_bytes)
+            }
+            #[cfg(not(feature = "embedded-registries"))]
+            {
+                build_v2225_biome_definition_list_fallback_bytes()
+            }
         })
         .clone()
 }
@@ -5679,12 +5999,22 @@ fn build_v2225_available_entity_identifiers_fallback_bytes() -> Bytes {
     Bytes::from(raw)
 }
 
-/// Construye `AvailableEntityIdentifiersPacket` (0x77 / 119) usando el registro completo vanilla BDS (cacheado con `ZlibDecoder`).
+/// Construye `AvailableEntityIdentifiersPacket` (0x77 / 119) usando `.bdpack` activo o el registro completo vanilla BDS embebido.
 pub fn build_v2225_available_entity_identifiers_bytes() -> Bytes {
+    if let Some(pack_bytes) = crate::bdpack::active_entity_identifiers_bytes() {
+        return Bytes::from(pack_bytes);
+    }
     VANILLA_ACTOR_IDENTIFIERS_CACHE
         .get_or_init(|| {
-            decode_zlib_b64_bytes(VANILLA_ACTOR_IDENTIFIERS_ZLIB_B64)
-                .unwrap_or_else(build_v2225_available_entity_identifiers_fallback_bytes)
+            #[cfg(feature = "embedded-registries")]
+            {
+                decode_zlib_b64_bytes(VANILLA_ACTOR_IDENTIFIERS_ZLIB_B64)
+                    .unwrap_or_else(build_v2225_available_entity_identifiers_fallback_bytes)
+            }
+            #[cfg(not(feature = "embedded-registries"))]
+            {
+                build_v2225_available_entity_identifiers_fallback_bytes()
+            }
         })
         .clone()
 }
@@ -5699,14 +6029,56 @@ fn build_v2225_item_component_registry_fallback_bytes() -> Bytes {
     Bytes::from(raw)
 }
 
-/// Construye `ItemRegistryPacket` / `ItemComponentPacket` (0xa2 / 162) con los 2080 ítems vanilla 1.26.60 completos (evita desconexión de clientes móviles).
+/// Construye `ItemRegistryPacket` / `ItemComponentPacket` (0xa2 / 162) priorizando `.bdpack` activo o el registro embebido de 2080 ítems.
 pub fn build_v2225_item_component_registry_bytes() -> Bytes {
+    if let Some(pack_bytes) = crate::bdpack::active_item_registry_bytes() {
+        return Bytes::from(pack_bytes);
+    }
     VANILLA_ITEM_REGISTRY_CACHE
         .get_or_init(|| {
-            decode_zlib_b64_bytes(VANILLA_ITEM_REGISTRY_ZLIB_B64)
-                .unwrap_or_else(build_v2225_item_component_registry_fallback_bytes)
+            #[cfg(feature = "embedded-registries")]
+            {
+                decode_zlib_b64_bytes(VANILLA_ITEM_REGISTRY_ZLIB_B64)
+                    .unwrap_or_else(build_v2225_item_component_registry_fallback_bytes)
+            }
+            #[cfg(not(feature = "embedded-registries"))]
+            {
+                build_v2225_item_component_registry_fallback_bytes()
+            }
         })
         .clone()
+}
+
+/// Exporta los registros embebidos actuales para construir un `.bdpack` v1 con `bdpack-tool`.
+pub fn export_embedded_bdpack_entries() -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut entries = std::collections::BTreeMap::new();
+    entries.insert(
+        "registries/item_registry.bin.z".to_string(),
+        build_v2225_item_component_registry_bytes().to_vec(),
+    );
+    entries.insert(
+        "registries/biome_definitions.bin.z".to_string(),
+        build_v2225_biome_definition_list_bytes().to_vec(),
+    );
+    entries.insert(
+        "registries/entity_identifiers.bin.z".to_string(),
+        build_v2225_available_entity_identifiers_bytes().to_vec(),
+    );
+    let catalog_summary = serde_json::json!({
+        "protocol": TARGET_BEDROCK_PROTOCOL,
+        "version": TARGET_BEDROCK_VERSION,
+        "starter_items_count": STARTER_ITEMS.len(),
+    });
+    if let Ok(bytes) = serde_json::to_vec_pretty(&catalog_summary) {
+        entries.insert("registries/block_catalog.json.z".to_string(), bytes);
+    }
+    let recipes_meta = serde_json::json!({
+        "essential_recipes": crate::crafting::ESSENTIAL_RECIPES.len(),
+    });
+    if let Ok(bytes) = serde_json::to_vec_pretty(&recipes_meta) {
+        entries.insert("registries/recipes.json.z".to_string(), bytes);
+    }
+    entries
 }
 
 /// Ítems iniciales del registry vanilla 1.26.65: (nombre, id de red, es bloque).
@@ -6730,8 +7102,7 @@ pub fn send_spawn_finish_sequence(
         progress.player_uuid = effective_uuid;
 
         let health_bytes = build_v2225_set_health_bytes(20);
-        let health_batch = session.encode(&[health_bytes]);
-        conn.send(health_batch, now);
+        send_session_batch(conn, session, progress, &[health_bytes], now);
 
         // P1: inventario inicial con un hotbar jugable (bloques y antorchas).
         let starter_slots = build_starter_inventory_slots();
@@ -6907,6 +7278,7 @@ pub fn pump_pending_chunks_batch(
 pub fn send_spawn_chunks(
     conn: &mut Connection,
     session: &mut ServerConnection,
+    progress: &mut SessionProgress,
     peer_addr: SocketAddr,
     now: Instant,
     radius: i32,
@@ -6915,23 +7287,21 @@ pub fn send_spawn_chunks(
     use bedrock::protocol::v662::types::BlockPos;
     use bedrock::protocol::V2225;
 
-    let clamped_radius = send_chunk_radius_updated(conn, session, peer_addr, now, radius);
+    let clamped_radius = send_chunk_radius_updated(conn, session, progress, peer_addr, now, radius);
 
     if let Ok(pub_pkt) = encode_bedrock_v2225_packet(&NetworkChunkPublisherUpdatePacket::<V2225> {
         new_view_position: BlockPos { x: 0, y: 64, z: 0 },
         new_view_radius: (clamped_radius as u32) * 16,
         server_built_chunks: Vec::new(),
     }) {
-        let batch = session.encode(&[pub_pkt]);
-        conn.send(batch, now);
+        send_session_batch(conn, session, progress, &[pub_pkt], now);
     }
 
     let template = cached_spawn_chunk_payload();
     let mut sent_count = 0usize;
     for (cx, cz) in build_spawn_chunk_ring_coords() {
         if let Ok(chunk_bytes) = build_v2225_level_chunk_packet_bytes(cx, cz, template.clone()) {
-            let batch = session.encode(&[chunk_bytes]);
-            conn.send(batch, now);
+            send_session_batch(conn, session, progress, &[chunk_bytes], now);
             sent_count += 1;
         }
     }
@@ -6942,6 +7312,7 @@ pub fn send_spawn_chunks(
 pub fn send_spawn_chunks(
     _conn: &mut Connection,
     _session: &mut ServerConnection,
+    _progress: &mut SessionProgress,
     _peer_addr: SocketAddr,
     _now: Instant,
     _radius: i32,
@@ -7053,8 +7424,7 @@ pub fn send_resource_packs_info_only(
         if !progress.has_sent_resource_packs_info {
             match build_v2225_resource_packs_info_bytes() {
                 Ok(rp_info) => {
-                    let batch = session.encode(&[rp_info]);
-                    conn.send(batch, now);
+                    send_session_batch(conn, session, progress, &[rp_info], now);
                     progress.has_sent_resource_packs_info = true;
                     log::info!(
                         "[Bedrock Packs] ResourcePacksInfo (0x06) enviado a {}",
@@ -7088,8 +7458,7 @@ pub fn send_resource_packs_stack_only(
         if !progress.has_sent_resource_packs_stack {
             match build_v2225_resource_pack_stack_bytes() {
                 Ok(rp_stack) => {
-                    let batch = session.encode(&[rp_stack]);
-                    conn.send(batch, now);
+                    send_session_batch(conn, session, progress, &[rp_stack], now);
                     progress.has_sent_resource_packs_stack = true;
                     log::info!(
                         "[Bedrock Packs] ResourcePackStack (0x07) enviado a {}",
@@ -7143,18 +7512,15 @@ pub fn send_world_start_and_spawn(
 
         if !progress.has_sent_start_game {
             let jigsaw_bytes = build_v2225_jigsaw_structure_data_bytes();
-            let jigsaw_batch = session.encode(&[jigsaw_bytes]);
-            conn.send(jigsaw_batch, now);
+            send_session_batch(conn, session, progress, &[jigsaw_bytes], now);
 
             if let Ok(voxel_bytes) = build_v2225_voxel_shapes_bytes() {
-                let voxel_batch = session.encode(&[voxel_bytes]);
-                conn.send(voxel_batch, now);
+                send_session_batch(conn, session, progress, &[voxel_bytes], now);
             }
 
             match build_v2225_start_game_packet_bytes() {
                 Ok(start_bytes) => {
-                    let start_batch = session.encode(&[start_bytes]);
-                    conn.send(start_batch, now);
+                    send_session_batch(conn, session, progress, &[start_bytes], now);
                     progress.has_sent_start_game = true;
                     log::info!(
                         "[Bedrock Session] StartGamePacket enviado a {} (spawn=0,65.62,0, dim=0 Overworld)",
@@ -7198,8 +7564,7 @@ pub fn send_world_start_and_spawn(
                     attributes_bytes,
                     creative_bytes,
                 ] {
-                    let batch = session.encode(&[pkt_bytes]);
-                    conn.send(batch, now);
+                    send_session_batch(conn, session, progress, &[pkt_bytes], now);
                 }
                 progress.has_sent_world_registries = true;
                 log::info!(
@@ -7209,8 +7574,7 @@ pub fn send_world_start_and_spawn(
             }
 
             if let Ok(time_bytes) = encode_bedrock_v2225_packet(&SetTimePacket { time: 6000 }) {
-                let time_batch = session.encode(&[time_bytes]);
-                conn.send(time_batch, now);
+                send_session_batch(conn, session, progress, &[time_bytes], now);
                 log::info!(
                     "[Bedrock Session] SetTimePacket (0x0a, time=6000) enviado a {} -> esperando RequestChunkRadius (0x45)",
                     peer_addr
@@ -7404,7 +7768,13 @@ pub fn handle_bedrock_session_data(
                                     "Autenticación Xbox Live requerida.",
                                 );
                                 write_bedrock_string(&mut raw, &err.to_string());
-                                conn.send(session.encode(&[Bytes::from(raw)]), now);
+                                send_session_batch(
+                                    conn,
+                                    session,
+                                    progress,
+                                    &[Bytes::from(raw)],
+                                    now,
+                                );
                                 log::warn!(
                                     "[Bedrock Auth] Rechazado {} en online_mode: {}",
                                     peer_addr,
@@ -7432,8 +7802,7 @@ pub fn handle_bedrock_session_data(
                         raw.push(0x00); // hide_disconnect_reason = false
                         write_bedrock_string(&mut raw, reason);
                         write_bedrock_string(&mut raw, reason);
-                        let disc_batch = session.encode(&[Bytes::from(raw)]);
-                        conn.send(disc_batch, now);
+                        send_session_batch(conn, session, progress, &[Bytes::from(raw)], now);
                         log::warn!(
                             "[Bedrock Login] Rechazado {} ({}): {}",
                             player_name,
@@ -7643,8 +8012,7 @@ pub fn handle_bedrock_session_data(
                                         crate::packs::build_v2225_resource_pack_data_info_bytes(
                                             pack,
                                         );
-                                    let batch = session.encode(&[info_pkt]);
-                                    conn.send(batch, now);
+                                    send_session_batch(conn, session, progress, &[info_pkt], now);
                                     sent_info = true;
                                 }
                             }
@@ -7675,8 +8043,13 @@ pub fn handle_bedrock_session_data(
                                         for pid in &requested_ids {
                                             if let Some(pack) = reg.find_by_id(pid) {
                                                 let info_pkt = crate::packs::build_v2225_resource_pack_data_info_bytes(pack);
-                                                let batch = session.encode(&[info_pkt]);
-                                                conn.send(batch, now);
+                                                send_session_batch(
+                                                    conn,
+                                                    session,
+                                                    progress,
+                                                    &[info_pkt],
+                                                    now,
+                                                );
                                                 sent_info = true;
                                             }
                                         }
@@ -7728,8 +8101,7 @@ pub fn handle_bedrock_session_data(
                                         pack, chunk_idx,
                                     )
                                 {
-                                    let batch = session.encode(&[chunk_pkt]);
-                                    conn.send(batch, now);
+                                    send_session_batch(conn, session, progress, &[chunk_pkt], now);
                                 }
                             }
                         }
@@ -7778,8 +8150,9 @@ pub fn handle_bedrock_session_data(
                         use bedrock::protocol::v662::types::BlockPos;
                         use bedrock::protocol::V2225;
 
-                        let approved =
-                            send_chunk_radius_updated(conn, session, peer_addr, now, requested);
+                        let approved = send_chunk_radius_updated(
+                            conn, session, progress, peer_addr, now, requested,
+                        );
                         progress.has_sent_chunk_radius = true;
 
                         if let Ok(pub_pkt) = encode_bedrock_v2225_packet(
@@ -7789,8 +8162,7 @@ pub fn handle_bedrock_session_data(
                                 server_built_chunks: Vec::new(),
                             },
                         ) {
-                            let batch = session.encode(&[pub_pkt]);
-                            conn.send(batch, now);
+                            send_session_batch(conn, session, progress, &[pub_pkt], now);
                         }
 
                         let mut queued_total = 0usize;
@@ -7829,8 +8201,7 @@ pub fn handle_bedrock_session_data(
                     {
                         if needs_response {
                             let pong = build_network_stack_latency_packet_bytes(timestamp, false);
-                            let batch = session.encode(&[pong]);
-                            conn.send(batch, now);
+                            send_session_batch(conn, session, progress, &[pong], now);
                             if progress.latency_ping_count <= 3
                                 || progress.latency_ping_count.is_multiple_of(20)
                             {
@@ -8332,8 +8703,7 @@ pub fn handle_bedrock_session_data(
                     #[cfg(feature = "protocol-core")]
                     if !progress.has_sent_player_spawn_status {
                         if let Ok(spawn_status) = build_v2225_player_spawn_status_bytes() {
-                            let status_batch = session.encode(&[spawn_status]);
-                            conn.send(status_batch, now);
+                            send_session_batch(conn, session, progress, &[spawn_status], now);
                             progress.has_sent_player_spawn_status = true;
                             log::info!(
                             "[Bedrock Session] PlayStatus (0x02, status=3 / PlayerSpawn) enviado a {} tras SetLocalPlayerAsInitialized (0x71) (fallback)",
@@ -8648,8 +9018,7 @@ pub fn handle_bedrock_session_data(
                                     y.floor() as i32,
                                     z.floor() as i32,
                                 );
-                                let batch = session.encode(&[open]);
-                                conn.send(batch, now);
+                                send_session_batch(conn, session, progress, &[open], now);
                                 log::info!(
                                     "[Bedrock Inventory] Interact OpenInventory de {} -> ContainerOpen (0x2e, window=0, type=0xff)",
                                     peer_addr
@@ -8679,8 +9048,7 @@ pub fn handle_bedrock_session_data(
                                         &vm.offers,
                                         vm.cured_discount,
                                     );
-                                    let batch = session.encode(&[trade_pkt]);
-                                    conn.send(batch, now);
+                                    send_session_batch(conn, session, progress, &[trade_pkt], now);
                                 }
                             } else {
                                 log::info!(
@@ -8712,8 +9080,7 @@ pub fn handle_bedrock_session_data(
                             progress.inventory_open = false;
                             progress.open_container = None;
                             let close = build_v2225_container_close_bytes(window, ctype, false);
-                            let batch = session.encode(&[close]);
-                            conn.send(batch, now);
+                            send_session_batch(conn, session, progress, &[close], now);
                             log::info!(
                                 "[Bedrock Inventory] ContainerClose (window={}, type=0x{:02x}) de {} -> confirmado",
                                 window,
@@ -9875,27 +10242,39 @@ pub fn start_runtime(max_ram_mb: u32, blocking_threads: usize) -> Result<String,
         local_jitter_ms: 0,
         wan_mtu_bytes: 1400,
     };
+    let tmp_dir = std::env::temp_dir()
+        .join("bedrockdroid_runtime")
+        .to_string_lossy()
+        .to_string();
     start_async_engine(
-        "/data/local/tmp",
+        &tmp_dir,
         "BedrockDroid RS",
         "BEDROCK",
         19132,
+        25565,
         max_ram_mb,
         blocking_threads,
         net_cfg,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn start_async_engine(
     data_dir: &str,
     server_name: &str,
     lane_name: &str,
     bedrock_port: u16,
+    java_port: u16,
     max_ram_mb: u32,
     blocking_threads: usize,
     net_cfg: LowLatencyConfig,
 ) -> Result<String, String> {
     init_android_logging();
+
+    let trimmed_dir = data_dir.trim();
+    if trimmed_dir.is_empty() {
+        return Err("engine_dir vacío".to_string());
+    }
 
     let mut guard = handle_slot()
         .lock()
@@ -9937,10 +10316,21 @@ pub fn start_async_engine(
 
     let cancel = CancellationToken::new();
     let task_cancel = cancel.clone();
-    let dir_owned = data_dir.to_string();
+    let dir_owned = trimmed_dir.to_string();
     let _ = crate::packs::reload_active_packs(&dir_owned);
+    let _ = crate::bdpack::reload_active_bdpacks(std::path::Path::new(&dir_owned));
+    let loaded_cfg = crate::config::ServerConfig::load_or_create(&dir_owned);
+    if let Ok(mut g) = server_config().lock() {
+        *g = loaded_cfg.clone();
+    }
+    reload_world_stores(&dir_owned);
     let server_name_owned = server_name.to_string();
-    let profile = EngineProfile::load(&dir_owned, lane_name, bedrock_port);
+    let effective_java_hint = if java_port >= 1024 {
+        java_port
+    } else {
+        loaded_cfg.java_port
+    };
+    let profile = EngineProfile::load(&dir_owned, lane_name, bedrock_port, effective_java_hint);
     set_active_engine_profile(profile.clone());
     let lane_owned = profile.active_lane.clone();
     let enable_bedrock = profile.enables_bedrock();
@@ -12084,9 +12474,88 @@ pub fn select_active_world(world_base: &str, world_id: &str) -> String {
         world_base.to_string()
     };
     match crate::storage::set_active_world_id(&base, world_id) {
-        Ok(id) => serde_json::json!({ "ok": true, "active_world_id": id }).to_string(),
+        Ok(id) => {
+            reload_world_stores(&base);
+            serde_json::json!({ "ok": true, "active_world_id": id }).to_string()
+        }
         Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
     }
+}
+
+pub fn get_server_config_json(world_base: &str) -> String {
+    let base = if world_base.trim().is_empty() {
+        current_world_base()
+    } else {
+        world_base.to_string()
+    };
+    crate::config::get_server_config_json(&base)
+}
+
+pub fn update_server_config_json(world_base: &str, config_json: &str) -> String {
+    let base = if world_base.trim().is_empty() {
+        current_world_base()
+    } else {
+        world_base.to_string()
+    };
+    match crate::config::update_server_config_json(&base, config_json) {
+        Ok(new_cfg) => {
+            let mut need_world_reload = true;
+            if let Ok(mut g) = server_config().lock() {
+                need_world_reload =
+                    g.generator != new_cfg.generator || g.level_seed != new_cfg.level_seed;
+                *g = new_cfg.clone();
+            }
+            if need_world_reload {
+                reload_world_stores(&base);
+            }
+            serde_json::json!({ "ok": true, "config": new_cfg }).to_string()
+        }
+        Err(err) => serde_json::json!({ "ok": false, "error": err }).to_string(),
+    }
+}
+
+pub fn inspect_bdpack_plan_json(src_path: &str) -> String {
+    let ins = crate::bdpack::inspect_bdpack_plan(std::path::Path::new(src_path.trim()));
+    serde_json::to_string(&ins).unwrap_or_else(|_| "{}".to_string())
+}
+
+pub fn import_and_activate_bdpack_json(
+    src_path: &str,
+    engine_dir: &str,
+    auto_activate: bool,
+) -> String {
+    let base = if engine_dir.trim().is_empty() {
+        current_world_base()
+    } else {
+        engine_dir.trim().to_string()
+    };
+    match crate::bdpack::import_and_activate_bdpack(
+        std::path::Path::new(src_path.trim()),
+        std::path::Path::new(&base),
+        auto_activate,
+    ) {
+        Ok(info) => serde_json::json!({ "ok": true, "pack": info }).to_string(),
+        Err(err) => serde_json::json!({ "ok": false, "error": err }).to_string(),
+    }
+}
+
+pub fn list_installed_bdpacks_json(engine_dir: &str) -> String {
+    let base = if engine_dir.trim().is_empty() {
+        current_world_base()
+    } else {
+        engine_dir.trim().to_string()
+    };
+    let list = crate::bdpack::list_installed_bdpacks(std::path::Path::new(&base));
+    serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn set_bdpack_active(engine_dir: &str, pack_id: &str, active: bool) -> bool {
+    let base = if engine_dir.trim().is_empty() {
+        current_world_base()
+    } else {
+        engine_dir.trim().to_string()
+    };
+    crate::bdpack::set_bdpack_active(std::path::Path::new(&base), pack_id, active).unwrap_or(false)
 }
 
 pub fn inspect_mcworld_plan_json(src_path: &str, world_base: &str, override_name: &str) -> String {
@@ -12640,6 +13109,7 @@ mod tests {
             "BedrockDroid RS",
             "BEDROCK",
             0,
+            25565,
             8192,
             8,
             cfg,
@@ -12655,6 +13125,7 @@ mod tests {
             "BedrockDroid RS",
             "BEDROCK",
             0,
+            25565,
             4096,
             4,
             cfg,
@@ -13732,7 +14203,7 @@ mod tests {
         }"#;
         std::fs::write(dir.join("engine-profile.json"), json).unwrap();
 
-        let prof = EngineProfile::load(dir.to_str().unwrap(), "BEDROCK", 19132);
+        let prof = EngineProfile::load(dir.to_str().unwrap(), "BEDROCK", 19132, 25565);
         assert_eq!(prof.active_lane, "HYBRID");
         assert_eq!(prof.bedrock_version, "26.63");
         assert_eq!(prof.bedrock_port, 19133);
@@ -13771,6 +14242,48 @@ mod tests {
         );
 
         set_active_engine_profile(EngineProfile::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reload_world_stores_switches_flat_and_overworld_and_console_commands_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "bdr_reload_world_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(1)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.to_string_lossy().to_string();
+
+        let flat_json = serde_json::json!({
+            "generator": "flat",
+            "level_seed": 42
+        })
+        .to_string();
+        let res_flat = update_server_config_json(&base, &flat_json);
+        assert!(res_flat.contains("\"ok\":true"), "{}", res_flat);
+        let y_flat = world_store().lock().expect("ws").get_block(100, 64, 100);
+        assert_eq!(y_flat, air_block_runtime_id());
+
+        let ow_json = serde_json::json!({
+            "generator": "overworld",
+            "level_seed": 99999
+        })
+        .to_string();
+        let res_ow = update_server_config_json(&base, &ow_json);
+        assert!(res_ow.contains("\"ok\":true"), "{}", res_ow);
+        assert!(execute_console_command("/seed").contains("99999"));
+        assert!(execute_console_command("/weather rain").contains("rain"));
+        assert!(execute_console_command("/weather clear").contains("clear"));
+        assert!(execute_console_command("/help").contains("/reload"));
+        assert!(execute_console_command("/gamemode creative").contains("creative"));
+        assert!(execute_console_command("/allowlist on").contains("activada"));
+        assert!(execute_console_command("/allowlist add BotAlpha").contains("BotAlpha"));
+        assert!(execute_console_command("/allowlist list").contains("botalpha"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

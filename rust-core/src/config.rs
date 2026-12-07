@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -125,7 +126,8 @@ impl HardwareTier {
 }
 
 /// Configuración del servidor compatible con `server.properties` de BDS.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ServerConfig {
     pub server_name: String,
     pub gamemode: String,
@@ -310,6 +312,85 @@ impl ServerConfig {
         );
         atomic_write(&path, content.as_bytes())
     }
+
+    pub fn to_json_string(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    pub fn validate_and_normalize(&mut self) -> Result<(), String> {
+        self.server_name = sanitize_prop_value(self.server_name.trim());
+        if self.server_name.is_empty() {
+            return Err("server_name no puede estar vacío".to_string());
+        }
+        let gm = self.gamemode.trim().to_ascii_lowercase();
+        if !matches!(
+            gm.as_str(),
+            "survival" | "creative" | "adventure" | "spectator"
+        ) {
+            return Err(format!("gamemode inválido: '{}'", self.gamemode));
+        }
+        self.gamemode = gm;
+        if !(0..=3).contains(&self.difficulty) {
+            return Err(format!(
+                "difficulty fuera de rango 0..=3: {}",
+                self.difficulty
+            ));
+        }
+        let gen_norm = self.generator.trim().to_ascii_lowercase();
+        if !matches!(gen_norm.as_str(), "overworld" | "flat") {
+            return Err(format!("generator inválido: '{}'", self.generator));
+        }
+        self.generator = gen_norm;
+        if !(1..=100).contains(&self.max_players) {
+            return Err(format!(
+                "max_players fuera de 1..=100: {}",
+                self.max_players
+            ));
+        }
+        if !(2..=16).contains(&self.view_distance) {
+            return Err(format!(
+                "view_distance fuera de 2..=16: {}",
+                self.view_distance
+            ));
+        }
+        if self.java_port < 1024 {
+            return Err(format!(
+                "java_port fuera de 1024..=65535: {}",
+                self.java_port
+            ));
+        }
+        let rs = self.redstone_parity.trim().to_ascii_lowercase();
+        if !matches!(rs.as_str(), "bedrock" | "java") {
+            return Err(format!(
+                "redstone_parity inválido: '{}'",
+                self.redstone_parity
+            ));
+        }
+        self.redstone_parity = rs;
+        if !(128..=2048).contains(&self.max_redstone_updates_per_tick) {
+            return Err(format!(
+                "max_redstone_updates_per_tick fuera de 128..=2048: {}",
+                self.max_redstone_updates_per_tick
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn get_server_config_json(base: &str) -> String {
+    ServerConfig::load_or_create(base).to_json_string()
+}
+
+pub fn update_server_config_json(base: &str, json: &str) -> Result<ServerConfig, String> {
+    if base.trim().is_empty() {
+        return Err("world_base vacío".to_string());
+    }
+    let mut cfg: ServerConfig =
+        serde_json::from_str(json).map_err(|e| format!("JSON config inválido: {}", e))?;
+    cfg.validate_and_normalize()?;
+    cfg.save(base)
+        .map_err(|e| format!("Error guardando server.properties: {}", e))?;
+    Ok(cfg)
 }
 
 /// Lista de jugadores permitidos (`allowlist.json` fail-closed).
@@ -357,6 +438,12 @@ impl AllowList {
 
     pub fn remove(&mut self, username: &str) -> bool {
         self.names.remove(&username.trim().to_ascii_lowercase())
+    }
+
+    pub fn names_sorted(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.names.iter().cloned().collect();
+        out.sort();
+        out
     }
 
     pub fn save(&self, base: &str) -> std::io::Result<()> {
@@ -559,5 +646,52 @@ mod tests {
         assert_eq!(full.effective_tier, HardwareTier::Full);
         assert_eq!(full.simulation_distance, 6);
         assert_eq!(full.max_mobs, 256);
+    }
+
+    #[test]
+    fn server_config_json_validates_and_persists_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "bdr_cfg_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(1)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.to_string_lossy().to_string();
+
+        let payload = serde_json::json!({
+            "server_name": "Survival Pro",
+            "gamemode": "creative",
+            "difficulty": 2,
+            "max_players": 20,
+            "level_seed": 777,
+            "generator": "overworld",
+            "online_mode": true,
+            "allow_list": true,
+            "view_distance": 8,
+            "java_port": 25570,
+            "redstone_parity": "java",
+            "max_redstone_updates_per_tick": 1024
+        })
+        .to_string();
+
+        let saved = update_server_config_json(&base, &payload).expect("save valid cfg");
+        assert_eq!(saved.generator, "overworld");
+        assert_eq!(saved.java_port, 25570);
+        assert_eq!(saved.redstone_parity, "java");
+
+        let reloaded = ServerConfig::load_or_create(&base);
+        assert_eq!(reloaded.server_name, "Survival Pro");
+        assert_eq!(reloaded.level_seed, 777);
+        assert!(reloaded.online_mode);
+        assert!(reloaded.allow_list);
+
+        // Fail-closed on invalid values
+        let bad = serde_json::json!({ "java_port": 80 }).to_string();
+        assert!(update_server_config_json(&base, &bad).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

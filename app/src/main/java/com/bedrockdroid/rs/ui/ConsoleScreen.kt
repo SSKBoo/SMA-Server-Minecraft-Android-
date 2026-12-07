@@ -10,6 +10,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -175,7 +178,7 @@ fun StatusCard(
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("launch", fontSize = 12.sp, maxLines = 1)
+                        Text("Iniciar", fontSize = 12.sp, maxLines = 1)
                     }
 
                     Button(
@@ -197,19 +200,20 @@ fun StatusCard(
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("stop", fontSize = 12.sp, maxLines = 1)
+                        Text("Detener", fontSize = 12.sp, maxLines = 1)
                     }
                 }
             }
 
-            // Indicador/botón en vivo expuesto vía callback Rust -> Kotlin al recibir Login
+            var showConsolePlayersDialog by remember { mutableStateOf(false) }
+            var consolePlayersJson by remember { mutableStateOf("[]") }
             FilledTonalButton(
                 onClick = {
                     coroutineScope.launch {
-                        val statusJson = withContext(Dispatchers.IO) {
-                            com.bedrockdroid.rs.nativebridge.RustCoreBridge.pollConnectedPlayerStatusSafe()
+                        consolePlayersJson = withContext(Dispatchers.IO) {
+                            com.bedrockdroid.rs.nativebridge.RustCoreBridge.listOnlinePlayersJsonSafe()
                         }
-                        Toast.makeText(context, statusJson, Toast.LENGTH_SHORT).show()
+                        showConsolePlayersDialog = true
                     }
                 },
                 colors = ButtonDefaults.filledTonalButtonColors(
@@ -231,6 +235,23 @@ fun StatusCard(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (showConsolePlayersDialog) {
+                OnlinePlayersDialog(
+                    playersJson = consolePlayersJson,
+                    onOp = { name ->
+                        coroutineScope.launch(Dispatchers.IO) {
+                            com.bedrockdroid.rs.nativebridge.RustCoreBridge.executeServerConsoleCommandSafe("/op $name")
+                        }
+                    },
+                    onKick = { name ->
+                        coroutineScope.launch(Dispatchers.IO) {
+                            com.bedrockdroid.rs.nativebridge.RustCoreBridge.executeServerConsoleCommandSafe("/kick $name")
+                            consolePlayersJson = com.bedrockdroid.rs.nativebridge.RustCoreBridge.listOnlinePlayersJsonSafe()
+                        }
+                    },
+                    onDismiss = { showConsolePlayersDialog = false }
                 )
             }
 
@@ -474,7 +495,7 @@ fun ConsoleScreen(
     var autoScroll by remember { mutableStateOf(true) }
     var isMaximized by remember { mutableStateOf(false) }
 
-    val scrollState = rememberScrollState()
+    val listState = rememberLazyListState()
 
     val submitCommand: () -> Unit = {
         val clean = commandText.replace("\n", "").trim()
@@ -509,8 +530,8 @@ fun ConsoleScreen(
     }
 
     LaunchedEffect(filteredLogs.size, autoScroll, isMaximized) {
-        if (autoScroll && filteredLogs.isNotEmpty() && scrollState.maxValue in 1 until Int.MAX_VALUE) {
-            runCatching { scrollState.animateScrollTo(scrollState.maxValue) }
+        if (autoScroll && filteredLogs.isNotEmpty()) {
+            runCatching { listState.animateScrollToItem(filteredLogs.lastIndex) }
         }
     }
 
@@ -792,14 +813,14 @@ fun ConsoleScreen(
                     .fillMaxWidth()
             ) {
                 SelectionContainer {
-                    Column(
+                    LazyColumn(
+                        state = listState,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(scrollState)
+                            .fillMaxSize()
                             .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 54.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        filteredLogs.forEach { line ->
+                        items(filteredLogs, key = { it.id }) { line ->
                             val lineColor = when (line.stream) {
                                 LogStream.CMD -> Color(0xFF34D399)
                                 LogStream.DEBUG -> Color(0xFF94A3B8)
@@ -848,7 +869,7 @@ fun ConsoleScreen(
             }
 
             if (!isMaximized) {
-                val quickCmds = listOf("./launch bedrock", "./launch java", "./launch hybrid", "ping", "netcheck", "pinglan", "sockets", "soc", "stop", "help")
+                val quickCmds = listOf("./launch bedrock", "./launch java", "./launch hybrid", "ping", "netcheck", "pinglan", "sockets", "soc", "stop", "help", "/save", "/list", "/weather clear", "/reload")
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
