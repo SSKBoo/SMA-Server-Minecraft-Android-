@@ -681,6 +681,19 @@ fun PanelScreen(
                     OutlinedButton(
                         onClick = {
                             scope.launch {
+                                if (meshRole != "host") {
+                                    val hostCfg = JSONObject().apply {
+                                        put("role", "host")
+                                        put("mesh_port", 19150)
+                                        put("local_bedrock_port", 19132)
+                                        put("local_java_port", 25565)
+                                        if (meshRelayInput.isNotBlank()) put("relay_url", meshRelayInput.trim())
+                                    }.toString()
+                                    val res = withContext(Dispatchers.IO) {
+                                        RustCoreBridge.setMeshRoleJsonSafe(hostCfg)
+                                    }
+                                    applyMeshResult(res)
+                                }
                                 qrUseWan = false
                                 revealedInvite = generateInviteForNetwork(false)
                                 showQrDialog = true
@@ -697,6 +710,19 @@ fun PanelScreen(
                     Button(
                         onClick = {
                             scope.launch {
+                                if (meshRole != "host") {
+                                    val hostCfg = JSONObject().apply {
+                                        put("role", "host")
+                                        put("mesh_port", 19150)
+                                        put("local_bedrock_port", 19132)
+                                        put("local_java_port", 25565)
+                                        if (meshRelayInput.isNotBlank()) put("relay_url", meshRelayInput.trim())
+                                    }.toString()
+                                    val res = withContext(Dispatchers.IO) {
+                                        RustCoreBridge.setMeshRoleJsonSafe(hostCfg)
+                                    }
+                                    applyMeshResult(res)
+                                }
                                 qrUseWan = true
                                 revealedInvite = generateInviteForNetwork(true)
                                 showQrDialog = true
@@ -768,12 +794,20 @@ fun PanelScreen(
                                     )
                                     Text(
                                         text = if (qrUseWan) {
-                                            "Incluye WAN STUN + Relay NM2 para conectar desde cualquier red."
+                                            if (meshUpnpMapped || meshRelayInput.isNotBlank()) {
+                                                "Listo para conectar desde fuera de la red (UPnP / Relay NM2)."
+                                            } else {
+                                                "Aviso NAT/CGNAT: tu router no reportó UPnP. Para conectar desde 4G/5G u otra red sin abrir puertos, configura un Relay NM2 en un servidor/VPS público (host:19151) o abre UDP 19150 en el router."
+                                            }
                                         } else {
                                             "Incluye IP Wi-Fi local para conectar en la misma red."
                                         },
                                         fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (qrUseWan && !meshUpnpMapped && meshRelayInput.isBlank()) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
                                     )
                                 }
                             },

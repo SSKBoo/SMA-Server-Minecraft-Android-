@@ -863,16 +863,26 @@ async fn run_mesh_host_with_relay(
     let stun_cancel = cancel.clone();
     let host_pub_for_relay = keypair.public;
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(25));
+        let mut tick = tokio::time::interval(Duration::from_secs(15));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = stun_cancel.cancelled() => break,
                 _ = tick.tick() => {
                     send_stun_probes(&stun_sock).await;
+                    let reg = encode_nm2_frame(&host_pub_for_relay, &[]);
                     if let Some(raddr) = relay_addr {
-                        let reg = encode_nm2_frame(&host_pub_for_relay, &[]);
                         let _ = stun_sock.send_to(&reg, raddr).await;
+                    }
+                    // Si el Relay UDP NM2 embebido corre en este mismo dispositivo, registrarse por loopback
+                    let local_relay_port = embedded_relay_slot()
+                        .lock()
+                        .ok()
+                        .filter(|st| st.status.running)
+                        .map(|st| st.status.port);
+                    if let Some(lp) = local_relay_port {
+                        let lo = SocketAddr::from(([127, 0, 0, 1], lp));
+                        let _ = stun_sock.send_to(&reg, lo).await;
                     }
                 }
             }
