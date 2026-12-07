@@ -65,7 +65,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.bedrockdroid.rs.model.MeshInviteValidator
+import com.bedrockdroid.rs.nativebridge.RustCoreBridge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 class MeshClientActivity : ComponentActivity() {
     private var incomingInvite by mutableStateOf("")
@@ -452,6 +457,99 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Abrir Minecraft")
+                        }
+                    }
+                }
+            }
+
+            // Apartado Relay UDP NM2 embebido en el cliente
+            var relayStatusRaw by remember { mutableStateOf("{}") }
+            var relayError by remember { mutableStateOf("") }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    relayStatusRaw = withContext(Dispatchers.IO) {
+                        RustCoreBridge.getEmbeddedRelayStatusJsonSafe()
+                    }
+                    delay(1500L)
+                }
+            }
+            val relayObj = runCatching { JSONObject(relayStatusRaw) }.getOrNull()
+            val relayRunning = relayObj?.optBoolean("running", false) ?: false
+            val relayPort = relayObj?.optInt("port", 19151) ?: 19151
+            val relayPublicAddr = relayObj?.optString("public_addr", "") ?: ""
+            val relayUpnp = relayObj?.optBoolean("upnp_mapped", false) ?: false
+            val relayPeers = relayObj?.optInt("registered_peers", 0) ?: 0
+            val relayPkts = relayObj?.optLong("relayed_packets", 0L) ?: 0L
+
+            ElevatedCard(
+                colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Relay UDP NM2 Integrado (Tipo Tailscale)",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = Color(0xFF1E293B)
+                    )
+                    Text(
+                        text = "Estado: ${if (relayRunning) "ACTIVO (UDP $relayPort)" else "DETENIDO"} · UPnP: ${if (relayUpnp) "OK" else "—"} · Nodos: $relayPeers · Pkts: $relayPkts",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = Color(0xFF475569)
+                    )
+                    if (relayPublicAddr.isNotEmpty()) {
+                        Text(
+                            text = "Dirección pública Relay: $relayPublicAddr",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = Color(0xFF0F766E)
+                        )
+                    }
+                    if (relayError.isNotEmpty()) {
+                        Text(text = relayError, fontSize = 11.sp, color = Color(0xFFB91C1C))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) {
+                                        if (relayRunning) {
+                                            RustCoreBridge.stopEmbeddedRelayJsonSafe()
+                                        } else {
+                                            RustCoreBridge.startEmbeddedRelayJsonSafe(19151)
+                                        }
+                                    }
+                                    relayStatusRaw = res
+                                    relayError = runCatching { JSONObject(res).optString("error", "") }.getOrDefault("")
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (relayRunning) Color(0xFFB91C1C) else Color(0xFF0F766E)
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (relayRunning) "Detener Relay UDP" else "Activar Relay UDP", maxLines = 1)
+                        }
+                        if (relayPublicAddr.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        clipboard.setClipEntry(
+                                            ClipEntry(ClipData.newPlainText("NM2Relay", relayPublicAddr))
+                                        )
+                                    }
+                                    Toast.makeText(context, "Relay $relayPublicAddr copiado", Toast.LENGTH_SHORT).show()
+                                }
+                            ) {
+                                Text("Copiar", maxLines = 1)
+                            }
                         }
                     }
                 }

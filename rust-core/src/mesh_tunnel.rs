@@ -567,6 +567,8 @@ pub struct MeshStatusSnapshot {
     pub mesh_port: u16,
     #[serde(default)]
     pub public_addr: String,
+    #[serde(default)]
+    pub upnp_mapped: bool,
 }
 
 pub struct MeshManager {
@@ -600,6 +602,7 @@ impl MeshManager {
                 public_key_b64: pub_b64,
                 mesh_port: 19150,
                 public_addr: String::new(),
+                upnp_mapped: false,
             },
             cancel: None,
         }
@@ -714,7 +717,22 @@ pub fn set_mesh_role_json(config_json: &str) -> Result<MeshStatusSnapshot, Strin
             let actual_port = sock.local_addr().map(|a| a.port()).unwrap_or(bind_port);
             if let Ok(mut mgr) = mesh_manager().lock() {
                 mgr.status.mesh_port = actual_port;
+                mgr.status.upnp_mapped = false;
             }
+            // Abrir puerto UDP del Host Mesh en el router vía UPnP IGD en segundo plano
+            rt.spawn_blocking(move || {
+                match crate::net::upnp_nat::add_udp_port_mapping(actual_port, "BedrockDroid Mesh") {
+                    Ok(msg) => {
+                        log::info!("[Mesh UPnP] {}", msg);
+                        if let Ok(mut mgr) = mesh_manager().lock() {
+                            mgr.status.upnp_mapped = true;
+                        }
+                    }
+                    Err(e) => {
+                        log::info!("[Mesh UPnP] Sin mapeo automático ({})", e);
+                    }
+                }
+            });
             let relay_addr = parse_relay_socket_addr(&cfg.relay_url);
             rt.spawn(run_mesh_host_with_relay(
                 Arc::new(sock),
@@ -1494,6 +1512,199 @@ fn spawn_client_tcp_forwarder(
     });
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct EmbeddedRelayStatus {
+    pub running: bool,
+    pub port: u16,
+    pub public_addr: String,
+    pub upnp_mapped: bool,
+    pub registered_peers: usize,
+    pub relayed_packets: u64,
+}
+
+struct EmbeddedRelayState {
+    status: EmbeddedRelayStatus,
+    cancel: Option<CancellationToken>,
+}
+
+static EMBEDDED_RELAY: OnceLock<Mutex<EmbeddedRelayState>> = OnceLock::new();
+
+fn embedded_relay_slot() -> &'static Mutex<EmbeddedRelayState> {
+    EMBEDDED_RELAY.get_or_init(|| {
+        Mutex::new(EmbeddedRelayState {
+            status: EmbeddedRelayStatus {
+                running: false,
+                port: 19151,
+                public_addr: String::new(),
+                upnp_mapped: false,
+                registered_peers: 0,
+                relayed_packets: 0,
+            },
+            cancel: None,
+        })
+    })
+}
+
+fn synth_peer_key_from_addr(addr: SocketAddr) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    key[0..4].copy_from_slice(b"NM2P");
+    match addr {
+        SocketAddr::V4(v4) => {
+            key[4..8].copy_from_slice(&v4.ip().octets());
+            key[8..10].copy_from_slice(&v4.port().to_be_bytes());
+        }
+        SocketAddr::V6(v6) => {
+            key[4..20].copy_from_slice(&v6.ip().octets());
+            key[20..22].copy_from_slice(&v6.port().to_be_bytes());
+        }
+    }
+    key
+}
+
+async fn run_embedded_nm2_relay(sock: Arc<UdpSocket>, cancel: CancellationToken) {
+    let mut by_key: HashMap<[u8; 32], (SocketAddr, Instant)> = HashMap::new();
+    let mut by_addr: HashMap<SocketAddr, [u8; 32]> = HashMap::new();
+    let mut buf = vec![0u8; 65535];
+
+    let stun_sock = Arc::clone(&sock);
+    let stun_cancel = cancel.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(25));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = stun_cancel.cancelled() => break,
+                _ = tick.tick() => {
+                    send_stun_probes(&stun_sock).await;
+                }
+            }
+        }
+    });
+
+    let mut gc_tick = tokio::time::interval(Duration::from_secs(30));
+    gc_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = gc_tick.tick() => {
+                let cutoff = Duration::from_secs(120);
+                by_key.retain(|_, (_, seen)| seen.elapsed() < cutoff);
+                by_addr.retain(|_, k| by_key.contains_key(k));
+                if let Ok(mut st) = embedded_relay_slot().lock() {
+                    st.status.registered_peers = by_key.len();
+                }
+            }
+            res = sock.recv_from(&mut buf) => {
+                let Ok((len, src)) = res else { continue };
+                let pkt = &buf[..len];
+                if let Some(mapped) = parse_stun_mapped_addr(pkt) {
+                    let s = mapped.to_string();
+                    if let Ok(mut st) = embedded_relay_slot().lock() {
+                        st.status.public_addr = s;
+                    }
+                    continue;
+                }
+                let Some((target_key, inner)) = decode_nm2_frame(pkt) else {
+                    continue;
+                };
+                if inner.is_empty() {
+                    // Registro/keepalive de nodo (Host o Cliente)
+                    by_key.insert(target_key, (src, Instant::now()));
+                    by_addr.insert(src, target_key);
+                    if let Ok(mut st) = embedded_relay_slot().lock() {
+                        st.status.registered_peers = by_key.len();
+                    }
+                    continue;
+                }
+                let sender_key = *by_addr.entry(src).or_insert_with(|| {
+                    let k = synth_peer_key_from_addr(src);
+                    by_key.insert(k, (src, Instant::now()));
+                    k
+                });
+                by_key.insert(sender_key, (src, Instant::now()));
+                if let Some(&(dst_addr, _)) = by_key.get(&target_key) {
+                    let fwd = encode_nm2_frame(&sender_key, inner);
+                    let _ = sock.send_to(&fwd, dst_addr).await;
+                    if let Ok(mut st) = embedded_relay_slot().lock() {
+                        st.status.registered_peers = by_key.len();
+                        st.status.relayed_packets = st.status.relayed_packets.saturating_add(1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn start_embedded_relay_json(port: u16) -> String {
+    let target_port = if port == 0 { 19151 } else { port };
+    let Ok(rt) = mesh_rt() else {
+        return "{\"error\":\"mesh runtime no disponible\"}".to_string();
+    };
+    let cancel = {
+        let Ok(mut st) = embedded_relay_slot().lock() else {
+            return "{\"error\":\"relay mutex poisoned\"}".to_string();
+        };
+        if let Some(old) = st.cancel.take() {
+            old.cancel();
+        }
+        let token = CancellationToken::new();
+        st.cancel = Some(token.clone());
+        st.status.running = true;
+        st.status.port = target_port;
+        st.status.upnp_mapped = false;
+        st.status.registered_peers = 0;
+        st.status.relayed_packets = 0;
+        token
+    };
+
+    let sock = match rt.block_on(bind_udp_with_retry(&format!("0.0.0.0:{}", target_port))) {
+        Ok(s) => s,
+        Err(e) => {
+            if let Ok(mut st) = embedded_relay_slot().lock() {
+                st.status.running = false;
+                st.cancel = None;
+            }
+            return serde_json::json!({ "error": format!("relay bind 0.0.0.0:{}: {}", target_port, e) }).to_string();
+        }
+    };
+    let actual_port = sock.local_addr().map(|a| a.port()).unwrap_or(target_port);
+    if let Ok(mut st) = embedded_relay_slot().lock() {
+        st.status.port = actual_port;
+    }
+
+    rt.spawn_blocking(move || {
+        if crate::net::upnp_nat::add_udp_port_mapping(actual_port, "BedrockDroid NM2 Relay").is_ok()
+        {
+            if let Ok(mut st) = embedded_relay_slot().lock() {
+                st.status.upnp_mapped = true;
+            }
+        }
+    });
+    rt.spawn(run_embedded_nm2_relay(Arc::new(sock), cancel));
+
+    get_embedded_relay_status_json()
+}
+
+pub fn stop_embedded_relay_json() -> String {
+    if let Ok(mut st) = embedded_relay_slot().lock() {
+        if let Some(c) = st.cancel.take() {
+            c.cancel();
+        }
+        st.status.running = false;
+        st.status.registered_peers = 0;
+    }
+    get_embedded_relay_status_json()
+}
+
+pub fn get_embedded_relay_status_json() -> String {
+    embedded_relay_slot()
+        .lock()
+        .ok()
+        .and_then(|st| serde_json::to_string(&st.status).ok())
+        .unwrap_or_else(|| "{}".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1831,6 +2042,62 @@ mod tests {
             };
             assert_eq!(matched_addr, wan_addr);
             assert!(!used_relay);
+            cancel.cancel();
+        });
+    }
+
+    #[test]
+    fn embedded_nm2_relay_forwards_encrypted_handshake_between_host_and_client() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let host_kp = MeshKeypair::generate();
+            let client_kp = MeshKeypair::generate();
+            let psk = [0x3Cu8; 32];
+            let cancel = CancellationToken::new();
+
+            // 1. Iniciar Relay UDP NM2 embebido en loopback
+            let relay_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let relay_addr = relay_sock.local_addr().unwrap();
+            tokio::spawn(run_embedded_nm2_relay(relay_sock, cancel.clone()));
+
+            // 2. Iniciar Host Mesh registrado en el Relay (sin conexión directa con el cliente)
+            let host_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let reg_pkt = encode_nm2_frame(&host_kp.public, &[]);
+            host_sock.send_to(&reg_pkt, relay_addr).await.unwrap();
+            tokio::spawn(run_mesh_host_with_relay(
+                host_sock,
+                host_kp.clone(),
+                psk,
+                0,
+                0,
+                Some(relay_addr),
+                cancel.clone(),
+            ));
+
+            tokio::time::sleep(Duration::from_millis(80)).await;
+
+            // 3. Cliente se conecta SOLO a través del Relay NM2 (use_nm2 = true)
+            let client_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let winner = perform_client_handshake_multi(
+                &client_sock,
+                &client_kp,
+                &host_kp.public,
+                &psk,
+                &[(relay_addr, true)],
+                &cancel,
+            )
+            .await;
+            let Some((_, matched_addr, used_relay)) = winner else {
+                panic!(
+                    "el cliente debió completar el handshake Noise IKpsk2 a través del Relay NM2"
+                );
+            };
+            assert_eq!(matched_addr, relay_addr);
+            assert!(used_relay);
             cancel.cancel();
         });
     }

@@ -506,4 +506,31 @@ object EngineLaunchPlanner {
             }
         }
     }
+
+    /**
+     * Detecta si el dispositivo ya tiene una interfaz VPN Mesh activa (Tailscale `100.x.y.z`, ZeroTier o WireGuard).
+     */
+    fun findMeshVpnIpv4(): String? {
+        return runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            var fallbackVpn: String? = null
+            for (iface in ifaces) {
+                if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase()
+                val isVpn = name.startsWith("tun") || name.startsWith("tailscale") || name.startsWith("zt") || name.startsWith("wg")
+                if (!isVpn) continue
+                for (addr in iface.inetAddresses.toList()) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        val parts = ip.split('.').mapNotNull { it.toIntOrNull() }
+                        if (parts.size == 4 && parts[0] == 100 && parts[1] in 64..127) {
+                            return@runCatching ip // Tailscale / CGNAT Mesh prioritaria
+                        }
+                        if (fallbackVpn == null) fallbackVpn = ip
+                    }
+                }
+            }
+            fallbackVpn
+        }.getOrNull()
+    }
 }

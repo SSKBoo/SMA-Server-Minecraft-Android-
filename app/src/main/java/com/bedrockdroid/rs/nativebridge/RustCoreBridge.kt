@@ -444,6 +444,33 @@ object RustCoreBridge {
         }
     }
 
+    fun startEmbeddedRelayJsonSafe(port: Int = 19151): String {
+        if (!nativeLoaded) return "{\"error\":\"JNI no disponible\"}"
+        return try {
+            startEmbeddedRelayJson(port)
+        } catch (t: Throwable) {
+            "{\"error\":\"${t.message}\"}"
+        }
+    }
+
+    fun stopEmbeddedRelayJsonSafe(): String {
+        if (!nativeLoaded) return "{}"
+        return try {
+            stopEmbeddedRelayJson()
+        } catch (_: Throwable) {
+            "{}"
+        }
+    }
+
+    fun getEmbeddedRelayStatusJsonSafe(): String {
+        if (!nativeLoaded) return "{}"
+        return try {
+            getEmbeddedRelayStatusJson()
+        } catch (_: Throwable) {
+            "{}"
+        }
+    }
+
     fun createMeshInviteSafe(directAddr: String, relayUrl: String = "", roomId: String = "bedrockdroid"): String {
         if (!nativeLoaded) return "ERR:JNI no disponible"
         return try {
@@ -550,6 +577,15 @@ object RustCoreBridge {
 
     @JvmStatic
     external fun getMeshStatusJson(): String
+
+    @JvmStatic
+    external fun startEmbeddedRelayJson(port: Int): String
+
+    @JvmStatic
+    external fun stopEmbeddedRelayJson(): String
+
+    @JvmStatic
+    external fun getEmbeddedRelayStatusJson(): String
 
     @JvmStatic
     external fun createMeshInvite(directAddr: String, relayUrl: String, roomId: String): String

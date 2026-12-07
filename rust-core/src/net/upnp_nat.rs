@@ -175,6 +175,115 @@ fn query_igd_external_ip(location_url: &str, expected_ip: std::net::IpAddr) -> O
     }
 }
 
+fn extract_wanip_control_url(xml: &str) -> Option<String> {
+    let svc_idx = xml.find("WANIPConnection:1")?;
+    let tail = &xml[svc_idx..];
+    let start_tag = "<controlURL>";
+    let end_tag = "</controlURL>";
+    let s = tail.find(start_tag)? + start_tag.len();
+    let e = tail[s..].find(end_tag)?;
+    let url = tail[s..s + e].trim();
+    if url.is_empty() {
+        None
+    } else if url.starts_with('/') {
+        Some(url.to_string())
+    } else {
+        Some(format!("/{}", url))
+    }
+}
+
+fn fetch_control_url(addr: SocketAddr, host_port: &str, path: &str) -> String {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else {
+        return "/ctl/IPConn".to_string();
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let req_path = if path.is_empty() { "/" } else { path };
+    let req = format!(
+        "GET {} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        req_path, host_port
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return "/ctl/IPConn".to_string();
+    }
+    let mut resp = String::new();
+    let _ = stream.take(64 * 1024).read_to_string(&mut resp);
+    extract_wanip_control_url(&resp).unwrap_or_else(|| "/ctl/IPConn".to_string())
+}
+
+/// Abre un puerto UDP en el router doméstico vía UPnP IGD `AddPortMapping` (sin root, best-effort).
+pub fn add_udp_port_mapping(port: u16, description: &str) -> Result<String, String> {
+    let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))
+        .map_err(|e| format!("upnp bind: {}", e))?;
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(800)));
+    let payload = b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
+    let target = SocketAddrV4::new(Ipv4Addr::new(239, 255, 255, 250), 1900);
+    sock.send_to(payload, target)
+        .map_err(|e| format!("upnp ssdp send: {}", e))?;
+
+    let mut buf = [0u8; 2048];
+    let (n, src) = sock
+        .recv_from(&mut buf)
+        .map_err(|_| "no_igd_gateway".to_string())?;
+    let text = String::from_utf8_lossy(&buf[..n]);
+    let location = parse_ssdp_location(&text).ok_or_else(|| "no_ssdp_location".to_string())?;
+    let without_scheme = location
+        .strip_prefix("http://")
+        .ok_or_else(|| "unsupported_igd_scheme".to_string())?;
+    let (host_port, desc_path) = match without_scheme.split_once('/') {
+        Some((hp, p)) => (hp, format!("/{}", p)),
+        None => (without_scheme, "/".to_string()),
+    };
+    let addr: SocketAddr = host_port
+        .parse()
+        .map_err(|_| "invalid_igd_addr".to_string())?;
+    if addr.ip() != src.ip() || !is_rfc1918(addr.ip()) {
+        return Err("igd_ip_mismatch".to_string());
+    }
+
+    // Descubrir nuestra IP LAN hacia el gateway
+    let probe_udp = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))
+        .map_err(|e| format!("lan probe bind: {}", e))?;
+    probe_udp
+        .connect(addr)
+        .map_err(|e| format!("lan probe connect: {}", e))?;
+    let local_ip = probe_udp
+        .local_addr()
+        .map_err(|e| format!("lan local_addr: {}", e))?
+        .ip()
+        .to_string();
+
+    let ctrl_url = fetch_control_url(addr, host_port, &desc_path);
+    let clean_desc: String = description
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ' || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    let soap_body = format!(
+        "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:AddPortMapping xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\"><NewRemoteHost></NewRemoteHost><NewExternalPort>{}</NewExternalPort><NewProtocol>UDP</NewProtocol><NewInternalPort>{}</NewInternalPort><NewInternalClient>{}</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>{}</NewPortMappingDescription><NewLeaseDuration>3600</NewLeaseDuration></u:AddPortMapping></s:Body></s:Envelope>",
+        port, port, local_ip, clean_desc
+    );
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(600))
+        .map_err(|e| format!("igd connect: {}", e))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let req = format!(
+        "POST {} HTTP/1.0\r\nHost: {}\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPACTION: \"urn:schemas-upnp-org:service:WANIPConnection:1#AddPortMapping\"\r\nContent-Length: {}\r\n\r\n{}",
+        ctrl_url,
+        host_port,
+        soap_body.len(),
+        soap_body
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("igd write: {}", e))?;
+    let mut resp = String::new();
+    let _ = stream.take(32 * 1024).read_to_string(&mut resp);
+    if resp.contains("200 OK") || resp.contains("AddPortMappingResponse") {
+        Ok(format!("UDP {} -> {}:{} mapped", port, local_ip, port))
+    } else {
+        Err("igd_add_port_mapping_rejected".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +293,14 @@ mod tests {
         assert!(is_cgnat_ipv4(Ipv4Addr::new(100, 64, 12, 5)));
         assert!(is_cgnat_ipv4(Ipv4Addr::new(100, 127, 255, 1)));
         assert!(!is_cgnat_ipv4(Ipv4Addr::new(192, 168, 1, 10)));
+    }
+
+    #[test]
+    fn extracts_wanip_control_url_from_igd_xml() {
+        let xml = "<service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>/upnp/control/WANIPConn1</controlURL></service>";
+        assert_eq!(
+            extract_wanip_control_url(xml).as_deref(),
+            Some("/upnp/control/WANIPConn1")
+        );
     }
 }

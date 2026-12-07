@@ -131,6 +131,7 @@ fun PanelScreen(
     var statusMsg by remember { mutableStateOf("") }
     var statusIsError by remember { mutableStateOf(false) }
     var meshStatusRaw by remember { mutableStateOf("{}") }
+    var relayStatusRaw by remember { mutableStateOf("{}") }
     var meshInviteInput by remember { mutableStateOf("") }
     var revealedInvite by remember { mutableStateOf("") }
 
@@ -159,11 +160,16 @@ fun PanelScreen(
     LaunchedEffect(Unit) {
         refreshLists()
         while (true) {
-            val (mRaw, meshRaw) = withContext(Dispatchers.IO) {
-                RustCoreBridge.pollServerMetricsJsonSafe() to RustCoreBridge.getMeshStatusJsonSafe()
+            val (mRaw, meshRaw, relRaw) = withContext(Dispatchers.IO) {
+                Triple(
+                    RustCoreBridge.pollServerMetricsJsonSafe(),
+                    RustCoreBridge.getMeshStatusJsonSafe(),
+                    RustCoreBridge.getEmbeddedRelayStatusJsonSafe()
+                )
             }
             metrics = parseMetrics(mRaw)
             meshStatusRaw = meshRaw
+            relayStatusRaw = relRaw
             delay(1000L)
         }
     }
@@ -425,19 +431,31 @@ fun PanelScreen(
         val meshPeers = meshObj?.optInt("connected_peers", 0) ?: 0
         val meshPub = meshObj?.optString("public_key_b64", "") ?: ""
         val meshPublicWan = meshObj?.optString("public_addr", "") ?: ""
+        val meshUpnpMapped = meshObj?.optBoolean("upnp_mapped", false) ?: false
+        val vpnIpDetected = remember(meshRole) {
+            com.bedrockdroid.rs.engine.EngineLaunchPlanner.findMeshVpnIpv4()
+        }
         var meshRelayInput by remember { mutableStateOf("") }
 
         Card(shape = RoundedCornerShape(12.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Túnel Mesh (Noise IKpsk2)", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Rol: $meshRole | Ruta: $meshRoute | RTT: ${meshRtt}ms | Peers: $meshPeers",
+                    "Rol: $meshRole | Ruta: $meshRoute | RTT: ${meshRtt}ms | Peers: $meshPeers | UPnP: ${if (meshUpnpMapped) "OK" else "—"}",
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp
                 )
                 if (meshPublicWan.isNotEmpty()) {
                     Text(
                         "WAN STUN: $meshPublicWan (incluida automáticamente en la invitación)",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (!vpnIpDetected.isNullOrBlank()) {
+                    Text(
+                        "VPN Mesh detectada (Tailscale/ZeroTier): $vpnIpDetected",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary
@@ -461,16 +479,14 @@ fun PanelScreen(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val onOffClick = {
+                    val onOffClick: () -> Unit = {
                         meshError = ""
                         meshNotice = ""
-                        withStepUpAuth("Cambiar túnel Mesh a Local (Off)") {
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    RustCoreBridge.setMeshRoleJsonSafe("{\"role\":\"off\"}")
-                                }
-                                applyMeshResult(res)
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                RustCoreBridge.setMeshRoleJsonSafe("{\"role\":\"off\"}")
                             }
+                            applyMeshResult(res)
                         }
                     }
                     if (meshRole == "off") {
@@ -479,25 +495,23 @@ fun PanelScreen(
                         OutlinedButton(onClick = onOffClick) { Text("Local", fontSize = 12.sp) }
                     }
 
-                    val onHostClick = {
+                    val onHostClick: () -> Unit = {
                         meshError = ""
                         meshNotice = ""
-                        withStepUpAuth("Activar Host Mesh cifrado") {
-                            scope.launch {
-                                val hostCfg = JSONObject().apply {
-                                    put("role", "host")
-                                    put("mesh_port", 19150)
-                                    put("local_bedrock_port", 19132)
-                                    put("local_java_port", 25565)
-                                    if (meshRelayInput.isNotBlank()) {
-                                        put("relay_url", meshRelayInput.trim())
-                                    }
-                                }.toString()
-                                val res = withContext(Dispatchers.IO) {
-                                    RustCoreBridge.setMeshRoleJsonSafe(hostCfg)
+                        scope.launch {
+                            val hostCfg = JSONObject().apply {
+                                put("role", "host")
+                                put("mesh_port", 19150)
+                                put("local_bedrock_port", 19132)
+                                put("local_java_port", 25565)
+                                if (meshRelayInput.isNotBlank()) {
+                                    put("relay_url", meshRelayInput.trim())
                                 }
-                                applyMeshResult(res)
+                            }.toString()
+                            val res = withContext(Dispatchers.IO) {
+                                RustCoreBridge.setMeshRoleJsonSafe(hostCfg)
                             }
+                            applyMeshResult(res)
                         }
                     }
                     if (meshRole == "host") {
@@ -524,19 +538,17 @@ fun PanelScreen(
                             } else {
                                 ""
                             }
-                            withStepUpAuth("Conectar como Cliente Mesh") {
-                                scope.launch {
-                                    val cfg = JSONObject().apply {
-                                        put("role", "client")
-                                        put("local_bedrock_port", clientBedrockPort)
-                                        put("local_java_port", 25565)
-                                        put("invite_b64", normalizedInv)
-                                    }.toString()
-                                    val res = withContext(Dispatchers.IO) {
-                                        RustCoreBridge.setMeshRoleJsonSafe(cfg)
-                                    }
-                                    applyMeshResult(res)
+                            scope.launch {
+                                val cfg = JSONObject().apply {
+                                    put("role", "client")
+                                    put("local_bedrock_port", clientBedrockPort)
+                                    put("local_java_port", 25565)
+                                    put("invite_b64", normalizedInv)
+                                }.toString()
+                                val res = withContext(Dispatchers.IO) {
+                                    RustCoreBridge.setMeshRoleJsonSafe(cfg)
                                 }
+                                applyMeshResult(res)
                             }
                         }
                     }
@@ -604,8 +616,10 @@ fun PanelScreen(
                     var qrUseWan by remember { mutableStateOf(false) }
                     suspend fun generateInviteForNetwork(useWan: Boolean): String {
                         val net = ServerRuntimeState.networkReport.value
+                        val vpnCandidate = com.bedrockdroid.rs.engine.EngineLaunchPlanner.findMeshVpnIpv4()
                         val lanCandidate = net?.lanIp?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
-                        val wanCandidate = net?.publicIp?.takeIf { it.isNotBlank() }
+                        val wanCandidate = vpnCandidate
+                            ?: net?.publicIp?.takeIf { it.isNotBlank() }
                             ?: net?.igdWanIp?.takeIf { it.isNotBlank() }
                         val realIp = if (useWan) {
                             wanCandidate ?: lanCandidate ?: "127.0.0.1"
@@ -738,6 +752,72 @@ fun PanelScreen(
                 }
                 if (revealedInvite.isNotEmpty()) {
                     Text(revealedInvite, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        // Apartado Relay UDP NM2 embebido en el servidor
+        val relayObj = runCatching { JSONObject(relayStatusRaw) }.getOrNull()
+        val relayRunning = relayObj?.optBoolean("running", false) ?: false
+        val relayPort = relayObj?.optInt("port", 19151) ?: 19151
+        val relayPublicAddr = relayObj?.optString("public_addr", "") ?: ""
+        val relayUpnp = relayObj?.optBoolean("upnp_mapped", false) ?: false
+        val relayPeers = relayObj?.optInt("registered_peers", 0) ?: 0
+        val relayPkts = relayObj?.optLong("relayed_packets", 0L) ?: 0L
+        var relayError by remember { mutableStateOf("") }
+
+        Card(shape = RoundedCornerShape(12.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Relay UDP NM2 Integrado (Tipo Tailscale)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Estado: ${if (relayRunning) "ACTIVO (UDP $relayPort)" else "DETENIDO"} | UPnP: ${if (relayUpnp) "OK" else "—"} | Nodos: $relayPeers | Pkts: $relayPkts",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp
+                )
+                if (relayPublicAddr.isNotEmpty()) {
+                    Text(
+                        "Dirección pública Relay: $relayPublicAddr",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (relayError.isNotEmpty()) {
+                    Text(relayError, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    if (relayRunning) {
+                                        RustCoreBridge.stopEmbeddedRelayJsonSafe()
+                                    } else {
+                                        RustCoreBridge.startEmbeddedRelayJsonSafe(19151)
+                                    }
+                                }
+                                relayStatusRaw = res
+                                relayError = runCatching { JSONObject(res).optString("error", "") }.getOrDefault("")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (relayRunning) "Detener Relay UDP" else "Activar Relay UDP", fontSize = 12.sp)
+                    }
+                    if (relayPublicAddr.isNotEmpty()) {
+                        OutlinedButton(onClick = {
+                            meshRelayInput = relayPublicAddr
+                            scope.launch {
+                                clipboard.setClipEntry(
+                                    ClipEntry(ClipData.newPlainText("NM2Relay", relayPublicAddr))
+                                )
+                            }
+                            statusIsError = false
+                            statusMsg = "Relay $relayPublicAddr copiado y asignado al Host Mesh."
+                        }) {
+                            Text("Usar / Copiar", fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }

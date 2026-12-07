@@ -849,6 +849,48 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getM
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_startEmbeddedRelayJson(
+    env: JNIEnv,
+    _class: JClass,
+    port: jint,
+) -> jstring {
+    let p = if port <= 0 || port > 65535 {
+        19151u16
+    } else {
+        port as u16
+    };
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        mesh_tunnel::start_embedded_relay_json(p)
+    }))
+    .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_stopEmbeddedRelayJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        mesh_tunnel::stop_embedded_relay_json,
+    ))
+    .unwrap_or_else(|_| "{}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getEmbeddedRelayStatusJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        mesh_tunnel::get_embedded_relay_status_json,
+    ))
+    .unwrap_or_else(|_| "{}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_createMeshInvite(
     mut env: JNIEnv,
     _class: JClass,
