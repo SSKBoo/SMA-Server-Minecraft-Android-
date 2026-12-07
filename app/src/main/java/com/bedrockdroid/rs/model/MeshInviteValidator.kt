@@ -11,7 +11,8 @@ data class ParsedMeshInvite(
     val relayUrl: String,
     val directAddr: String,
     val roomId: String,
-    val normalizedInviteB64: String = ""
+    val normalizedInviteB64: String = "",
+    val wanAddr: String = ""
 )
 
 object MeshInviteValidator {
@@ -66,8 +67,8 @@ object MeshInviteValidator {
             ?: return Result.failure(IllegalArgumentException("Falta host_pubkey"))
         val pskRaw = extractJsonString(jsonText, "psk")
             ?: return Result.failure(IllegalArgumentException("Falta psk"))
-        val directAddr = extractJsonString(jsonText, "direct_addr")
-            ?: return Result.failure(IllegalArgumentException("Falta direct_addr"))
+        val directAddr = extractJsonString(jsonText, "direct_addr").orEmpty()
+        val wanAddr = extractJsonString(jsonText, "wan_addr").orEmpty()
         val relayUrl = extractJsonString(jsonText, "relay_url").orEmpty()
         val roomId = extractJsonString(jsonText, "room_id").orEmpty().ifBlank { "bedrockdroid-room" }
 
@@ -83,7 +84,10 @@ object MeshInviteValidator {
             return Result.failure(IllegalArgumentException("psk debe medir 32 bytes"))
         }
 
-        if (!isValidHostPort(directAddr.trim())) {
+        val hasValidDirect = directAddr.isNotBlank() && isValidHostPort(directAddr.trim())
+        val hasValidWan = wanAddr.isNotBlank() && isValidHostPort(wanAddr.trim())
+        val hasValidRelay = relayUrl.isNotBlank()
+        if (!hasValidDirect && !hasValidWan && !hasValidRelay) {
             return Result.failure(IllegalArgumentException("direct_addr inválido"))
         }
 
@@ -94,7 +98,8 @@ object MeshInviteValidator {
                 relayUrl = relayUrl.trim(),
                 directAddr = directAddr.trim(),
                 roomId = roomId,
-                normalizedInviteB64 = norm
+                normalizedInviteB64 = norm,
+                wanAddr = wanAddr.trim()
             )
         )
     }

@@ -424,6 +424,8 @@ fun PanelScreen(
         val meshRtt = meshObj?.optInt("rtt_ms", 0) ?: 0
         val meshPeers = meshObj?.optInt("connected_peers", 0) ?: 0
         val meshPub = meshObj?.optString("public_key_b64", "") ?: ""
+        val meshPublicWan = meshObj?.optString("public_addr", "") ?: ""
+        var meshRelayInput by remember { mutableStateOf("") }
 
         Card(shape = RoundedCornerShape(12.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -433,6 +435,14 @@ fun PanelScreen(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp
                 )
+                if (meshPublicWan.isNotEmpty()) {
+                    Text(
+                        "WAN STUN: $meshPublicWan (incluida automáticamente en la invitación)",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 if (meshPub.isNotEmpty()) {
                     Text("PubKey: ${meshPub.take(20)}...", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Color.Gray)
                 }
@@ -474,8 +484,17 @@ fun PanelScreen(
                         meshNotice = ""
                         withStepUpAuth("Activar Host Mesh cifrado") {
                             scope.launch {
+                                val hostCfg = JSONObject().apply {
+                                    put("role", "host")
+                                    put("mesh_port", 19150)
+                                    put("local_bedrock_port", 19132)
+                                    put("local_java_port", 25565)
+                                    if (meshRelayInput.isNotBlank()) {
+                                        put("relay_url", meshRelayInput.trim())
+                                    }
+                                }.toString()
                                 val res = withContext(Dispatchers.IO) {
-                                    RustCoreBridge.setMeshRoleJsonSafe("{\"role\":\"host\",\"mesh_port\":19150,\"local_bedrock_port\":19132,\"local_java_port\":25565}")
+                                    RustCoreBridge.setMeshRoleJsonSafe(hostCfg)
                                 }
                                 applyMeshResult(res)
                             }
@@ -573,6 +592,13 @@ fun PanelScreen(
                         Text("Pegar", fontSize = 12.sp, maxLines = 1)
                     }
                 }
+                OutlinedTextField(
+                    value = meshRelayInput,
+                    onValueChange = { meshRelayInput = it },
+                    placeholder = { Text("Relay NM2 opcional para CGNAT estricto (host:puerto)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     var showQrDialog by remember { mutableStateOf(false) }
                     var qrUseWan by remember { mutableStateOf(false) }
@@ -587,7 +613,7 @@ fun PanelScreen(
                             lanCandidate ?: wanCandidate ?: "127.0.0.1"
                         }
                         return withContext(Dispatchers.IO) {
-                            RustCoreBridge.createMeshInviteSafe("$realIp:19150")
+                            RustCoreBridge.createMeshInviteSafe("$realIp:19150", meshRelayInput.trim())
                         }
                     }
                     OutlinedButton(onClick = {

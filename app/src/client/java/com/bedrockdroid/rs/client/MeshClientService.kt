@@ -110,6 +110,11 @@ class MeshClientService : Service() {
 
         pollJob?.cancel()
         pollJob = serviceScope.launch {
+            // Liberar cualquier socket UDP/TCP previo antes de re-enlazar 19132/25565 (evita os error 98)
+            runCatching {
+                RustCoreBridge.setMeshRoleJsonSafe("{\"role\":\"off\"}")
+            }
+            delay(150L)
             runCatching {
                 val key = SecureKeyStore.loadOrCreateSecretKey(this@MeshClientService)
                 RustCoreBridge.setMeshSecretKeySafe(key)
