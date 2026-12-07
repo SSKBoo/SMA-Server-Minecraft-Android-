@@ -585,6 +585,40 @@ impl LevelDbStore {
         self.entries.remove(key).is_some()
     }
 
+    /// Escanea todas las entradas `0x31` (BlockEntities NBT) en todas las coordenadas y dimensiones.
+    pub fn iter_block_entities(&self) -> Vec<(i32, i32, i32, Vec<BdsBlockEntity>)> {
+        let mut out = Vec::new();
+        for (k, v) in &self.entries {
+            if let Some(LevelDbChunkKey::BlockEntities { cx, cz, dim }) = decode_chunk_key(k) {
+                if let Ok(list) = decode_block_entities_nbt(v) {
+                    out.push((cx, cz, dim, list));
+                }
+            }
+        }
+        out
+    }
+
+    /// Reemplaza todas las entradas `0x31` (evita resurrección de contenedores destruidos).
+    pub fn replace_all_block_entities(
+        &mut self,
+        grouped: &std::collections::HashMap<(i32, i32, i32), Vec<BdsBlockEntity>>,
+    ) {
+        self.entries.retain(|k, _| {
+            !matches!(
+                decode_chunk_key(k),
+                Some(LevelDbChunkKey::BlockEntities { .. })
+            )
+        });
+        for (&(cx, cz, dim), list) in grouped {
+            if !list.is_empty() {
+                self.put(
+                    encode_block_entities_key(cx, cz, dim),
+                    encode_block_entities_nbt(list),
+                );
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }

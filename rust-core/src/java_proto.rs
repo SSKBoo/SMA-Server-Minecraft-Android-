@@ -626,7 +626,14 @@ pub fn build_level_chunk_with_light_packet(
     write_varint(2048, &mut p);
     p.extend_from_slice(&zero_light);
     for sy in -4..=19 {
-        let sec_bl = crate::lighting::build_java_section_block_light(store, cx, cz, sy);
+        let sec_bl = if let Ok(le) =
+            crate::runtime::light_engine_for_dim(crate::dimensions::DimensionId::Overworld)
+                .try_lock()
+        {
+            le.build_java_section_block_light_cached(store, cx, cz, sy)
+        } else {
+            crate::lighting::build_java_section_block_light(store, cx, cz, sy)
+        };
         write_varint(2048, &mut p);
         p.extend_from_slice(&sec_bl);
     }
@@ -1165,7 +1172,10 @@ pub async fn handle_java_connection(
                     } else {
                         profile.java_version.as_str()
                     };
-                    let brand = format!("BedrockDroid-RS ({} {})", brand_lbl, ver_lbl);
+                    let brand = format!(
+                        "BedrockDroid-RS Java Native Beta 1.21.4 (proto {}) ({} {})",
+                        JAVA_PROTOCOL_VERSION, brand_lbl, ver_lbl
+                    );
                     if write_half
                         .write_all(&build_brand_custom_payload_packet(&brand))
                         .await

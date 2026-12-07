@@ -829,7 +829,7 @@ pub fn save_world_bundle(
     Ok(())
 }
 
-/// Carga contenedores desde LevelDB `0x31` BlockEntity NBT si existen, con fallback transparente a `containers.json`.
+/// Carga contenedores desde LevelDB `0x31` BlockEntity NBT (todas las dimensiones y tipos) con fallback a `containers.json`.
 pub fn load_containers_with_leveldb_fallback(
     world_dir: &Path,
     ldb: Option<&crate::leveldb_store::LevelDbStore>,
@@ -837,27 +837,15 @@ pub fn load_containers_with_leveldb_fallback(
 ) -> usize {
     let mut loaded = 0usize;
     if let Some(store) = ldb {
-        for cx in -32..=32 {
-            for cz in -32..=32 {
-                let key = crate::leveldb_store::encode_block_entities_key(cx, cz, 0);
-                if let Some(raw) = store.get(&key) {
-                    if let Ok(list) = crate::leveldb_store::decode_block_entities_nbt(raw) {
-                        for be in list {
-                            if be.id.eq_ignore_ascii_case("Chest") {
-                                let slots = containers.chest_mut((be.x, be.y, be.z));
-                                for (slot_idx, net_id, count) in be.items {
-                                    if usize::from(slot_idx) < slots.len() && count > 0 {
-                                        slots[usize::from(slot_idx)] = crate::inventory::InvSlot {
-                                            network_id: net_id,
-                                            count,
-                                            ..Default::default()
-                                        };
-                                    }
-                                }
-                                loaded += 1;
-                            }
-                        }
-                    }
+        for (_cx, _cz, dim_i32, list) in store.iter_block_entities() {
+            let dim = match dim_i32 {
+                1 => crate::dimensions::DimensionId::Nether,
+                2 => crate::dimensions::DimensionId::TheEnd,
+                _ => crate::dimensions::DimensionId::Overworld,
+            };
+            for be in &list {
+                if containers.import_leveldb_block_entity(dim, be) {
+                    loaded += 1;
                 }
             }
         }
@@ -866,6 +854,17 @@ pub fn load_containers_with_leveldb_fallback(
         containers.load_from_world_dir(world_dir);
     }
     loaded
+}
+
+/// Serializa todos los contenedores (Overworld, Nether, TheEnd) como registros `0x31` BlockEntity NBT en LevelDB.
+pub fn save_containers_to_leveldb(
+    ldb: &mut crate::leveldb_store::LevelDbStore,
+    containers: &ContainerStore,
+) -> usize {
+    let grouped = containers.export_leveldb_block_entities();
+    let count: usize = grouped.values().map(Vec::len).sum();
+    ldb.replace_all_block_entities(&grouped);
+    count
 }
 
 #[cfg(test)]
@@ -1041,5 +1040,126 @@ mod tests {
         assert_eq!(inv2.offhand.stack_network_id, 42);
 
         let _ = std::fs::remove_dir_all(&tmp_base);
+    }
+
+    #[test]
+    fn leveldb_containers_multi_dim_far_coords_and_fallback_roundtrip() {
+        use crate::dimensions::DimensionId;
+        use crate::inventory::InvSlot;
+        use crate::leveldb_store::LevelDbStore;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "bedrockdroid_fase4_ldb_containers_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let db_dir = tmp.join("db");
+
+        let slot = |net_id: i32, count: u16| InvSlot {
+            network_id: net_id,
+            count,
+            ..Default::default()
+        };
+
+        let mut src = ContainerStore::new();
+        src.chest_mut_in_dim(DimensionId::Overworld, (1024, 65, -2048))[2] = slot(306, 7);
+        src.barrel_mut_in_dim(DimensionId::Nether, (-500, 70, 800))[0] = slot(49, 12);
+        src.shulker_mut_in_dim(DimensionId::TheEnd, (300, 66, 300))[5] = slot(264, 3);
+        src.hopper_mut_in_dim(DimensionId::Overworld, (10, 64, 10))[1] = slot(263, 16);
+        src.dispenser_mut_in_dim(DimensionId::Overworld, (12, 64, 10))[4] = slot(262, 32);
+        src.crafter_mut_in_dim(DimensionId::Overworld, (14, 64, 10))[8] = slot(5, 9);
+        src.furnace_mut_in_dim(DimensionId::Overworld, (16, 64, 10))
+            .slots[2] = slot(266, 4);
+
+        {
+            let mut ldb = LevelDbStore::open(&db_dir).expect("open db");
+            let saved = save_containers_to_leveldb(&mut ldb, &src);
+            assert_eq!(saved, 7);
+            ldb.flush().expect("flush db");
+        }
+
+        // Reabrir desde disco y restaurar todas las dimensiones y coordenadas lejanas (> 512 bloques).
+        let reopened = LevelDbStore::open(&db_dir).expect("reopen db");
+        let mut dst = ContainerStore::new();
+        let loaded = load_containers_with_leveldb_fallback(&tmp, Some(&reopened), &mut dst);
+        assert_eq!(loaded, 7);
+        assert_eq!(
+            dst.chest_in_dim(DimensionId::Overworld, (1024, 65, -2048))
+                .expect("ow chest")[2]
+                .count,
+            7
+        );
+        assert_eq!(
+            dst.barrel_in_dim(DimensionId::Nether, (-500, 70, 800))
+                .expect("nether barrel")[0]
+                .network_id,
+            49
+        );
+        assert_eq!(
+            dst.shulker_in_dim(DimensionId::TheEnd, (300, 66, 300))
+                .expect("end shulker")[5]
+                .network_id,
+            264
+        );
+        assert_eq!(
+            dst.hopper_in_dim(DimensionId::Overworld, (10, 64, 10))
+                .expect("hopper")[1]
+                .count,
+            16
+        );
+        assert_eq!(
+            dst.dispenser_in_dim(DimensionId::Overworld, (12, 64, 10))
+                .expect("dispenser")[4]
+                .count,
+            32
+        );
+        assert_eq!(
+            dst.crafter_in_dim(DimensionId::Overworld, (14, 64, 10))
+                .expect("crafter")[8]
+                .count,
+            9
+        );
+        assert_eq!(
+            dst.furnace_in_dim(DimensionId::Overworld, (16, 64, 10))
+                .expect("furnace")
+                .slots[2]
+                .count,
+            4
+        );
+
+        // Al eliminar un contenedor y re-guardar, su 0x31 no resucita.
+        let _ = dst.take_all_items_at_in_dim(DimensionId::Nether, (-500, 70, 800));
+        {
+            let mut ldb2 = LevelDbStore::open(&db_dir).expect("reopen db2");
+            let saved2 = save_containers_to_leveldb(&mut ldb2, &dst);
+            assert_eq!(saved2, 6);
+            ldb2.flush().expect("flush db2");
+        }
+        let reopened2 = LevelDbStore::open(&db_dir).expect("reopen db3");
+        let mut dst2 = ContainerStore::new();
+        assert_eq!(
+            load_containers_with_leveldb_fallback(&tmp, Some(&reopened2), &mut dst2),
+            6
+        );
+        assert!(dst2
+            .barrel_in_dim(DimensionId::Nether, (-500, 70, 800))
+            .is_none());
+
+        // Fallback transparente a containers.json cuando LevelDB no tiene 0x31.
+        src.save_to_world_dir(&tmp).expect("save containers.json");
+        let empty_ldb = LevelDbStore::in_memory();
+        let mut fb = ContainerStore::new();
+        assert_eq!(
+            load_containers_with_leveldb_fallback(&tmp, Some(&empty_ldb), &mut fb),
+            0
+        );
+        assert_eq!(
+            fb.chest_in_dim(DimensionId::Overworld, (1024, 65, -2048))
+                .expect("json fallback chest")[2]
+                .count,
+            7
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

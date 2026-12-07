@@ -1,6 +1,6 @@
 use crate::redstone::{block_state_hash_nbtx_props, NbtProp};
 use crate::world::ChunkStore;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 pub const MAX_LIGHT_LEVEL: u8 = 15;
@@ -43,6 +43,8 @@ fn vanilla_light_tables() -> &'static VanillaLightTables {
             ("minecraft:end_rod", 14),
             ("minecraft:jack_o_lantern", 15),
             ("minecraft:lit_pumpkin", 15),
+            ("minecraft:crying_obsidian", 10),
+            ("minecraft:sea_pickle", 6),
             ("minecraft:magma", 3),
             ("minecraft:amethyst_cluster", 5),
         ] {
@@ -143,6 +145,7 @@ impl LightEmitters {
 pub struct SubChunkLightMap {
     pub block_light: [u8; 4096],
     pub sky_light: [u8; 4096],
+    pub block_initialized: bool,
 }
 
 impl Default for SubChunkLightMap {
@@ -150,6 +153,7 @@ impl Default for SubChunkLightMap {
         Self {
             block_light: [0u8; 4096],
             sky_light: [0u8; 4096],
+            block_initialized: false,
         }
     }
 }
@@ -166,6 +170,7 @@ impl SubChunkLightMap {
 
     pub fn set_block(&mut self, lx: usize, ly: usize, lz: usize, lvl: u8) {
         self.block_light[Self::idx(lx, ly, lz)] = lvl.min(MAX_LIGHT_LEVEL);
+        self.block_initialized = true;
     }
 
     pub fn get_sky(&self, lx: usize, ly: usize, lz: usize) -> u8 {
@@ -177,16 +182,172 @@ impl SubChunkLightMap {
     }
 }
 
-/// Motor de iluminación incremental cacheada por subchunk.
+/// Motor de iluminación incremental cacheada por subchunk (con límite RAM).
 #[derive(Debug, Default)]
 pub struct LightEngine {
     pub subchunks: HashMap<(i32, i32, i32), SubChunkLightMap>,
+    pub sky_columns: HashSet<(i32, i32)>,
     pub emitters: LightEmitters,
 }
 
 impl LightEngine {
+    pub const DEFAULT_SUBCHUNK_CAP: usize = 4096;
+
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.subchunks.clear();
+        self.sky_columns.clear();
+    }
+
+    pub fn evict_if_over_cap(&mut self, max_subchunks: usize) {
+        if max_subchunks == 0 {
+            self.clear();
+            return;
+        }
+        while self.subchunks.len() > max_subchunks {
+            if let Some(&key) = self.subchunks.keys().next() {
+                self.subchunks.remove(&key);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn get_sky_light(&self, pos: (i32, i32, i32)) -> Option<u8> {
+        if !self.sky_columns.contains(&(pos.0, pos.2)) {
+            return None;
+        }
+        let (sc, (lx, ly, lz)) = Self::split_coords(pos);
+        self.subchunks.get(&sc).map(|m| m.get_sky(lx, ly, lz))
+    }
+
+    /// Recalcula incrementalmente la columna de `sky_light` en `(x, z)` de `y = 319` hasta `-64`.
+    pub fn update_sky_column(&mut self, store: &ChunkStore, x: i32, z: i32) {
+        let mut sky = MAX_LIGHT_LEVEL;
+        let lx = x.rem_euclid(16) as usize;
+        let lz = z.rem_euclid(16) as usize;
+        let cx = x.div_euclid(16);
+        let cz = z.div_euclid(16);
+
+        for sy in (-4..=19).rev() {
+            let sub_entry = self.subchunks.entry((cx, sy, cz)).or_default();
+            let base_y = sy * 16;
+            for ly in (0..16).rev() {
+                let wy = base_y + ly;
+                let bid = store.get_block(x, wy, z);
+                let opacity = self.emitters.light_opacity(store, bid);
+                if opacity > 1 {
+                    if opacity >= MAX_LIGHT_LEVEL {
+                        sky = 0;
+                    } else {
+                        sky = sky.saturating_sub(opacity);
+                    }
+                }
+                sub_entry.set_sky(lx, ly as usize, lz, sky);
+            }
+        }
+        self.sky_columns.insert((x, z));
+        self.evict_if_over_cap(Self::DEFAULT_SUBCHUNK_CAP);
+    }
+
+    /// Actualización incremental ante cambio de bloque conocido `(prev_id -> new_id)`.
+    pub fn on_block_changed(
+        &mut self,
+        store: &ChunkStore,
+        pos: (i32, i32, i32),
+        prev_id: u32,
+        new_id: u32,
+    ) {
+        let prev_em = self.emitters.emission_level(prev_id);
+        let new_em = self.emitters.emission_level(new_id);
+        let prev_op = self.emitters.light_opacity(store, prev_id);
+        let new_op = self.emitters.light_opacity(store, new_id);
+
+        if (prev_em > 0 && new_em < prev_em) || (new_op > prev_op && self.get_block_light(pos) > 0)
+        {
+            self.on_block_light_removed(store, pos);
+        }
+
+        if new_em > 0 {
+            self.on_block_light_added(store, pos, new_em);
+        } else if new_op < prev_op {
+            let mut q = VecDeque::new();
+            for (ox, oy, oz) in [
+                (1, 0, 0),
+                (-1, 0, 0),
+                (0, 1, 0),
+                (0, -1, 0),
+                (0, 0, 1),
+                (0, 0, -1),
+            ] {
+                let nb = (pos.0 + ox, pos.1 + oy, pos.2 + oz);
+                let nl = self.get_block_light(nb);
+                if nl > 1 {
+                    q.push_back((nb, nl));
+                }
+            }
+            if !q.is_empty() {
+                self.propagate_block_queue(store, &mut q);
+            }
+        }
+
+        if prev_op != new_op {
+            self.update_sky_column(store, pos.0, pos.2);
+        }
+        self.evict_if_over_cap(Self::DEFAULT_SUBCHUNK_CAP);
+    }
+
+    /// Actualización incremental tras mutación ya escrita en `store` (por ejemplo updates de redstone).
+    pub fn on_post_set_block_changed(
+        &mut self,
+        store: &ChunkStore,
+        pos: (i32, i32, i32),
+        new_id: u32,
+    ) {
+        let new_em = self.emitters.emission_level(new_id);
+        if new_em > 0 {
+            self.on_block_light_added(store, pos, new_em);
+        } else {
+            self.on_block_light_removed(store, pos);
+        }
+        self.update_sky_column(store, pos.0, pos.2);
+        self.evict_if_over_cap(Self::DEFAULT_SUBCHUNK_CAP);
+    }
+
+    /// Nibble array Java (2048 bytes) para `block_light` usando la caché si la subchunk fue actualizada.
+    pub fn build_java_section_block_light_cached(
+        &self,
+        store: &ChunkStore,
+        cx: i32,
+        cz: i32,
+        section_y: i32,
+    ) -> [u8; 2048] {
+        if let Some(sub) = self.subchunks.get(&(cx, section_y, cz)) {
+            if sub.block_initialized {
+                let mut arr = [0u8; 2048];
+                for ly in 0..16usize {
+                    for lz in 0..16usize {
+                        for lx in 0..16usize {
+                            let bl = sub.get_block(lx, ly, lz);
+                            if bl > 0 {
+                                let idx = (ly * 16 + lz) * 16 + lx;
+                                let byte_idx = idx >> 1;
+                                if (idx & 1) == 0 {
+                                    arr[byte_idx] |= bl & 0x0f;
+                                } else {
+                                    arr[byte_idx] |= (bl & 0x0f) << 4;
+                                }
+                            }
+                        }
+                    }
+                }
+                return arr;
+            }
+        }
+        build_java_section_block_light(store, cx, cz, section_y)
     }
 
     #[inline]
@@ -640,5 +801,49 @@ mod tests {
         // Agua atenúa 2 (15 -> 13) y hojas atenúan 2 (13 -> 11)
         assert_eq!(engine.get_block_light((1, 64, 0)), 13);
         assert_eq!(engine.get_block_light((2, 64, 0)), 11);
+    }
+
+    #[test]
+    fn on_block_changed_sky_cap_and_cached_java_section_work() {
+        let mut store = ChunkStore::flat_for_test(0, 1, 2);
+        let mut engine = LightEngine::new();
+        let torch = block_state_hash_nbtx_props("minecraft:torch", &[]);
+
+        // Colocar antorcha incrementalmente y comprobar caché Java 2048B.
+        store.set_block(2, 64, 3, torch);
+        engine.on_block_changed(&store, (2, 64, 3), 0, torch);
+        assert_eq!(engine.get_block_light((2, 64, 3)), 14);
+        assert_eq!(engine.get_block_light((4, 64, 3)), 12);
+        let cached = engine.build_java_section_block_light_cached(&store, 0, 0, 4);
+        let idx = 3 * 16 + 2; // ly=0, lz=3, lx=2 (64 % 16 == 0)
+        let nib = if (idx & 1) == 0 {
+            cached[idx >> 1] & 0x0f
+        } else {
+            (cached[idx >> 1] >> 4) & 0x0f
+        };
+        assert_eq!(nib, 14);
+
+        // Colocar techo opaco en y=70 oscurece sky_light debajo; quitarlo restaura 15.
+        store.set_block(2, 70, 3, 1);
+        engine.on_block_changed(&store, (2, 70, 3), 0, 1);
+        assert_eq!(engine.get_sky_light((2, 65, 3)), Some(0));
+        assert_eq!(engine.get_sky_light((2, 71, 3)), Some(15));
+
+        store.set_block(2, 70, 3, 0);
+        engine.on_block_changed(&store, (2, 70, 3), 1, 0);
+        assert_eq!(engine.get_sky_light((2, 65, 3)), Some(15));
+
+        // Quitar antorcha limpia block_light.
+        store.set_block(2, 64, 3, 0);
+        engine.on_block_changed(&store, (2, 64, 3), torch, 0);
+        assert_eq!(engine.get_block_light((2, 64, 3)), 0);
+        assert_eq!(engine.get_block_light((4, 64, 3)), 0);
+
+        // Cap de evicción acota subchunks en RAM.
+        for sc_x in 0..8 {
+            engine.set_block_light((sc_x * 16, 64, 0), 10);
+        }
+        engine.evict_if_over_cap(4);
+        assert!(engine.subchunks.len() <= 4);
     }
 }

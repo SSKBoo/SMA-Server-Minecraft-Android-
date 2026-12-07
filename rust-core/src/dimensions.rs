@@ -34,6 +34,18 @@ pub enum NetherBiome {
     BasaltDeltas,
 }
 
+impl NetherBiome {
+    pub fn bedrock_id(self) -> i32 {
+        match self {
+            Self::NetherWastes => 8,
+            Self::SoulSandValley => 178,
+            Self::CrimsonForest => 179,
+            Self::WarpedForest => 180,
+            Self::BasaltDeltas => 181,
+        }
+    }
+}
+
 /// Clasifica un bioma del Nether de forma determinista por temperatura y humedad.
 pub fn nether_biome_at(seed: i64, x: i32, z: i32) -> NetherBiome {
     let h_temp = ((seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -121,8 +133,8 @@ impl WorldGenerator for NetherGenerator {
         Box::new(self.clone())
     }
 
-    fn column_biome(&self, _x: i32, _z: i32) -> i32 {
-        8
+    fn column_biome(&self, x: i32, z: i32) -> i32 {
+        nether_biome_at(self.seed, x, z).bedrock_id()
     }
 }
 

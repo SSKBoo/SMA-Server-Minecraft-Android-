@@ -1,4 +1,4 @@
-use crate::redstone::block_state_hash_nbtx_props;
+use crate::redstone::{block_state_hash_nbtx_props, NbtProp};
 use crate::world::ChunkStore;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -84,19 +84,43 @@ pub fn block_collision_boxes(block_name: &str, meta_or_state: u32) -> Vec<BlockA
             | "torch"
             | "soul_torch"
             | "redstone_torch"
+            | "unlit_redstone_torch"
             | "redstone_wire"
             | "ladder"
             | "vine"
             | "lever"
             | "stone_button"
             | "oak_button"
+            | "wooden_button"
+            | "stone_pressure_plate"
+            | "wooden_pressure_plate"
+            | "oak_pressure_plate"
+            | "light_weighted_pressure_plate"
+            | "heavy_weighted_pressure_plate"
+            | "rail"
+            | "golden_rail"
+            | "detector_rail"
+            | "activator_rail"
+            | "wheat"
+            | "carrots"
+            | "potatoes"
+            | "beetroot"
+            | "nether_wart"
+            | "tripwire_hook"
+            | "trip_wire"
             | "seagrass"
             | "kelp"
     ) {
         return Vec::new();
     }
 
-    if name.ends_with("_slab") {
+    if name.ends_with("_slab")
+        || name == "stone_block_slab"
+        || name == "stone_block_slab2"
+        || name == "stone_block_slab3"
+        || name == "stone_block_slab4"
+        || name == "wooden_slab"
+    {
         return if (meta_or_state & 1) == 1 {
             vec![BlockAabb::new(0.0, 0.5, 0.0, 1.0, 1.0, 1.0)]
         } else {
@@ -121,11 +145,15 @@ pub fn block_collision_boxes(block_name: &str, meta_or_state: u32) -> Vec<BlockA
         return vec![base, step];
     }
 
-    if (name.ends_with("_fence") && !name.contains("gate")) || name.ends_with("_wall") {
+    if (name.ends_with("_fence") && !name.contains("gate"))
+        || name.ends_with("_wall")
+        || name == "iron_bars"
+        || name == "glass_pane"
+    {
         return vec![BlockAabb::new(0.125, 0.0, 0.125, 0.875, 1.5, 0.875)];
     }
 
-    if name.ends_with("_trapdoor") {
+    if name == "trapdoor" || name.ends_with("_trapdoor") {
         let open = (meta_or_state & 4) != 0;
         if !open {
             let top = (meta_or_state & 2) != 0;
@@ -143,7 +171,15 @@ pub fn block_collision_boxes(block_name: &str, meta_or_state: u32) -> Vec<BlockA
         };
     }
 
-    if name.ends_with("_carpet") {
+    if name == "wooden_door" || name.ends_with("_door") {
+        let open = (meta_or_state & 4) != 0;
+        if open {
+            return Vec::new();
+        }
+        return vec![BlockAabb::new(0.0, 0.0, 0.0, 1.0, 1.0, 0.1875)];
+    }
+
+    if name == "carpet" || name == "moss_carpet" || name.ends_with("_carpet") {
         return vec![BlockAabb::new(0.0, 0.0, 0.0, 1.0, 0.0625, 1.0)];
     }
 
@@ -159,8 +195,42 @@ pub fn block_collision_boxes(block_name: &str, meta_or_state: u32) -> Vec<BlockA
         )];
     }
 
-    if name == "bed" || name.ends_with("_bed") {
+    if name == "bed" || name.ends_with("_bed") || name == "stonecutter_block" {
         return vec![BlockAabb::new(0.0, 0.0, 0.0, 1.0, 0.5625, 1.0)];
+    }
+
+    if matches!(name.as_str(), "soul_sand" | "lectern" | "brewing_stand") {
+        return vec![BlockAabb::new(0.0, 0.0, 0.0, 1.0, 0.875, 1.0)];
+    }
+    if matches!(name.as_str(), "farmland" | "dirt_path") {
+        return vec![BlockAabb::new(0.0, 0.0, 0.0, 1.0, 0.9375, 1.0)];
+    }
+    if matches!(name.as_str(), "chest" | "trapped_chest" | "ender_chest") {
+        return vec![BlockAabb::new(0.0625, 0.0, 0.0625, 0.9375, 0.875, 0.9375)];
+    }
+    if name == "enchanting_table" {
+        return vec![BlockAabb::new(0.0, 0.0, 0.0, 1.0, 0.75, 1.0)];
+    }
+    if matches!(
+        name.as_str(),
+        "daylight_detector" | "daylight_detector_inverted"
+    ) {
+        return vec![BlockAabb::new(0.0, 0.0, 0.0, 1.0, 0.375, 1.0)];
+    }
+    if matches!(
+        name.as_str(),
+        "unpowered_repeater" | "powered_repeater" | "unpowered_comparator" | "powered_comparator"
+    ) {
+        return vec![BlockAabb::new(0.0, 0.0, 0.0, 1.0, 0.125, 1.0)];
+    }
+    if name == "anvil" {
+        return vec![BlockAabb::new(0.125, 0.0, 0.0, 0.875, 1.0, 1.0)];
+    }
+    if matches!(name.as_str(), "campfire" | "soul_campfire") {
+        return vec![BlockAabb::new(0.0, 0.0, 0.0, 1.0, 0.4375, 1.0)];
+    }
+    if name == "cake" {
+        return vec![BlockAabb::new(0.0625, 0.0, 0.0625, 0.9375, 0.5, 0.9375)];
     }
 
     vec![BlockAabb::new(0.0, 0.0, 0.0, 1.0, 1.0, 1.0)]
@@ -199,6 +269,8 @@ fn partial_aabb_cache() -> &'static PartialAabbCache {
         let mut boxes = HashMap::new();
         for name in [
             "minecraft:air",
+            "minecraft:cave_air",
+            "minecraft:void_air",
             "minecraft:water",
             "minecraft:flowing_water",
             "minecraft:lava",
@@ -206,6 +278,7 @@ fn partial_aabb_cache() -> &'static PartialAabbCache {
             "minecraft:torch",
             "minecraft:soul_torch",
             "minecraft:redstone_torch",
+            "minecraft:unlit_redstone_torch",
             "minecraft:redstone_wire",
             "minecraft:ladder",
             "minecraft:vine",
@@ -213,44 +286,255 @@ fn partial_aabb_cache() -> &'static PartialAabbCache {
             "minecraft:dandelion",
             "minecraft:short_grass",
             "minecraft:tallgrass",
+            "minecraft:lever",
+            "minecraft:stone_button",
+            "minecraft:wooden_button",
+            "minecraft:oak_button",
+            "minecraft:stone_pressure_plate",
+            "minecraft:wooden_pressure_plate",
+            "minecraft:oak_pressure_plate",
+            "minecraft:light_weighted_pressure_plate",
+            "minecraft:heavy_weighted_pressure_plate",
+            "minecraft:rail",
+            "minecraft:golden_rail",
+            "minecraft:detector_rail",
+            "minecraft:activator_rail",
+            "minecraft:wheat",
+            "minecraft:carrots",
+            "minecraft:potatoes",
+            "minecraft:beetroot",
+            "minecraft:nether_wart",
+            "minecraft:tripwire_hook",
+            "minecraft:trip_wire",
+            "minecraft:seagrass",
+            "minecraft:kelp",
         ] {
             boxes.insert(block_state_hash_nbtx_props(name, &[]), Vec::new());
         }
+        for crop in [
+            "minecraft:wheat",
+            "minecraft:carrots",
+            "minecraft:potatoes",
+            "minecraft:beetroot",
+        ] {
+            for age in 0..=7i32 {
+                boxes.insert(
+                    block_state_hash_nbtx_props(crop, &[NbtProp::Int("growth", age)]),
+                    Vec::new(),
+                );
+            }
+        }
         for slab in [
             "minecraft:stone_slab",
+            "minecraft:stone_block_slab",
+            "minecraft:stone_block_slab2",
+            "minecraft:stone_block_slab3",
+            "minecraft:stone_block_slab4",
+            "minecraft:wooden_slab",
             "minecraft:oak_slab",
+            "minecraft:spruce_slab",
+            "minecraft:birch_slab",
+            "minecraft:jungle_slab",
+            "minecraft:acacia_slab",
+            "minecraft:dark_oak_slab",
             "minecraft:cobblestone_slab",
+            "minecraft:stone_brick_slab",
+            "minecraft:brick_slab",
+            "minecraft:quartz_slab",
+            "minecraft:sandstone_slab",
             "minecraft:smooth_stone_slab",
+            "minecraft:cobbled_deepslate_slab",
+            "minecraft:deepslate_brick_slab",
+            "minecraft:deepslate_tile_slab",
+            "minecraft:nether_brick_slab",
+            "minecraft:blackstone_slab",
+            "minecraft:tuff_slab",
+            "minecraft:polished_tuff_slab",
+            "minecraft:tuff_brick_slab",
+            "minecraft:cut_copper_slab",
+            "minecraft:exposed_cut_copper_slab",
+            "minecraft:weathered_cut_copper_slab",
+            "minecraft:oxidized_cut_copper_slab",
+            "minecraft:waxed_cut_copper_slab",
+            "minecraft:cherry_slab",
+            "minecraft:bamboo_slab",
         ] {
             boxes.insert(
                 block_state_hash_nbtx_props(slab, &[]),
                 block_collision_boxes(slab, 0),
             );
+            boxes.insert(
+                block_state_hash_nbtx_props(
+                    slab,
+                    &[NbtProp::Str("minecraft:vertical_half", "bottom")],
+                ),
+                block_collision_boxes(slab, 0),
+            );
+            boxes.insert(
+                block_state_hash_nbtx_props(
+                    slab,
+                    &[NbtProp::Str("minecraft:vertical_half", "top")],
+                ),
+                block_collision_boxes(slab, 1),
+            );
         }
         for stair in [
             "minecraft:oak_stairs",
+            "minecraft:spruce_stairs",
+            "minecraft:birch_stairs",
+            "minecraft:jungle_stairs",
+            "minecraft:acacia_stairs",
+            "minecraft:dark_oak_stairs",
             "minecraft:stone_stairs",
             "minecraft:cobblestone_stairs",
+            "minecraft:stone_brick_stairs",
+            "minecraft:brick_stairs",
+            "minecraft:quartz_stairs",
+            "minecraft:sandstone_stairs",
+            "minecraft:nether_brick_stairs",
+            "minecraft:cobbled_deepslate_stairs",
+            "minecraft:deepslate_brick_stairs",
+            "minecraft:tuff_stairs",
+            "minecraft:cut_copper_stairs",
+            "minecraft:cherry_stairs",
+            "minecraft:bamboo_stairs",
         ] {
             boxes.insert(
                 block_state_hash_nbtx_props(stair, &[]),
                 block_collision_boxes(stair, 0),
             );
+            for dir in 0..=3i32 {
+                boxes.insert(
+                    block_state_hash_nbtx_props(stair, &[NbtProp::Int("weirdo_direction", dir)]),
+                    block_collision_boxes(stair, dir as u32),
+                );
+            }
         }
-        for fence in ["minecraft:oak_fence", "minecraft:cobblestone_wall"] {
+        for fence in [
+            "minecraft:oak_fence",
+            "minecraft:spruce_fence",
+            "minecraft:birch_fence",
+            "minecraft:jungle_fence",
+            "minecraft:acacia_fence",
+            "minecraft:dark_oak_fence",
+            "minecraft:nether_brick_fence",
+            "minecraft:cherry_fence",
+            "minecraft:bamboo_fence",
+            "minecraft:cobblestone_wall",
+            "minecraft:stone_brick_wall",
+            "minecraft:cobbled_deepslate_wall",
+            "minecraft:blackstone_wall",
+            "minecraft:tuff_wall",
+            "minecraft:iron_bars",
+            "minecraft:glass_pane",
+        ] {
             boxes.insert(
                 block_state_hash_nbtx_props(fence, &[]),
                 block_collision_boxes(fence, 0),
             );
         }
-        boxes.insert(
-            block_state_hash_nbtx_props("minecraft:white_carpet", &[]),
-            block_collision_boxes("minecraft:white_carpet", 0),
-        );
-        boxes.insert(
-            block_state_hash_nbtx_props("minecraft:bed", &[]),
-            block_collision_boxes("minecraft:bed", 0),
-        );
+        for trap in [
+            "minecraft:trapdoor",
+            "minecraft:oak_trapdoor",
+            "minecraft:spruce_trapdoor",
+            "minecraft:birch_trapdoor",
+            "minecraft:iron_trapdoor",
+            "minecraft:copper_trapdoor",
+        ] {
+            boxes.insert(
+                block_state_hash_nbtx_props(trap, &[]),
+                block_collision_boxes(trap, 0),
+            );
+            boxes.insert(
+                block_state_hash_nbtx_props(trap, &[NbtProp::Byte("open_bit", 0)]),
+                block_collision_boxes(trap, 0),
+            );
+            boxes.insert(
+                block_state_hash_nbtx_props(trap, &[NbtProp::Byte("open_bit", 1)]),
+                block_collision_boxes(trap, 4),
+            );
+        }
+        for door in [
+            "minecraft:wooden_door",
+            "minecraft:oak_door",
+            "minecraft:spruce_door",
+            "minecraft:birch_door",
+            "minecraft:iron_door",
+            "minecraft:copper_door",
+        ] {
+            boxes.insert(
+                block_state_hash_nbtx_props(door, &[]),
+                block_collision_boxes(door, 0),
+            );
+            boxes.insert(
+                block_state_hash_nbtx_props(door, &[NbtProp::Byte("open_bit", 0)]),
+                block_collision_boxes(door, 0),
+            );
+            boxes.insert(
+                block_state_hash_nbtx_props(door, &[NbtProp::Byte("open_bit", 1)]),
+                block_collision_boxes(door, 4),
+            );
+        }
+        for color in [
+            "white",
+            "orange",
+            "magenta",
+            "light_blue",
+            "yellow",
+            "lime",
+            "pink",
+            "gray",
+            "light_gray",
+            "cyan",
+            "purple",
+            "blue",
+            "brown",
+            "green",
+            "red",
+            "black",
+        ] {
+            let carpet = format!("minecraft:{color}_carpet");
+            boxes.insert(
+                block_state_hash_nbtx_props(&carpet, &[]),
+                block_collision_boxes(&carpet, 0),
+            );
+            let bed = format!("minecraft:{color}_bed");
+            boxes.insert(
+                block_state_hash_nbtx_props(&bed, &[]),
+                block_collision_boxes(&bed, 0),
+            );
+        }
+        for util in [
+            "minecraft:carpet",
+            "minecraft:moss_carpet",
+            "minecraft:snow_layer",
+            "minecraft:bed",
+            "minecraft:soul_sand",
+            "minecraft:farmland",
+            "minecraft:dirt_path",
+            "minecraft:chest",
+            "minecraft:trapped_chest",
+            "minecraft:ender_chest",
+            "minecraft:enchanting_table",
+            "minecraft:daylight_detector",
+            "minecraft:daylight_detector_inverted",
+            "minecraft:unpowered_repeater",
+            "minecraft:powered_repeater",
+            "minecraft:unpowered_comparator",
+            "minecraft:powered_comparator",
+            "minecraft:anvil",
+            "minecraft:lectern",
+            "minecraft:stonecutter_block",
+            "minecraft:campfire",
+            "minecraft:soul_campfire",
+            "minecraft:brewing_stand",
+            "minecraft:cake",
+        ] {
+            boxes.insert(
+                block_state_hash_nbtx_props(util, &[]),
+                block_collision_boxes(util, 0),
+            );
+        }
 
         PartialAabbCache {
             boxes,
@@ -514,9 +798,28 @@ fn try_step_horizontal(
     if !aabb.intersects_solid(world) {
         return Some(feet_y);
     }
-    // Intentar escalón automático hasta PLAYER_STEP_HEIGHT (0.6).
-    let stepped_y = (feet_y + PLAYER_STEP_HEIGHT).floor();
-    if stepped_y - feet_y <= PLAYER_STEP_HEIGHT + 0.01 {
+    // Intentar escalón automático hasta PLAYER_STEP_HEIGHT (0.6), cubriendo losas (0.5) y parciales.
+    let probe = PlayerAabb::from_feet(x, feet_y + PLAYER_STEP_HEIGHT, z, sneaking);
+    let mut candidates = [0.0f32; 3];
+    let mut n_cand = 0usize;
+    if let Some(floor_top) = probe.supporting_floor_y(world, feet_y + PLAYER_STEP_HEIGHT) {
+        if floor_top > feet_y && floor_top - feet_y <= PLAYER_STEP_HEIGHT + 0.01 {
+            candidates[n_cand] = floor_top;
+            n_cand += 1;
+        }
+    }
+    let half_step = feet_y + 0.5;
+    if half_step - feet_y <= PLAYER_STEP_HEIGHT + 0.01 {
+        candidates[n_cand] = half_step;
+        n_cand += 1;
+    }
+    let full_ceil = (feet_y + PLAYER_STEP_HEIGHT).floor();
+    if full_ceil > feet_y && full_ceil - feet_y <= PLAYER_STEP_HEIGHT + 0.01 {
+        candidates[n_cand] = full_ceil;
+        n_cand += 1;
+    }
+    candidates[..n_cand].sort_by(|a, b| a.total_cmp(b));
+    for &stepped_y in &candidates[..n_cand] {
         let stepped = PlayerAabb::from_feet(x, stepped_y, z, sneaking);
         if !stepped.intersects_solid(world) {
             return Some(stepped_y);
@@ -1049,5 +1352,87 @@ mod tests {
             },
         );
         assert!(!swim.needs_correction);
+    }
+
+    #[test]
+    fn partial_aabb_step_up_slab_blocks_fence_and_passes_buttons() {
+        let mut world = ChunkStore::flat_for_test(0, 1, 2);
+        let slab_id = block_state_hash_nbtx_props(
+            "minecraft:oak_slab",
+            &[NbtProp::Str("minecraft:vertical_half", "bottom")],
+        );
+        world.set_block(2, 64, 0, slab_id);
+
+        let mut state = PlayerPhysicsState {
+            initialized: true,
+            feet_y: 64.0,
+            grounded: true,
+            ..Default::default()
+        };
+        let step_on_slab = step_player_movement(
+            &world,
+            &mut state,
+            MovementInput {
+                prev_x: 1.5,
+                prev_z: 0.5,
+                x: 2.1,
+                eye_y: feet_to_eye(64.5),
+                z: 0.5,
+                jump_held: false,
+                sneaking: false,
+            },
+        );
+        assert!(
+            (eye_to_feet(step_on_slab.eye_y) - 64.5).abs() < 1e-4,
+            "should step smoothly onto 0.5 slab, got feet={}",
+            eye_to_feet(step_on_slab.eye_y)
+        );
+        assert!(!step_on_slab.needs_correction);
+
+        // Valla (altura 1.5) debe bloquear paso horizontal (no puede escalar > 0.6).
+        let fence_id = block_state_hash_nbtx_props("minecraft:nether_brick_fence", &[]);
+        world.set_block(4, 64, 0, fence_id);
+        let mut fence_state = PlayerPhysicsState {
+            initialized: true,
+            feet_y: 64.0,
+            grounded: true,
+            ..Default::default()
+        };
+        let into_fence = step_player_movement(
+            &world,
+            &mut fence_state,
+            MovementInput {
+                prev_x: 3.5,
+                prev_z: 0.5,
+                x: 4.1,
+                eye_y: feet_to_eye(64.0),
+                z: 0.5,
+                jump_held: false,
+                sneaking: false,
+            },
+        );
+        assert!(
+            into_fence.needs_correction,
+            "fence 1.5 blocks horizontal walk"
+        );
+        assert!((into_fence.x - 3.5).abs() < 1e-4);
+
+        // Botón / placa de presión no colisiona.
+        let button_id = block_state_hash_nbtx_props("minecraft:stone_button", &[]);
+        world.set_block(6, 64, 0, button_id);
+        let pass_button = PlayerAabb::from_feet(6.5, 64.0, 0.5, false);
+        assert!(!pass_button.intersects_solid(&world));
+
+        // Soul sand y cofre tienen altura parcial 0.875.
+        let soul_id = block_state_hash_nbtx_props("minecraft:soul_sand", &[]);
+        world.set_block(8, 64, 0, soul_id);
+        let on_soul = PlayerAabb::from_feet(8.5, 64.875, 0.5, false);
+        assert!(on_soul.is_on_ground(&world));
+        assert!(!on_soul.intersects_solid(&world));
+
+        let chest_id = block_state_hash_nbtx_props("minecraft:chest", &[]);
+        world.set_block(10, 64, 0, chest_id);
+        let on_chest = PlayerAabb::from_feet(10.5, 64.875, 0.5, false);
+        assert!(on_chest.is_on_ground(&world));
     }
 }

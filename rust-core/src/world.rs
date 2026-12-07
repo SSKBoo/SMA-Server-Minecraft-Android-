@@ -990,6 +990,11 @@ impl ChunkStore {
         }
     }
 
+    /// Devuelve el ID numérico Bedrock del bioma 3D real en `(x, y, z)` (superficie o cueva).
+    pub fn biome_at_3d(&self, x: i32, y: i32, z: i32) -> i32 {
+        self.generator.biome_at_3d(x, y, z)
+    }
+
     /// Indica si el bloque en `(x, y, z)` es sólido para colisiones AABB.
     pub fn is_solid(&self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
@@ -1135,21 +1140,23 @@ impl ChunkBuildSnapshot {
         // 3. Secciones de bioma 3D reales por subchunk (superficie vs biomas de cuevas según Y).
         let base_wx = self.cx * 16;
         let base_wz = self.cz * 16;
+        let _ = &col_biomes;
         for sec_idx in 0..biome_sections {
             let sec_mid_y = (i32::from(sub_start) + sec_idx as i32) * 16 + 8;
             let mut sec_biomes = [0i32; 256];
-            if dim_id == 0 {
-                for lx in 0..16usize {
-                    for lz in 0..16usize {
-                        sec_biomes[(lx << 4) | lz] = self.generator.biome_at_3d(
-                            base_wx + lx as i32,
-                            sec_mid_y,
-                            base_wz + lz as i32,
-                        );
-                    }
+            for lx in 0..16usize {
+                for lz in 0..16usize {
+                    let b3d = self.generator.biome_at_3d(
+                        base_wx + lx as i32,
+                        sec_mid_y,
+                        base_wz + lz as i32,
+                    );
+                    sec_biomes[(lx << 4) | lz] = if dim_id == 0 {
+                        b3d
+                    } else {
+                        biome_fallback.max(b3d)
+                    };
                 }
-            } else {
-                sec_biomes = col_biomes;
             }
             let first_biome = sec_biomes[0];
             let uniform = sec_biomes.iter().all(|&b| b == first_biome);
@@ -1322,6 +1329,54 @@ impl ChunkStore {
     ) -> Vec<u8> {
         self.snapshot_chunk_build(cx, cz)
             .build_chunk_payload_for_dim(biome_id, dim_id)
+    }
+}
+
+/// Traduce un ID numérico de bioma Bedrock a un nombre legible para logs y `/biome`.
+pub fn biome_id_name(id: i32) -> &'static str {
+    match id {
+        0 => "ocean",
+        1 => "plains",
+        2 => "desert",
+        3 => "windswept_hills",
+        4 => "forest",
+        5 => "taiga",
+        6 => "swampland",
+        7 => "river",
+        8 => "nether_wastes",
+        9 => "the_end",
+        10 => "frozen_ocean",
+        12 => "snowy_plains",
+        14 => "mushroom_fields",
+        16 => "beach",
+        21 => "jungle",
+        24 => "deep_ocean",
+        27 => "birch_forest",
+        29 => "dark_forest",
+        35 => "savanna",
+        37 => "badlands",
+        40 => "warm_ocean",
+        46 => "cold_ocean",
+        178 => "soul_sand_valley",
+        179 => "crimson_forest",
+        180 => "warped_forest",
+        181 => "basalt_deltas",
+        182 => "meadow",
+        183 => "grove",
+        184 => "snowy_slopes",
+        185 => "jagged_peaks",
+        186 => "frozen_peaks",
+        187 => "lush_caves",
+        188 => "dripstone_caves",
+        189 => "deep_dark",
+        190 => "mangrove_swamp",
+        191 => "mangrove_swamp_alt",
+        192 => "cherry_grove",
+        193 => "pale_garden",
+        194 => "ice_caves",
+        195 => "sulfur_caves",
+        196 => "dappled_forest",
+        _ => "unknown",
     }
 }
 
@@ -1949,8 +2004,54 @@ mod tests {
             gen.biome_at_3d(dcx * 16 + 8, 72, dcz * 16 + 8)
         );
         let store = ChunkStore::new(0, Box::new(gen));
+        assert_ne!(
+            store.biome_at_3d(dcx * 16 + 8, -24, dcz * 16 + 8),
+            store.biome_at_3d(dcx * 16 + 8, 72, dcz * 16 + 8)
+        );
+        let cave_id = store.biome_at_3d(dcx * 16 + 8, -24, dcz * 16 + 8);
+        assert_ne!(biome_id_name(cave_id), "unknown");
         let payload = store.build_chunk_payload_for_dim(dcx, dcz, 1, 0);
         assert!(payload.len() > 200);
+    }
+
+    #[test]
+    fn chunk_store_biome_at_3d_reports_cave_and_dimension_biomes() {
+        let mut store = ChunkStore::new(0, Box::new(OverworldGenerator::new(20260401, 0, 1, 2, 3)));
+        let mut found_cave = false;
+        'outer: for x in (-512..=512).step_by(32) {
+            for z in (-512..=512).step_by(32) {
+                let surf = store.biome_at_3d(x, 72, z);
+                let deep = store.biome_at_3d(x, -32, z);
+                if surf != deep && (187..=196).contains(&deep) {
+                    found_cave = true;
+                    assert_ne!(biome_id_name(deep), "unknown");
+                    break 'outer;
+                }
+            }
+        }
+        assert!(
+            found_cave,
+            "se esperaba al menos un bioma de cueva 3D distinto en Overworld"
+        );
+
+        // Verificar también Nether y End vía NetherGenerator/TheEndGenerator en ChunkStore.
+        let nether = ChunkStore::new(
+            0,
+            Box::new(crate::dimensions::NetherGenerator::new(
+                20260401, 0, 1, 2, 3, 4,
+            )),
+        );
+        let nb = nether.biome_at_3d(16, 48, 16);
+        assert!(nb == 8 || (178..=181).contains(&nb), "nether biome id={nb}");
+        assert_ne!(biome_id_name(nb), "unknown");
+
+        let end = ChunkStore::new(
+            0,
+            Box::new(crate::dimensions::TheEndGenerator::new(0, 1, 2)),
+        );
+        assert_eq!(end.biome_at_3d(0, 64, 0), 9);
+        assert_eq!(biome_id_name(9), "the_end");
+        let _ = &mut store;
     }
 
     #[test]

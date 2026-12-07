@@ -1462,6 +1462,140 @@ impl ContainerStore {
     pub fn crafter(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; 9]> {
         self.crafter_in_dim(crate::dimensions::DimensionId::Overworld, pos)
     }
+
+    /// Exporta todos los contenedores de todas las dimensiones agrupados por chunk `(cx, cz, dim)` para NBT `0x31` LevelDB.
+    pub fn export_leveldb_block_entities(
+        &self,
+    ) -> HashMap<(i32, i32, i32), Vec<crate::leveldb_store::BdsBlockEntity>> {
+        let mut grouped: HashMap<(i32, i32, i32), Vec<crate::leveldb_store::BdsBlockEntity>> =
+            HashMap::new();
+        let mut push_slots = |id: &str, dim: i32, x: i32, y: i32, z: i32, slots: &[InvSlot]| {
+            let items: Vec<(u8, i32, u16)> = slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.is_empty())
+                .filter_map(|(i, s)| u8::try_from(i).ok().map(|idx| (idx, s.network_id, s.count)))
+                .collect();
+            let cx = x.div_euclid(16);
+            let cz = z.div_euclid(16);
+            grouped
+                .entry((cx, cz, dim))
+                .or_default()
+                .push(crate::leveldb_store::BdsBlockEntity {
+                    id: id.to_string(),
+                    x,
+                    y,
+                    z,
+                    items,
+                    ..Default::default()
+                });
+        };
+
+        for (&(dim, x, y, z), slots) in &self.chests {
+            push_slots("Chest", dim, x, y, z, slots);
+        }
+        for (&(dim, x, y, z), slots) in &self.barrels {
+            push_slots("Barrel", dim, x, y, z, slots);
+        }
+        for (&(dim, x, y, z), slots) in &self.shulker_boxes {
+            push_slots("ShulkerBox", dim, x, y, z, slots);
+        }
+        for (&(dim, x, y, z), slots) in &self.hoppers {
+            push_slots("Hopper", dim, x, y, z, slots);
+        }
+        for (&(dim, x, y, z), slots) in &self.dispensers {
+            push_slots("Dispenser", dim, x, y, z, slots);
+        }
+        for (&(dim, x, y, z), slots) in &self.crafters {
+            push_slots("Crafter", dim, x, y, z, slots);
+        }
+        for (&(dim, x, y, z), furnace) in &self.furnaces {
+            push_slots("Furnace", dim, x, y, z, &furnace.slots);
+        }
+        for (&(dim, x, y, z), bs) in &self.brewing_stands {
+            let combined = [
+                bs.bottles[0],
+                bs.bottles[1],
+                bs.bottles[2],
+                bs.ingredient,
+                bs.fuel,
+            ];
+            push_slots("BrewingStand", dim, x, y, z, &combined);
+        }
+        grouped
+    }
+
+    /// Importa un `BdsBlockEntity` (`0x31`) de LevelDB hacia la dimensión y tipo de contenedor correspondiente.
+    pub fn import_leveldb_block_entity(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        be: &crate::leveldb_store::BdsBlockEntity,
+    ) -> bool {
+        let pos = (be.x, be.y, be.z);
+        let write_slots = |target: &mut [InvSlot]| {
+            for &(slot_idx, net_id, count) in &be.items {
+                if usize::from(slot_idx) < target.len() && count > 0 {
+                    target[usize::from(slot_idx)] = InvSlot {
+                        network_id: net_id,
+                        count,
+                        ..Default::default()
+                    };
+                }
+            }
+        };
+        let kind = be.id.to_ascii_lowercase();
+        match kind.as_str() {
+            "chest" | "trappedchest" => {
+                write_slots(self.chest_mut_in_dim(dim, pos));
+                true
+            }
+            "barrel" => {
+                write_slots(self.barrel_mut_in_dim(dim, pos));
+                true
+            }
+            "shulkerbox" => {
+                write_slots(self.shulker_mut_in_dim(dim, pos));
+                true
+            }
+            "hopper" => {
+                write_slots(self.hopper_mut_in_dim(dim, pos));
+                true
+            }
+            "dispenser" | "dropper" => {
+                write_slots(self.dispenser_mut_in_dim(dim, pos));
+                true
+            }
+            "crafter" => {
+                write_slots(self.crafter_mut_in_dim(dim, pos));
+                true
+            }
+            "furnace" | "blastfurnace" | "smoker" => {
+                write_slots(&mut self.furnace_mut_in_dim(dim, pos).slots);
+                true
+            }
+            "brewingstand" => {
+                let bs = self.brewing_stand_mut_in_dim(dim, pos);
+                for &(slot_idx, net_id, count) in &be.items {
+                    if count == 0 {
+                        continue;
+                    }
+                    let slot = InvSlot {
+                        network_id: net_id,
+                        count,
+                        ..Default::default()
+                    };
+                    match slot_idx {
+                        0..=2 => bs.bottles[usize::from(slot_idx)] = slot,
+                        3 => bs.ingredient = slot,
+                        4 => bs.fuel = slot,
+                        _ => {}
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]

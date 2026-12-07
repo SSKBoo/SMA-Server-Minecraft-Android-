@@ -1074,6 +1074,12 @@ pub fn command_block_world_for_dim(
     }
 }
 
+pub fn light_engine_for_dim(
+    dim: crate::dimensions::DimensionId,
+) -> &'static Mutex<crate::lighting::LightEngine> {
+    &dimension_shards().shard(dim).lighting
+}
+
 pub fn drop_world_for_dim(
     dim: crate::dimensions::DimensionId,
 ) -> &'static Mutex<crate::drops::DropWorld> {
@@ -1861,6 +1867,25 @@ fn tick_secondary_dimension(
             .lock()
             .map(|mut fe| fe.drain_tick_in_dim(dim, &mut store))
             .unwrap_or_default();
+        if !rsu.is_empty() {
+            if let Ok(mut le) = light_engine_for_dim(dim).lock() {
+                for u in &rsu {
+                    if let crate::redstone::RedstoneUpdate::SetBlock {
+                        x,
+                        y,
+                        z,
+                        runtime_id,
+                    } = *u
+                    {
+                        le.on_post_set_block_changed(
+                            &store,
+                            (x, y, z),
+                            normalize_override_runtime_id(runtime_id),
+                        );
+                    }
+                }
+            }
+        }
         let dr = drop_world_for_dim(dim)
             .lock()
             .map(|mut dw| dw.step_tick(&store, dim_players))
@@ -2053,6 +2078,9 @@ pub fn reload_world_stores(world_base: &str) {
         if let Ok(mut cache) = shard.chunk_cache.lock() {
             cache.clear();
         }
+        if let Ok(mut le) = shard.lighting.lock() {
+            le.clear();
+        }
     });
     if let Ok(mut cache) = chunk_payload_cache().lock() {
         cache.clear();
@@ -2078,6 +2106,7 @@ pub struct DimensionShard {
     pub chunk_cache: Mutex<crate::world::ChunkPayloadCache>,
     pub redstone: Mutex<crate::redstone::RedstoneEngine>,
     pub fluids: Mutex<crate::fluids::FluidEngine>,
+    pub lighting: Mutex<crate::lighting::LightEngine>,
     pub sculk: Mutex<crate::copper_sculk::SculkWorld>,
     pub containers: Mutex<crate::containers::ContainerStore>,
     pub entities: Mutex<crate::entities::EntityWorld>,
@@ -2096,6 +2125,7 @@ impl DimensionShard {
             chunk_cache: Mutex::new(crate::world::ChunkPayloadCache::for_tier(tier)),
             redstone: Mutex::new(crate::redstone::RedstoneEngine::new()),
             fluids: Mutex::new(crate::fluids::FluidEngine::new()),
+            lighting: Mutex::new(crate::lighting::LightEngine::new()),
             sculk: Mutex::new(crate::copper_sculk::SculkWorld::new()),
             containers: Mutex::new(crate::containers::ContainerStore::new()),
             entities: Mutex::new(crate::entities::EntityWorld::new()),
@@ -2399,6 +2429,38 @@ fn world_overrides_path(base: &str) -> PathBuf {
     PathBuf::from(base).join("world").join("overrides.txt")
 }
 
+static LAST_BOOT_LOADED_WORLD: OnceLock<Mutex<Option<(String, Instant)>>> = OnceLock::new();
+
+fn last_boot_loaded_world() -> &'static Mutex<Option<(String, Instant)>> {
+    LAST_BOOT_LOADED_WORLD.get_or_init(|| Mutex::new(None))
+}
+
+fn load_world_overrides_if_stale(base: &str) -> usize {
+    let fallback_name = server_config()
+        .lock()
+        .map(|c| c.server_name.clone())
+        .unwrap_or_else(|_| "BedrockDroid".to_string());
+    let world_id = crate::storage::active_world_id(base, &fallback_name);
+    let wdir_str = crate::storage::world_dir(base, &world_id)
+        .to_string_lossy()
+        .to_string();
+    let skip = last_boot_loaded_world()
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .is_some_and(|(prev_dir, at)| {
+            prev_dir == wdir_str && at.elapsed() < Duration::from_secs(5)
+        });
+    if skip {
+        log::info!(
+            "[Bedrock World] Omitiendo recarga duplicada en arranque ({})",
+            wdir_str
+        );
+        return 0;
+    }
+    load_world_overrides(base)
+}
+
 fn load_world_overrides(base: &str) -> usize {
     let fallback_name = server_config()
         .lock()
@@ -2421,7 +2483,9 @@ fn load_world_overrides(base: &str) -> usize {
     {
         *gen_set = crate::storage::load_generated_structures(&wdir);
     }
-    if let Ok(db) = crate::leveldb_store::LevelDbStore::open(&wdir.join("db")) {
+    let ldb = crate::leveldb_store::LevelDbStore::open(&wdir.join("db")).ok();
+    let mut ldb_blocks = 0usize;
+    if let Some(ref db) = ldb {
         if let (Ok(mut ow), Ok(mut ne), Ok(mut ed)) = (
             world_store().lock(),
             nether_store().lock(),
@@ -2432,54 +2496,64 @@ fn load_world_overrides(base: &str) -> usize {
                 std::mem::replace(&mut *ne, crate::world::ChunkStore::flat_for_test(0, 1, 2)),
                 std::mem::replace(&mut *ed, crate::world::ChunkStore::flat_for_test(0, 1, 2)),
             );
-            let _ = db.load_into_dimensions(&mut tmp_ds);
+            ldb_blocks = db.load_into_dimensions(&mut tmp_ds);
             *ow = tmp_ds.overworld;
             *ne = tmp_ds.nether;
             *ed = tmp_ds.the_end;
         }
     }
-    if let Ok(mut cs) = container_store().lock() {
-        cs.load_from_world_dir(&wdir);
-    }
+    let ldb_containers = if let Ok(mut cs) = container_store().lock() {
+        crate::storage::load_containers_with_leveldb_fallback(&wdir, ldb.as_ref(), &mut cs)
+    } else {
+        0
+    };
     if let Some(dat) = crate::storage::load_level_dat(&wdir) {
         WORLD_TIME.store(
             dat.time.rem_euclid(24000) as i32,
             std::sync::atomic::Ordering::Relaxed,
         );
     }
-    let mut count = if let Ok(mut store) = world_store().lock() {
-        crate::storage::load_overrides(&wdir, &mut store)
-    } else {
-        0
-    };
-    if count == 0 {
-        let path = world_overrides_path(base);
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(mut store) = world_store().lock() {
-                let map = store.overrides_map_mut();
-                for line in text.lines() {
-                    let parts: Vec<_> = line.split(',').collect();
-                    if parts.len() == 4 {
-                        if let (Ok(x), Ok(y), Ok(z), Ok(id)) = (
-                            parts[0].parse::<i32>(),
-                            parts[1].parse::<i32>(),
-                            parts[2].parse::<i32>(),
-                            parts[3].parse::<u32>(),
-                        ) {
-                            map.insert((x, y, z), id);
-                            count += 1;
+    let mut legacy_count = 0usize;
+    if ldb_blocks == 0 {
+        legacy_count = if let Ok(mut store) = world_store().lock() {
+            crate::storage::load_overrides(&wdir, &mut store)
+        } else {
+            0
+        };
+        if legacy_count == 0 {
+            let path = world_overrides_path(base);
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Ok(mut store) = world_store().lock() {
+                    let map = store.overrides_map_mut();
+                    for line in text.lines() {
+                        let parts: Vec<_> = line.split(',').collect();
+                        if parts.len() == 4 {
+                            if let (Ok(x), Ok(y), Ok(z), Ok(id)) = (
+                                parts[0].parse::<i32>(),
+                                parts[1].parse::<i32>(),
+                                parts[2].parse::<i32>(),
+                                parts[3].parse::<u32>(),
+                            ) {
+                                map.insert((x, y, z), id);
+                                legacy_count += 1;
+                            }
                         }
                     }
                 }
             }
         }
     }
+    if let Ok(mut last) = last_boot_loaded_world().lock() {
+        *last = Some((wdir.to_string_lossy().to_string(), Instant::now()));
+    }
     log::info!(
-        "[Bedrock World] Cargados {} overrides desde {}",
-        count,
+        "[Bedrock World] Cargados {} bloques LevelDB + {} contenedores LevelDB (overrides legacy={}) desde {}",
+        ldb_blocks,
+        ldb_containers,
+        legacy_count,
         wdir.display()
     );
-    count
+    ldb_blocks.max(legacy_count)
 }
 
 fn save_world_overrides(base: &str) -> usize {
@@ -2534,6 +2608,9 @@ fn save_world_overrides(base: &str) -> usize {
         }
         if let Ok(ed) = end_store().lock() {
             db.save_dimension_overrides(crate::dimensions::DimensionId::TheEnd, &ed);
+        }
+        if let Ok(cs) = container_store().lock() {
+            let _ = crate::storage::save_containers_to_leveldb(&mut db, &cs);
         }
         let _ = db.flush();
     }
@@ -2938,27 +3015,20 @@ fn handle_player_survival_command(
         return true;
     }
     if trimmed == "/biome" {
-        let seed = server_config()
-            .lock()
-            .map(|c| c.level_seed)
-            .unwrap_or(20260401);
         let px = progress.last_position.0.floor() as i32;
+        let py = progress.last_position.1.floor() as i32;
         let pz = progress.last_position.2.floor() as i32;
-        let label = match progress.dimension {
-            crate::dimensions::DimensionId::Overworld => {
-                format!(
-                    "{:?}",
-                    crate::world::OverworldGenerator::biome_at_seed(seed, px, pz)
-                )
-            }
-            crate::dimensions::DimensionId::Nether => {
-                format!("{:?}", crate::dimensions::nether_biome_at(seed, px, pz))
-            }
-            crate::dimensions::DimensionId::TheEnd => "TheEnd".to_string(),
-        };
+        let biome_id = store_for_dimension(progress.dimension)
+            .lock()
+            .map(|s| s.biome_at_3d(px, py, pz))
+            .unwrap_or(1);
+        let label = crate::world::biome_id_name(biome_id);
         send_server_chat(
             peer_addr,
-            &format!("Bioma actual en ({}, {}): {}", px, pz, label),
+            &format!(
+                "Bioma actual en {:?} ({}, {}, {}): {} (id={})",
+                progress.dimension, px, py, pz, label, biome_id
+            ),
         );
         return true;
     }
@@ -5741,9 +5811,10 @@ pub struct AuthInputExtras {
     pub flags: Vec<i32>,
     pub client_tick: u64,
     pub block_actions: Vec<PlayerBlockAction>,
-    /// `true` si había `block_actions` pero no se pudieron alcanzar (precedidas por item interaction /
-    /// item stack request, cuyo formato aún no parseamos).
+    /// `true` si había `block_actions` pero no se pudieron alcanzar (payload truncado o feature desactivado).
     pub block_actions_skipped: bool,
+    pub has_item_interaction: bool,
+    pub has_item_stack_request: bool,
 }
 
 impl AuthInputExtras {
@@ -5830,13 +5901,48 @@ pub fn parse_player_auth_input_extras(body: &[u8]) -> Result<AuthInputExtras, St
 
     let has_item_interaction = r.bool()?;
     if has_item_interaction {
-        extras.block_actions_skipped = extras.has_flag(INPUT_FLAG_PERFORM_BLOCK_ACTIONS);
-        return Ok(extras);
+        extras.has_item_interaction = true;
+        #[cfg(feature = "protocol-core")]
+        {
+            use bedrock::protocol::{
+                v2193::types::PackedItemUseLegacyInventoryTransaction, ProtoCodec, V2225,
+            };
+            let mut cursor = std::io::Cursor::new(&body[r.pos..]);
+            if PackedItemUseLegacyInventoryTransaction::<V2225>::deserialize(&mut cursor).is_ok() {
+                r.pos += cursor.position() as usize;
+            } else {
+                extras.block_actions_skipped = extras.has_flag(INPUT_FLAG_PERFORM_BLOCK_ACTIONS);
+                return Ok(extras);
+            }
+        }
+        #[cfg(not(feature = "protocol-core"))]
+        {
+            extras.block_actions_skipped = extras.has_flag(INPUT_FLAG_PERFORM_BLOCK_ACTIONS);
+            return Ok(extras);
+        }
     }
     let has_item_stack_request = r.bool()?;
     if has_item_stack_request {
-        extras.block_actions_skipped = extras.has_flag(INPUT_FLAG_PERFORM_BLOCK_ACTIONS);
-        return Ok(extras);
+        extras.has_item_stack_request = true;
+        #[cfg(feature = "protocol-core")]
+        {
+            use bedrock::protocol::{
+                v2193::packets::player_auth_input_packet::PerformItemStackRequestData, ProtoCodec,
+                V2225,
+            };
+            let mut cursor = std::io::Cursor::new(&body[r.pos..]);
+            if PerformItemStackRequestData::<V2225>::deserialize(&mut cursor).is_ok() {
+                r.pos += cursor.position() as usize;
+            } else {
+                extras.block_actions_skipped = extras.has_flag(INPUT_FLAG_PERFORM_BLOCK_ACTIONS);
+                return Ok(extras);
+            }
+        }
+        #[cfg(not(feature = "protocol-core"))]
+        {
+            extras.block_actions_skipped = extras.has_flag(INPUT_FLAG_PERFORM_BLOCK_ACTIONS);
+            return Ok(extras);
+        }
     }
     if r.bool()? {
         let n = r.varu32()?;
@@ -6148,12 +6254,16 @@ pub fn apply_block_place_in_dim(
     };
 
     let (rs_updates, fell_fb) = if let Ok(mut store) = store_for_dimension(dim).lock() {
+        let prev_id = store.get_block(x, y, z);
         store.set_block(x, y, z, effective_id);
         let fell_fb = falling_blocks().lock().ok().and_then(|mut fb| {
             fb.spawn_if_unsupported(&mut store, x, y, z, effective_id, sand_id, gravel_id)
         });
         if let Ok(mut fe) = fluid_engine().lock() {
             fe.on_block_changed_in_dim(dim, &store, (x, y, z));
+        }
+        if let Ok(mut le) = light_engine_for_dim(dim).lock() {
+            le.on_block_changed(&store, (x, y, z), prev_id, effective_id);
         }
         let hopper_id = block_state_hash_nbtx("minecraft:hopper");
         let dispenser_id = block_state_hash_nbtx("minecraft:dispenser");
@@ -6257,6 +6367,9 @@ pub fn apply_block_break_in_dim(
             .unwrap_or_default();
         if let Ok(mut fe) = fluid_engine().lock() {
             fe.on_block_changed_in_dim(dim, &store, (x, y, z));
+        }
+        if let Ok(mut le) = light_engine_for_dim(dim).lock() {
+            le.on_block_changed(&store, (x, y, z), prev, next_id);
         }
         let rsu = redstone_engine_for_dim(dim)
             .lock()
@@ -8998,33 +9111,34 @@ pub fn handle_bedrock_session_data(
                             progress.physics.prev_jump_held,
                         );
                         let sneaking = extras.as_ref().map(|e| e.has_flag(3)).unwrap_or(false);
-                        let resolution = if let Ok(store) = world_store().lock() {
-                            crate::physics::step_player_movement(
-                                &store,
-                                &mut progress.physics,
-                                crate::physics::MovementInput {
-                                    prev_x,
-                                    prev_z,
+                        let resolution =
+                            if let Ok(store) = store_for_dimension(progress.dimension).lock() {
+                                crate::physics::step_player_movement(
+                                    &store,
+                                    &mut progress.physics,
+                                    crate::physics::MovementInput {
+                                        prev_x,
+                                        prev_z,
+                                        x: input.x,
+                                        eye_y: input.y,
+                                        z: input.z,
+                                        jump_held,
+                                        sneaking,
+                                    },
+                                )
+                            } else {
+                                crate::physics::MovementResolution {
                                     x: input.x,
                                     eye_y: input.y,
                                     z: input.z,
-                                    jump_held,
-                                    sneaking,
-                                },
-                            )
-                        } else {
-                            crate::physics::MovementResolution {
-                                x: input.x,
-                                eye_y: input.y,
-                                z: input.z,
-                                delta_x: 0.0,
-                                delta_y: 0.0,
-                                delta_z: 0.0,
-                                on_ground: true,
-                                needs_correction: false,
-                                fall_damage: 0.0,
-                            }
-                        };
+                                    delta_x: 0.0,
+                                    delta_y: 0.0,
+                                    delta_z: 0.0,
+                                    on_ground: true,
+                                    needs_correction: false,
+                                    fall_damage: 0.0,
+                                }
+                            };
                         progress.last_position = (resolution.x, resolution.eye_y, resolution.z);
 
                         // Streaming dinámico de chunks al cruzar de chunk.
@@ -10902,7 +11016,7 @@ pub fn start_async_engine(
             match tokio::net::TcpListener::bind(&jaddr).await {
                 Ok(jlistener) => {
                     log::info!(
-                        "[JavaTCP] Listener {} {} (proto 769) activo en {}",
+                        "[JavaTCP] Listener Java Native Beta {} {} (proto 769) activo en {}",
                         java_flavor_lbl,
                         java_ver,
                         jaddr
@@ -10988,7 +11102,7 @@ pub fn start_async_engine(
     if let Ok(mut ew) = entity_world().lock() {
         ew.ensure_starter_mobs();
     }
-    load_world_overrides(&world_base);
+    load_world_overrides_if_stale(&world_base);
 
     if let Some((tcp_listener, udp_socket, actual_addr, v6_bound)) = bedrock_bound {
         let udp_shared = Arc::new(udp_socket);
@@ -11850,6 +11964,29 @@ pub fn start_async_engine(
                                 )
                             })
                             .unwrap_or_default();
+                        if !rsu.is_empty() {
+                            if let Ok(mut le) = light_engine_for_dim(
+                                crate::dimensions::DimensionId::Overworld,
+                            )
+                            .lock()
+                            {
+                                for u in &rsu {
+                                    if let crate::redstone::RedstoneUpdate::SetBlock {
+                                        x,
+                                        y,
+                                        z,
+                                        runtime_id,
+                                    } = *u
+                                    {
+                                        le.on_post_set_block_changed(
+                                            &store,
+                                            (x, y, z),
+                                            normalize_override_runtime_id(runtime_id),
+                                        );
+                                    }
+                                }
+                            }
+                        }
                         let dr = drop_world()
                             .lock()
                             .map(|mut dw| dw.step_tick(&store, &player_positions))
@@ -12870,6 +13007,9 @@ pub fn start_async_engine(
 pub fn stop_async_engine() {
     set_current_bind_report(None);
     reset_player_state();
+    if let Ok(mut last) = last_boot_loaded_world().lock() {
+        *last = None;
+    }
     let taken = handle_slot().lock().ok().and_then(|mut guard| guard.take());
 
     if let Some(handle) = taken {
@@ -14299,6 +14439,107 @@ mod tests {
         assert_ne!(air_id, 0);
         assert_eq!(normalize_override_runtime_id(0), air_id);
         assert_eq!(normalize_override_runtime_id(1234), 1234);
+    }
+
+    #[cfg(feature = "protocol-core")]
+    #[test]
+    fn auth_input_parses_block_actions_after_item_interaction_and_stack_request() {
+        use bedrock::protocol::v2168::types::NetworkItemStackDescriptorV2;
+        use bedrock::protocol::v2193::packets::player_auth_input_packet::PerformItemStackRequestData;
+        use bedrock::protocol::v2193::types::{
+            ItemUseTransactionData, PackedItemUseLegacyInventoryTransaction,
+        };
+        use bedrock::protocol::v662::enums::TextProcessingEventOrigin;
+        use bedrock::protocol::v662::types::InventoryTransaction;
+        use bedrock::protocol::v944::types::NetworkBlockPosition;
+        use bedrock::protocol::{ProtoCodec, V2225};
+
+        let mut header = Vec::new();
+        for _ in 0..8 {
+            header.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        encode_varuint32(1, &mut header);
+        encode_varint32(INPUT_FLAG_PERFORM_BLOCK_ACTIONS, &mut header);
+        encode_varuint32(1, &mut header);
+        encode_varuint32(0, &mut header);
+        encode_varint32(0, &mut header);
+        header.extend_from_slice(&0.0f32.to_le_bytes());
+        header.extend_from_slice(&0.0f32.to_le_bytes());
+        encode_varuint64(250, &mut header);
+        for _ in 0..3 {
+            header.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+
+        // Caso A: item_interaction + item_stack_request + block_actions
+        let mut body = header.clone();
+        body.push(1); // has_item_interaction = true
+        let tx = PackedItemUseLegacyInventoryTransaction::<V2225> {
+            legacy_request_id: 0,
+            legacy_set_item_slots: None,
+            actions: InventoryTransaction { action: Vec::new() },
+            item_use: ItemUseTransactionData {
+                action_type: 0,
+                trigger_type: 0,
+                block_position: NetworkBlockPosition {
+                    x: 10,
+                    y: 64,
+                    z: 20,
+                },
+                block_face: 1,
+                hotbar_slot: 0,
+                hand: 0,
+                held_item: NetworkItemStackDescriptorV2 {
+                    id: 0,
+                    stack_size: 0,
+                    aux_value: 0,
+                    net_id: None,
+                    block_runtime_id: 0,
+                    user_data_buffer: Vec::new(),
+                },
+                player_position: (10.5, 65.62, 20.5),
+                click_position: (0.5, 0.5, 0.5),
+                block_runtime_id: 1,
+                client_prediction: 1,
+                client_cooldown_state: 0,
+            },
+        };
+        tx.serialize(&mut body).expect("serialize item tx");
+
+        body.push(1); // has_item_stack_request = true
+        let req = PerformItemStackRequestData::<V2225> {
+            client_request_id: 99,
+            actions: Vec::new(),
+            strings_to_filter: Vec::new(),
+            strings_to_filter_origin: TextProcessingEventOrigin::Unknown,
+        };
+        req.serialize(&mut body).expect("serialize stack req");
+
+        body.push(1); // has_block_actions = true
+        encode_varuint32(1, &mut body);
+        encode_varint32(PLAYER_ACTION_PREDICT_DESTROY_BLOCK, &mut body);
+        encode_varint32(77, &mut body);
+        encode_varint32(68, &mut body);
+        encode_varint32(-12, &mut body);
+        encode_varint32(3, &mut body);
+
+        let extras = parse_player_auth_input_extras(&body).expect("parse full auth input");
+        assert!(extras.has_item_interaction);
+        assert!(extras.has_item_stack_request);
+        assert!(!extras.block_actions_skipped);
+        assert_eq!(extras.block_actions.len(), 1);
+        assert_eq!(extras.block_actions[0].x, 77);
+        assert_eq!(extras.block_actions[0].y, 68);
+        assert_eq!(extras.block_actions[0].z, -12);
+        assert_eq!(extras.block_actions[0].face, 3);
+
+        // Caso B: payload truncado en item_interaction activa block_actions_skipped sin panic.
+        let mut trunc = header;
+        trunc.push(1); // has_item_interaction = true sin datos suficientes
+        trunc.extend_from_slice(&[0xff]);
+        let fallback = parse_player_auth_input_extras(&trunc).expect("fail-safe skip");
+        assert!(fallback.has_item_interaction);
+        assert!(fallback.block_actions_skipped);
+        assert!(fallback.block_actions.is_empty());
     }
 
     #[test]
