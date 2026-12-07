@@ -120,6 +120,40 @@ impl CaveBiome {
 }
 
 impl Biome {
+    pub fn from_name(raw: &str) -> Option<Self> {
+        let norm = raw
+            .trim()
+            .to_ascii_lowercase()
+            .strip_prefix("minecraft:")
+            .unwrap_or(raw.trim())
+            .to_ascii_lowercase();
+        match norm.as_str() {
+            "plains" => Some(Self::Plains),
+            "forest" => Some(Self::Forest),
+            "birch_forest" => Some(Self::BirchForest),
+            "dark_forest" | "roofed_forest" => Some(Self::DarkForest),
+            "taiga" => Some(Self::Taiga),
+            "snowy_plains" | "ice_plains" => Some(Self::SnowyPlains),
+            "desert" => Some(Self::Desert),
+            "savanna" => Some(Self::Savanna),
+            "jungle" => Some(Self::Jungle),
+            "swamp" | "swampland" => Some(Self::Swamp),
+            "badlands" | "mesa" => Some(Self::Badlands),
+            "mountains" | "extreme_hills" => Some(Self::Mountains),
+            "ocean" => Some(Self::Ocean),
+            "warm_ocean" => Some(Self::WarmOcean),
+            "deep_ocean" => Some(Self::DeepOcean),
+            "cold_ocean" => Some(Self::ColdOcean),
+            "frozen_ocean" => Some(Self::FrozenOcean),
+            "cherry_grove" => Some(Self::CherryGrove),
+            "mangrove_swamp" => Some(Self::MangroveSwamp),
+            "pale_garden" => Some(Self::PaleGarden),
+            "mushroom_fields" | "mushroom_island" => Some(Self::MushroomFields),
+            "river" => Some(Self::River),
+            _ => None,
+        }
+    }
+
     pub fn is_ocean(self) -> bool {
         matches!(
             self,
@@ -196,6 +230,145 @@ pub struct OverworldGenerator {
     pub creaking_heart_id: u32,
     pub cherry_log_id: u32,
     pub cherry_leaves_id: u32,
+    pub blueprint: Option<CompiledOverworldBlueprint>,
+}
+
+/// Resuelve cualquier nombre de bloque (`"minecraft:gold_block"`, `"sandstone"`, `"minecraft:water"`, etc.) al runtime hash V2225 real.
+pub fn resolve_blueprint_block_id(name: &str, air_id: u32) -> u32 {
+    let raw = name.trim().to_ascii_lowercase();
+    if raw.is_empty() || raw == "air" || raw == "minecraft:air" {
+        return air_id;
+    }
+    let canon = if raw.contains(':') {
+        raw
+    } else {
+        format!("minecraft:{}", raw)
+    };
+    match canon.as_str() {
+        "minecraft:water" | "minecraft:flowing_water" => {
+            crate::redstone::block_state_hash_nbtx_props(
+                "minecraft:water",
+                &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
+            )
+        }
+        "minecraft:lava" | "minecraft:flowing_lava" => {
+            crate::redstone::block_state_hash_nbtx_props(
+                "minecraft:lava",
+                &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
+            )
+        }
+        _ => crate::redstone::block_state_hash_nbtx_props(&canon, &[]),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CompiledOreRule {
+    pub block_id: u32,
+    pub min_y: i32,
+    pub max_y: i32,
+    pub rarity: u64,
+    pub salt: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompiledOverworldBlueprint {
+    pub preset: crate::packs::WorldPreset,
+    pub sea_level: i32,
+    pub base_height: i32,
+    pub height_scale: f64,
+    pub continent_freq: f64,
+    pub caves_enabled: bool,
+    pub cave_threshold: f32,
+    pub aquifers_enabled: bool,
+    pub tree_chance_pct: u64,
+    pub allowed_biomes: Vec<Biome>,
+    pub ores: Vec<CompiledOreRule>,
+    pub bedrock_floor_y: i32,
+    pub build_limit_y: i32,
+    pub flat_layers: Vec<u32>,
+}
+
+impl CompiledOverworldBlueprint {
+    pub fn from_blueprint(bp: &crate::packs::WorldBlueprint, air_id: u32) -> Self {
+        let mut flat_layers: Vec<u32> = bp
+            .terrain
+            .flat_layers
+            .as_ref()
+            .map(|layers| {
+                layers
+                    .iter()
+                    .map(|name| resolve_blueprint_block_id(name, air_id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if bp.terrain.preset == crate::packs::WorldPreset::Superflat && flat_layers.is_empty() {
+            flat_layers = [
+                "minecraft:bedrock",
+                "minecraft:dirt",
+                "minecraft:dirt",
+                "minecraft:grass_block",
+            ]
+            .into_iter()
+            .map(|name| resolve_blueprint_block_id(name, air_id))
+            .collect();
+        }
+        let tree_chance_pct = if bp.structures.trees_enabled {
+            (bp.terrain.tree_chance.clamp(0.0, 1.0) * 100.0).round() as u64
+        } else {
+            0
+        };
+        let allowed_biomes = bp
+            .terrain
+            .allowed_biomes
+            .iter()
+            .filter_map(|s| Biome::from_name(s))
+            .collect();
+        let ores = bp
+            .ores
+            .iter()
+            .enumerate()
+            .map(|(i, ore)| {
+                let (min_y, max_y) = if ore.min_y <= ore.max_y {
+                    (ore.min_y, ore.max_y)
+                } else {
+                    (ore.max_y, ore.min_y)
+                };
+                CompiledOreRule {
+                    block_id: resolve_blueprint_block_id(&ore.block, air_id),
+                    min_y,
+                    max_y,
+                    rarity: ore.effective_rarity().max(1),
+                    salt: 0x4f52_4500u64.wrapping_add((i as u64).wrapping_mul(0x9E37_79B9)),
+                }
+            })
+            .collect();
+        let height_scale = if bp.terrain.preset == crate::packs::WorldPreset::Amplified
+            && (bp.terrain.height_scale - 1.0).abs() < 1e-6
+        {
+            2.2
+        } else {
+            bp.terrain.height_scale.max(0.0)
+        };
+        Self {
+            preset: bp.terrain.preset,
+            sea_level: bp.terrain.sea_level,
+            base_height: bp.terrain.base_height,
+            height_scale,
+            continent_freq: bp.terrain.continent_freq.max(0.001),
+            caves_enabled: bp.terrain.caves_enabled,
+            cave_threshold: (bp.terrain.cave_threshold as f32).clamp(0.05, 0.99),
+            aquifers_enabled: bp.terrain.aquifers_enabled,
+            tree_chance_pct,
+            allowed_biomes,
+            ores,
+            bedrock_floor_y: bp.terrain.bedrock_floor_y,
+            build_limit_y: bp
+                .terrain
+                .build_limit_y
+                .max(bp.terrain.bedrock_floor_y + 16),
+            flat_layers,
+        }
+    }
 }
 
 impl OverworldGenerator {
@@ -240,7 +413,13 @@ impl OverworldGenerator {
             creaking_heart_id: 0,
             cherry_log_id: 0,
             cherry_leaves_id: 0,
+            blueprint: None,
         }
+    }
+
+    pub fn with_blueprint(mut self, bp: &crate::packs::WorldBlueprint) -> Self {
+        self.blueprint = Some(CompiledOverworldBlueprint::from_blueprint(bp, self.air_id));
+        self
     }
 
     pub fn with_survival_blocks(
@@ -486,12 +665,31 @@ impl OverworldGenerator {
     }
 
     pub fn biome_at(&self, x: i32, z: i32) -> Biome {
-        Self::biome_at_seed(self.seed, x, z)
+        let raw = Self::biome_at_seed(self.seed, x, z);
+        if let Some(ref bp) = self.blueprint {
+            if matches!(
+                bp.preset,
+                crate::packs::WorldPreset::SingleBiome | crate::packs::WorldPreset::VoidSkyblock
+            ) {
+                return bp.allowed_biomes.first().copied().unwrap_or(Biome::Plains);
+            }
+            if !bp.allowed_biomes.is_empty() && !bp.allowed_biomes.contains(&raw) {
+                let pick = (Self::hash_2d_u64(self.seed ^ 0x4249_4f4d, x >> 5, z >> 5) as usize)
+                    % bp.allowed_biomes.len();
+                return bp.allowed_biomes[pick];
+            }
+        }
+        raw
     }
 
     /// Ruido 3D determinista para tallar cuevas subterráneas en `y = -58..=52` (incluye DeepDark) sin tocar el spawn.
     pub fn is_cave(&self, x: i32, y: i32, z: i32) -> bool {
-        if !(-58..=52).contains(&y) {
+        let (caves_enabled, floor_y, cave_threshold) = if let Some(ref bp) = self.blueprint {
+            (bp.caves_enabled, bp.bedrock_floor_y, bp.cave_threshold)
+        } else {
+            (true, -64, 0.72f32)
+        };
+        if !caves_enabled || y <= floor_y + 1 || y > 52 {
             return false;
         }
         if (-4..=4).contains(&x) && (-4..=4).contains(&z) {
@@ -529,24 +727,74 @@ impl OverworldGenerator {
         let y0v = x00 + v * (x10 - x00);
         let y1v = x01 + v * (x11 - x01);
         let noise = y0v + w * (y1v - y0v);
-        noise > 0.72
+        noise > cave_threshold
+    }
+
+    fn effective_flat_layers(&self) -> Option<(i32, &[u32])> {
+        let bp = self.blueprint.as_ref()?;
+        if bp.flat_layers.is_empty() {
+            None
+        } else {
+            Some((bp.bedrock_floor_y, &bp.flat_layers))
+        }
+    }
+
+    fn is_void_skyblock(&self) -> bool {
+        self.blueprint
+            .as_ref()
+            .is_some_and(|bp| bp.preset == crate::packs::WorldPreset::VoidSkyblock)
+    }
+
+    fn skyblock_block(&self, x: i32, y: i32, z: i32) -> u32 {
+        if (-3..=3).contains(&x) && (-3..=3).contains(&z) {
+            if x == 0 && z == 0 && y == 60 {
+                return self.bedrock_id;
+            }
+            if (61..=62).contains(&y) {
+                return self.stone_id;
+            }
+            if y == 63 {
+                return self.surface_id;
+            }
+            if x == 2 && z == 2 && (64..=66).contains(&y) && self.oak_log_id != 0 {
+                return self.oak_log_id;
+            }
+            if (1..=3).contains(&x)
+                && (1..=3).contains(&z)
+                && (67..=68).contains(&y)
+                && self.oak_leaves_id != 0
+            {
+                return self.oak_leaves_id;
+            }
+        }
+        self.air_id
     }
 
     pub fn surface_y(&self, x: i32, z: i32) -> i32 {
-        if let Some(bp) = crate::packs::active_world_blueprint() {
-            if let Some(ref layers) = bp.terrain.flat_layers {
-                if !layers.is_empty() {
-                    return bp.terrain.bedrock_floor_y + (layers.len() as i32) - 1;
-                }
+        if let Some((floor_y, layers)) = self.effective_flat_layers() {
+            return floor_y + (layers.len() as i32) - 1;
+        }
+        if self.is_void_skyblock() {
+            return if (-3..=3).contains(&x) && (-3..=3).contains(&z) {
+                63
+            } else {
+                -64
+            };
+        }
+        if let Some(ref bp) = self.blueprint {
+            if (-4..=4).contains(&x) && (-4..=4).contains(&z) {
+                return 63.clamp(bp.bedrock_floor_y + 1, bp.build_limit_y - 4);
             }
-            if bp.terrain.height_scale != 1.0 || bp.terrain.base_height != 61 {
-                if (-4..=4).contains(&x) && (-4..=4).contains(&z) {
-                    return 63;
-                }
-                let n = self.smooth_noise(x, z);
-                let delta = ((n as f64 * 12.0) * bp.terrain.height_scale).round() as i32;
-                return (bp.terrain.base_height + delta)
-                    .clamp(bp.terrain.bedrock_floor_y + 1, bp.terrain.build_limit_y - 4);
+            if bp.preset == crate::packs::WorldPreset::Amplified
+                || (bp.height_scale - 1.0).abs() > 1e-6
+                || bp.base_height != 61
+                || (bp.continent_freq - 0.008).abs() > 1e-6
+            {
+                let scale_px = ((0.128 / bp.continent_freq) as f32).clamp(4.0, 128.0);
+                let n = Self::smooth_noise_scaled(self.seed, x, z, scale_px);
+                let delta = ((n as f64 * 12.0) * bp.height_scale).round() as i32;
+                return (bp.base_height + delta)
+                    .clamp(bp.bedrock_floor_y + 1, bp.build_limit_y - 4);
             }
         }
         // Mantener (0, 0) en y=63 para que el spawn inicial coincida con SPAWN_EYE_Y.
@@ -574,7 +822,12 @@ impl OverworldGenerator {
     }
 
     fn tree_block_at(&self, x: i32, y: i32, z: i32) -> Option<u32> {
-        if self.oak_log_id == 0 || self.oak_leaves_id == 0 {
+        let tree_chance_pct = self
+            .blueprint
+            .as_ref()
+            .map(|bp| bp.tree_chance_pct)
+            .unwrap_or(45);
+        if tree_chance_pct == 0 || self.oak_log_id == 0 || self.oak_leaves_id == 0 {
             return None;
         }
         // Mantener el área inmediata del spawn libre de árboles.
@@ -587,7 +840,7 @@ impl OverworldGenerator {
             return None;
         }
         let h = Self::hash_2d_u64(self.seed ^ 0x5452_4545, cx, cz);
-        if (h % 100) >= 45 {
+        if (h % 100) >= tree_chance_pct {
             return None;
         }
         let tx = cx * 16 + 4 + ((h >> 8) % 8) as i32;
@@ -639,6 +892,25 @@ impl OverworldGenerator {
         let pz = z >> 1;
         let use_deepslate = y < 0
             || (y < 8 && (Self::hash_3d_u64(self.seed ^ 0x4445_4550, x, y, z) % 8) >= (y as u64));
+        if let Some(ref bp) = self.blueprint {
+            if !bp.ores.is_empty() {
+                for ore in &bp.ores {
+                    if ore.block_id != 0
+                        && y >= ore.min_y
+                        && y <= ore.max_y
+                        && Self::hash_3d_u64(self.seed ^ (ore.salt as i64), px, py, pz)
+                            .is_multiple_of(ore.rarity)
+                    {
+                        return ore.block_id;
+                    }
+                }
+                return if use_deepslate && self.deepslate_id != 0 {
+                    self.deepslate_id
+                } else {
+                    self.stone_id
+                };
+            }
+        }
         let pick = |stone_ore: u32, deep_idx: usize| -> u32 {
             if use_deepslate && self.deepslate_ores[deep_idx] != 0 {
                 self.deepslate_ores[deep_idx]
@@ -701,13 +973,14 @@ impl OverworldGenerator {
         }
     }
     fn marine_block_at(&self, biome: Biome, x: i32, y: i32, z: i32, top: i32) -> Option<u32> {
+        let sea_level = self.blueprint.as_ref().map(|bp| bp.sea_level).unwrap_or(62);
         if !biome.is_ocean() || y <= top {
             return None;
         }
         let col_hash = Self::hash_2d_u64(self.seed ^ 0x4d41_5249, x, z);
         if biome == Biome::FrozenOcean {
             let ice_noise = Self::smooth_noise_scaled(self.seed ^ 0x4943_4542, x, z, 20.0);
-            if ice_noise > 0.66 && (62..=64).contains(&y) {
+            if ice_noise > 0.66 && (sea_level..=sea_level + 2).contains(&y) {
                 let id = if ice_noise > 0.78 && self.blue_ice_id != 0 {
                     self.blue_ice_id
                 } else {
@@ -718,14 +991,14 @@ impl OverworldGenerator {
                 }
             }
         }
-        if y > 62 {
+        if y > sea_level {
             return None;
         }
         if biome == Biome::WarmOcean {
             let reef_noise = Self::smooth_noise_scaled(self.seed ^ 0x434f_5241, x, z, 12.0);
             if reef_noise > 0.62 {
                 let reef_h = 1 + ((col_hash >> 4) % 3) as i32;
-                if y <= top + reef_h && y < 61 {
+                if y <= top + reef_h && y < sea_level - 1 {
                     if self.sponge_id != 0 && (col_hash & 0x3F) == 0 && y == top + 1 {
                         return Some(self.sponge_id);
                     }
@@ -734,7 +1007,7 @@ impl OverworldGenerator {
                         return Some(cid);
                     }
                 } else if y == top + reef_h + 1
-                    && y < 62
+                    && y < sea_level
                     && self.sea_pickle_id != 0
                     && (col_hash & 0x0F) == 0
                 {
@@ -742,7 +1015,7 @@ impl OverworldGenerator {
                 }
             }
         }
-        if y == top + 1 && self.seagrass_id != 0 && col_hash.is_multiple_of(7) && y < 62 {
+        if y == top + 1 && self.seagrass_id != 0 && col_hash.is_multiple_of(7) && y < sea_level {
             return Some(self.seagrass_id);
         }
         if matches!(biome, Biome::Ocean | Biome::DeepOcean | Biome::ColdOcean)
@@ -750,7 +1023,7 @@ impl OverworldGenerator {
             && col_hash.is_multiple_of(11)
         {
             let kelp_h = 1 + ((col_hash >> 8) % 4) as i32;
-            if y <= top + kelp_h && y <= 61 {
+            if y <= top + kelp_h && y < sea_level {
                 return Some(self.kelp_id);
             }
         }
@@ -761,6 +1034,19 @@ impl OverworldGenerator {
 impl WorldGenerator for OverworldGenerator {
     fn biome_at_3d(&self, x: i32, y: i32, z: i32) -> i32 {
         let surface = self.biome_at(x, z).bedrock_id();
+        if let Some(ref bp) = self.blueprint {
+            if !bp.caves_enabled
+                || !bp.flat_layers.is_empty()
+                || matches!(
+                    bp.preset,
+                    crate::packs::WorldPreset::Superflat
+                        | crate::packs::WorldPreset::VoidSkyblock
+                        | crate::packs::WorldPreset::SingleBiome
+                )
+            {
+                return surface;
+            }
+        }
         if y < 48 {
             Self::cave_biome_at_seed(self.seed, x, y, z).bedrock_id(surface)
         } else {
@@ -769,34 +1055,25 @@ impl WorldGenerator for OverworldGenerator {
     }
 
     fn base_block(&self, x: i32, y: i32, z: i32) -> u32 {
-        if let Some(bp) = crate::packs::active_world_blueprint() {
-            if let Some(ref layers) = bp.terrain.flat_layers {
-                if !layers.is_empty() {
-                    let floor = bp.terrain.bedrock_floor_y;
-                    if y < floor {
-                        return self.air_id;
-                    }
-                    let idx = (y - floor) as usize;
-                    if idx >= layers.len() {
-                        return self.air_id;
-                    }
-                    let name = layers[idx].as_str();
-                    return if name.contains("bedrock") {
-                        self.bedrock_id
-                    } else if name.contains("sandstone") && self.sandstone_id != 0 {
-                        self.sandstone_id
-                    } else if name.contains("grass") {
-                        self.surface_id
-                    } else {
-                        self.stone_id
-                    };
-                }
+        if let Some((floor_y, layers)) = self.effective_flat_layers() {
+            if y < floor_y {
+                return self.air_id;
             }
+            let idx = (y - floor_y) as usize;
+            return layers.get(idx).copied().unwrap_or(self.air_id);
         }
-        if y < -64 {
+        if self.is_void_skyblock() {
+            return self.skyblock_block(x, y, z);
+        }
+        let (floor_y, sea_level, aquifers_enabled) = self
+            .blueprint
+            .as_ref()
+            .map(|bp| (bp.bedrock_floor_y, bp.sea_level, bp.aquifers_enabled))
+            .unwrap_or((-64, 62, true));
+        if y < floor_y {
             return self.air_id;
         }
-        if y == -64 {
+        if y == floor_y {
             return self.bedrock_id;
         }
         let top = self.surface_y(x, z);
@@ -805,7 +1082,7 @@ impl WorldGenerator for OverworldGenerator {
             if let Some(marine_id) = self.marine_block_at(biome, x, y, z, top) {
                 return marine_id;
             }
-            if (biome.is_ocean() || biome == Biome::River) && y <= 62 && self.water_id != 0 {
+            if (biome.is_ocean() || biome == Biome::River) && y <= sea_level && self.water_id != 0 {
                 return self.water_id;
             }
             if biome == Biome::Desert || biome.is_ocean() || biome == Biome::River {
@@ -826,7 +1103,10 @@ impl WorldGenerator for OverworldGenerator {
             }
         } else {
             if y < top - 3 && self.is_cave(x, y, z) {
-                if y < 0 && !((-16..=16).contains(&x) && (-16..=16).contains(&z)) {
+                if aquifers_enabled
+                    && y < 0
+                    && !((-16..=16).contains(&x) && (-16..=16).contains(&z))
+                {
                     let aq = Self::smooth_noise_scaled(self.seed ^ 0x4151_5549, x, z, 28.0);
                     if y <= -48 && aq < 0.28 && self.lava_id != 0 {
                         return self.lava_id;
@@ -863,8 +1143,39 @@ impl WorldGenerator for OverworldGenerator {
     }
 
     fn fill_chunk_column(&self, x: i32, z: i32, min_y: i32, max_y: i32, out: &mut [u32]) -> i32 {
-        let top = self.surface_y(x, z);
         let biome = self.biome_at(x, z);
+        if let Some((floor_y, layers)) = self.effective_flat_layers() {
+            for (idx, y) in (min_y..=max_y).enumerate() {
+                if idx >= out.len() {
+                    break;
+                }
+                out[idx] = if y < floor_y {
+                    self.air_id
+                } else {
+                    layers
+                        .get((y - floor_y) as usize)
+                        .copied()
+                        .unwrap_or(self.air_id)
+                };
+            }
+            return biome.bedrock_id();
+        }
+        if self.is_void_skyblock() {
+            for (idx, y) in (min_y..=max_y).enumerate() {
+                if idx >= out.len() {
+                    break;
+                }
+                out[idx] = self.skyblock_block(x, y, z);
+            }
+            return biome.bedrock_id();
+        }
+
+        let (floor_y, sea_level, aquifers_enabled) = self
+            .blueprint
+            .as_ref()
+            .map(|bp| (bp.bedrock_floor_y, bp.sea_level, bp.aquifers_enabled))
+            .unwrap_or((-64, 62, true));
+        let top = self.surface_y(x, z);
         let is_desert = biome == Biome::Desert;
         let is_ocean = biome.is_ocean();
         let is_aquatic = is_ocean || biome == Biome::River;
@@ -884,14 +1195,14 @@ impl WorldGenerator for OverworldGenerator {
             if idx >= out.len() {
                 break;
             }
-            out[idx] = if y < -64 {
+            out[idx] = if y < floor_y {
                 self.air_id
-            } else if y == -64 {
+            } else if y == floor_y {
                 self.bedrock_id
             } else if y > top {
                 if let Some(marine_id) = self.marine_block_at(biome, x, y, z, top) {
                     marine_id
-                } else if is_aquatic && y <= 62 && self.water_id != 0 {
+                } else if is_aquatic && y <= sea_level && self.water_id != 0 {
                     self.water_id
                 } else if is_desert || is_aquatic {
                     self.air_id
@@ -901,7 +1212,7 @@ impl WorldGenerator for OverworldGenerator {
             } else if y == top {
                 top_block
             } else if y < top - 3 && self.is_cave(x, y, z) {
-                if y < 0 && !in_spawn_safe {
+                if aquifers_enabled && y < 0 && !in_spawn_safe {
                     if y <= -48 && aq < 0.28 && self.lava_id != 0 {
                         self.lava_id
                     } else if y <= -16 && aq > 0.72 && self.water_id != 0 {
@@ -2056,42 +2367,118 @@ mod tests {
 
     #[test]
     fn world_blueprint_superflat_vs_amplified_produces_distinct_terrain() {
-        let gen = OverworldGenerator::new(12345, 0, 1, 2, 3).with_biome_blocks(4, 5, 6);
+        let air = crate::redstone::block_state_hash_nbtx_props("minecraft:air", &[]);
+        let bedrock = crate::redstone::block_state_hash_nbtx_props("minecraft:bedrock", &[]);
+        let gold = crate::redstone::block_state_hash_nbtx_props("minecraft:gold_block", &[]);
+        let glass = crate::redstone::block_state_hash_nbtx_props("minecraft:glass", &[]);
+        let sandstone = crate::redstone::block_state_hash_nbtx_props("minecraft:sandstone", &[]);
 
-        let flat = crate::packs::WorldBlueprint {
-            id: "superflat_redstone".to_string(),
+        let flat_bp = crate::packs::WorldBlueprint {
+            id: "superflat_custom".to_string(),
             terrain: crate::packs::TerrainBlueprint {
+                preset: crate::packs::WorldPreset::Superflat,
                 flat_layers: Some(vec![
                     "minecraft:bedrock".to_string(),
-                    "minecraft:sandstone".to_string(),
-                    "minecraft:sandstone".to_string(),
+                    "minecraft:gold_block".to_string(),
+                    "minecraft:glass".to_string(),
                     "minecraft:sandstone".to_string(),
                 ]),
                 ..Default::default()
             },
             ..Default::default()
         };
-        crate::packs::set_active_world_blueprint(Some(flat));
-        assert_eq!(gen.surface_y(0, 0), -61);
-        assert_eq!(gen.surface_y(40, -35), -61);
-        assert_eq!(gen.base_block(40, -64, -35), 1); // bedrock
-        assert_eq!(gen.base_block(40, -61, -35), 5); // sandstone
-        assert_eq!(gen.base_block(40, -60, -35), 0); // air
+        let flat_gen = OverworldGenerator::new(12345, air, bedrock, 2, 3).with_blueprint(&flat_bp);
+        assert_eq!(flat_gen.surface_y(0, 0), -61);
+        assert_eq!(flat_gen.surface_y(40, -35), -61);
+        assert_eq!(flat_gen.base_block(40, -64, -35), bedrock);
+        assert_eq!(flat_gen.base_block(40, -63, -35), gold);
+        assert_eq!(flat_gen.base_block(40, -62, -35), glass);
+        assert_eq!(flat_gen.base_block(40, -61, -35), sandstone);
+        assert_eq!(flat_gen.base_block(40, -60, -35), air);
 
-        let amp = crate::packs::WorldBlueprint {
+        let mut col = vec![0u32; 6];
+        flat_gen.fill_chunk_column(40, -35, -64, -59, &mut col);
+        assert_eq!(col, vec![bedrock, gold, glass, sandstone, air, air]);
+
+        let amp_bp = crate::packs::WorldBlueprint {
             id: "amplified".to_string(),
             terrain: crate::packs::TerrainBlueprint {
+                preset: crate::packs::WorldPreset::Amplified,
                 base_height: 76,
                 height_scale: 2.35,
                 ..Default::default()
             },
             ..Default::default()
         };
-        crate::packs::set_active_world_blueprint(Some(amp));
-        let amp_h = gen.surface_y(40, -35);
+        let amp_gen = OverworldGenerator::new(12345, air, bedrock, 2, 3).with_blueprint(&amp_bp);
+        let amp_h = amp_gen.surface_y(40, -35);
         assert!(amp_h >= 76, "amplified height={} should be >= 76", amp_h);
         assert_ne!(amp_h, -61);
+    }
 
-        crate::packs::set_active_world_blueprint(None);
+    #[test]
+    fn world_blueprint_presets_and_params_work_end_to_end() {
+        let air = crate::redstone::block_state_hash_nbtx_props("minecraft:air", &[]);
+        let bedrock = crate::redstone::block_state_hash_nbtx_props("minecraft:bedrock", &[]);
+        let stone = crate::redstone::block_state_hash_nbtx_props("minecraft:stone", &[]);
+        let dirt = crate::redstone::block_state_hash_nbtx_props("minecraft:dirt", &[]);
+        let sand = crate::redstone::block_state_hash_nbtx_props("minecraft:sand", &[]);
+        let sandstone = crate::redstone::block_state_hash_nbtx_props("minecraft:sandstone", &[]);
+        let water = crate::redstone::block_state_hash_nbtx_props(
+            "minecraft:water",
+            &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
+        );
+        let emerald_block =
+            crate::redstone::block_state_hash_nbtx_props("minecraft:emerald_block", &[]);
+
+        // 1. VoidSkyblock: isla central en (0,63,0), vacío fuera de (-3..=3)
+        let sky_bp = crate::packs::WorldBlueprint {
+            id: "sky".to_string(),
+            terrain: crate::packs::TerrainBlueprint {
+                preset: crate::packs::WorldPreset::VoidSkyblock,
+                allowed_biomes: vec!["plains".to_string()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let sky_gen =
+            OverworldGenerator::new(77, air, bedrock, stone, dirt).with_blueprint(&sky_bp);
+        assert_eq!(sky_gen.base_block(0, 60, 0), bedrock);
+        assert_eq!(sky_gen.base_block(0, 62, 0), stone);
+        assert_eq!(sky_gen.base_block(0, 63, 0), dirt);
+        assert_eq!(sky_gen.base_block(32, 63, 32), air);
+        let mut sky_col = vec![0u32; 5];
+        sky_gen.fill_chunk_column(32, 32, 60, 64, &mut sky_col);
+        assert_eq!(sky_col, vec![air, air, air, air, air]);
+
+        // 2. SingleBiome + caves_enabled=false + aquifers_enabled=false + tree_chance=0 + ores custom
+        let custom_bp = crate::packs::WorldBlueprint {
+            id: "desert_rich".to_string(),
+            terrain: crate::packs::TerrainBlueprint {
+                preset: crate::packs::WorldPreset::SingleBiome,
+                caves_enabled: false,
+                aquifers_enabled: false,
+                tree_chance: 0.0,
+                allowed_biomes: vec!["desert".to_string()],
+                ..Default::default()
+            },
+            ores: vec![crate::packs::OreRule {
+                block: "minecraft:emerald_block".to_string(),
+                min_y: 10,
+                max_y: 20,
+                vein_size: 8,
+                veins_per_chunk: 8,
+                rarity: 1,
+            }],
+            ..Default::default()
+        };
+        let gen = OverworldGenerator::new(12345, air, bedrock, stone, dirt)
+            .with_biome_blocks(sand, sandstone, water)
+            .with_blueprint(&custom_bp);
+        assert_eq!(gen.biome_at(0, 0), Biome::Desert);
+        assert_eq!(gen.biome_at(240, -180), Biome::Desert);
+        assert!(!gen.is_cave(40, 15, 40));
+        assert_eq!(gen.base_block(40, 15, 40), emerald_block);
+        assert_eq!(gen.base_block(40, 5, 40), stone);
     }
 }

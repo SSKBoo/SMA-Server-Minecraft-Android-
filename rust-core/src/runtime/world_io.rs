@@ -165,77 +165,97 @@ pub fn delete_scheduled_task(id: u64) -> bool {
 }
 
 pub(crate) fn build_overworld_store() -> crate::world::ChunkStore {
+    build_overworld_store_with_blueprint(None, None)
+}
+
+pub(crate) fn build_overworld_store_with_blueprint(
+    blueprint: Option<&crate::packs::WorldBlueprint>,
+    world_seed: Option<i64>,
+) -> crate::world::ChunkStore {
     let air = air_block_runtime_id();
     let stone = block_state_hash_nbtx("minecraft:stone");
     let surface = block_state_hash_nbtx("minecraft:dirt");
     let bedrock = block_state_hash_nbtx("minecraft:bedrock");
-    let (is_overworld, seed) = server_config()
+    let (is_overworld, config_seed) = server_config()
         .lock()
         .map(|c| (c.generator == "overworld", c.level_seed))
         .unwrap_or((false, 12345));
-    let generator: Box<dyn crate::world::WorldGenerator> = if is_overworld {
-        Box::new(
-            crate::world::OverworldGenerator::new(seed, air, bedrock, stone, surface)
-                .with_survival_blocks(
-                    block_state_hash_nbtx("minecraft:oak_log"),
-                    block_state_hash_nbtx("minecraft:oak_leaves"),
-                    block_state_hash_nbtx("minecraft:coal_ore"),
-                    block_state_hash_nbtx("minecraft:iron_ore"),
-                    block_state_hash_nbtx("minecraft:redstone_ore"),
-                )
-                .with_biome_blocks(
-                    block_state_hash_nbtx("minecraft:sand"),
-                    block_state_hash_nbtx("minecraft:sandstone"),
-                    crate::redstone::block_state_hash_nbtx_props(
-                        "minecraft:water",
-                        &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
-                    ),
-                )
-                .with_marine_blocks(
-                    block_state_hash_nbtx("minecraft:kelp"),
-                    block_state_hash_nbtx("minecraft:seagrass"),
-                    block_state_hash_nbtx("minecraft:sea_pickle"),
-                    [
-                        block_state_hash_nbtx("minecraft:tube_coral_block"),
-                        block_state_hash_nbtx("minecraft:brain_coral_block"),
-                        block_state_hash_nbtx("minecraft:bubble_coral_block"),
-                        block_state_hash_nbtx("minecraft:fire_coral_block"),
-                        block_state_hash_nbtx("minecraft:horn_coral_block"),
-                    ],
-                    block_state_hash_nbtx("minecraft:sponge"),
-                    block_state_hash_nbtx("minecraft:packed_ice"),
-                    block_state_hash_nbtx("minecraft:blue_ice"),
-                )
-                .with_ola32_blocks(
-                    block_state_hash_nbtx("minecraft:deepslate"),
-                    block_state_hash_nbtx("minecraft:copper_ore"),
-                    block_state_hash_nbtx("minecraft:gold_ore"),
-                    block_state_hash_nbtx("minecraft:lapis_ore"),
-                    block_state_hash_nbtx("minecraft:emerald_ore"),
-                    block_state_hash_nbtx("minecraft:diamond_ore"),
-                    [
-                        block_state_hash_nbtx("minecraft:deepslate_coal_ore"),
-                        block_state_hash_nbtx("minecraft:deepslate_iron_ore"),
-                        block_state_hash_nbtx("minecraft:deepslate_copper_ore"),
-                        block_state_hash_nbtx("minecraft:deepslate_gold_ore"),
-                        block_state_hash_nbtx("minecraft:deepslate_redstone_ore"),
-                        block_state_hash_nbtx("minecraft:deepslate_lapis_ore"),
-                        block_state_hash_nbtx("minecraft:deepslate_emerald_ore"),
-                        block_state_hash_nbtx("minecraft:deepslate_diamond_ore"),
-                    ],
-                    block_state_hash_nbtx("minecraft:mycelium"),
-                    block_state_hash_nbtx("minecraft:red_mushroom_block"),
-                    block_state_hash_nbtx("minecraft:mud"),
-                    block_state_hash_nbtx("minecraft:moss_block"),
-                    block_state_hash_nbtx("minecraft:dripstone_block"),
-                    block_state_hash_nbtx("minecraft:sculk"),
-                    block_state_hash_nbtx("minecraft:pale_oak_log"),
-                    block_state_hash_nbtx("minecraft:pale_oak_leaves"),
-                    block_state_hash_nbtx("minecraft:creaking_heart"),
-                    block_state_hash_nbtx("minecraft:cherry_log"),
-                    block_state_hash_nbtx("minecraft:cherry_leaves"),
+    let seed = if let Some(bp) = blueprint {
+        world_seed.or(bp.seed).unwrap_or(config_seed)
+    } else {
+        config_seed
+    };
+    let make_overworld_gen = || {
+        let lava = crate::redstone::block_state_hash_nbtx_props(
+            "minecraft:lava",
+            &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
+        );
+        crate::world::OverworldGenerator::new(seed, air, bedrock, stone, surface)
+            .with_lava_aquifer(lava)
+            .with_survival_blocks(
+                block_state_hash_nbtx("minecraft:oak_log"),
+                block_state_hash_nbtx("minecraft:oak_leaves"),
+                block_state_hash_nbtx("minecraft:coal_ore"),
+                block_state_hash_nbtx("minecraft:iron_ore"),
+                block_state_hash_nbtx("minecraft:redstone_ore"),
+            )
+            .with_biome_blocks(
+                block_state_hash_nbtx("minecraft:sand"),
+                block_state_hash_nbtx("minecraft:sandstone"),
+                crate::redstone::block_state_hash_nbtx_props(
+                    "minecraft:water",
+                    &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
                 ),
-        )
+            )
+            .with_marine_blocks(
+                block_state_hash_nbtx("minecraft:kelp"),
+                block_state_hash_nbtx("minecraft:seagrass"),
+                block_state_hash_nbtx("minecraft:sea_pickle"),
+                [
+                    block_state_hash_nbtx("minecraft:tube_coral_block"),
+                    block_state_hash_nbtx("minecraft:brain_coral_block"),
+                    block_state_hash_nbtx("minecraft:bubble_coral_block"),
+                    block_state_hash_nbtx("minecraft:fire_coral_block"),
+                    block_state_hash_nbtx("minecraft:horn_coral_block"),
+                ],
+                block_state_hash_nbtx("minecraft:sponge"),
+                block_state_hash_nbtx("minecraft:packed_ice"),
+                block_state_hash_nbtx("minecraft:blue_ice"),
+            )
+            .with_ola32_blocks(
+                block_state_hash_nbtx("minecraft:deepslate"),
+                block_state_hash_nbtx("minecraft:copper_ore"),
+                block_state_hash_nbtx("minecraft:gold_ore"),
+                block_state_hash_nbtx("minecraft:lapis_ore"),
+                block_state_hash_nbtx("minecraft:emerald_ore"),
+                block_state_hash_nbtx("minecraft:diamond_ore"),
+                [
+                    block_state_hash_nbtx("minecraft:deepslate_coal_ore"),
+                    block_state_hash_nbtx("minecraft:deepslate_iron_ore"),
+                    block_state_hash_nbtx("minecraft:deepslate_copper_ore"),
+                    block_state_hash_nbtx("minecraft:deepslate_gold_ore"),
+                    block_state_hash_nbtx("minecraft:deepslate_redstone_ore"),
+                    block_state_hash_nbtx("minecraft:deepslate_lapis_ore"),
+                    block_state_hash_nbtx("minecraft:deepslate_emerald_ore"),
+                    block_state_hash_nbtx("minecraft:deepslate_diamond_ore"),
+                ],
+                block_state_hash_nbtx("minecraft:mycelium"),
+                block_state_hash_nbtx("minecraft:red_mushroom_block"),
+                block_state_hash_nbtx("minecraft:mud"),
+                block_state_hash_nbtx("minecraft:moss_block"),
+                block_state_hash_nbtx("minecraft:dripstone_block"),
+                block_state_hash_nbtx("minecraft:sculk"),
+                block_state_hash_nbtx("minecraft:pale_oak_log"),
+                block_state_hash_nbtx("minecraft:pale_oak_leaves"),
+                block_state_hash_nbtx("minecraft:creaking_heart"),
+                block_state_hash_nbtx("minecraft:cherry_log"),
+                block_state_hash_nbtx("minecraft:cherry_leaves"),
+            )
+    };
+    let generator: Box<dyn crate::world::WorldGenerator> = if let Some(bp) = blueprint {
+        Box::new(make_overworld_gen().with_blueprint(bp))
+    } else if is_overworld {
+        Box::new(make_overworld_gen())
     } else {
         Box::new(crate::world::FlatSpawnGenerator::new(air, stone, surface))
     };
@@ -243,6 +263,13 @@ pub(crate) fn build_overworld_store() -> crate::world::ChunkStore {
 }
 
 pub(crate) fn build_nether_store() -> crate::world::ChunkStore {
+    build_nether_store_with_blueprint(None, None)
+}
+
+pub(crate) fn build_nether_store_with_blueprint(
+    blueprint: Option<&crate::packs::NetherBlueprint>,
+    world_seed: Option<i64>,
+) -> crate::world::ChunkStore {
     let air = air_block_runtime_id();
     let bedrock = block_state_hash_nbtx("minecraft:bedrock");
     let netherrack = block_state_hash_nbtx("minecraft:netherrack");
@@ -251,28 +278,34 @@ pub(crate) fn build_nether_store() -> crate::world::ChunkStore {
         &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
     );
     let quartz = block_state_hash_nbtx("minecraft:nether_quartz_ore");
-    let seed = server_config()
+    let config_seed = server_config()
         .lock()
         .map(|c| c.level_seed)
         .unwrap_or(12345);
-    crate::world::ChunkStore::new(
-        air,
-        Box::new(crate::dimensions::NetherGenerator::new(
-            seed, air, bedrock, netherrack, lava, quartz,
-        )),
-    )
+    let seed = world_seed.unwrap_or(config_seed);
+    let mut gen =
+        crate::dimensions::NetherGenerator::new(seed, air, bedrock, netherrack, lava, quartz);
+    if let Some(bp) = blueprint {
+        gen = gen.with_blueprint(bp);
+    }
+    crate::world::ChunkStore::new(air, Box::new(gen))
 }
 
 pub(crate) fn build_end_store() -> crate::world::ChunkStore {
+    build_end_store_with_blueprint(None)
+}
+
+pub(crate) fn build_end_store_with_blueprint(
+    blueprint: Option<&crate::packs::TheEndBlueprint>,
+) -> crate::world::ChunkStore {
     let air = air_block_runtime_id();
     let end_stone = block_state_hash_nbtx("minecraft:end_stone");
     let obsidian = block_state_hash_nbtx("minecraft:obsidian");
-    crate::world::ChunkStore::new(
-        air,
-        Box::new(crate::dimensions::TheEndGenerator::new(
-            air, end_stone, obsidian,
-        )),
-    )
+    let mut gen = crate::dimensions::TheEndGenerator::new(air, end_stone, obsidian);
+    if let Some(bp) = blueprint {
+        gen = gen.with_blueprint(bp);
+    }
+    crate::world::ChunkStore::new(air, Box::new(gen))
 }
 
 pub fn world_store() -> &'static Mutex<crate::world::ChunkStore> {
@@ -289,9 +322,38 @@ pub fn end_store() -> &'static Mutex<crate::world::ChunkStore> {
 
 /// Reconstruye los stores de Overworld/Nether/End en RAM sin reiniciar el proceso (GAP-04).
 pub fn reload_world_stores(world_base: &str) {
-    let new_ow = build_overworld_store();
-    let new_ne = build_nether_store();
-    let new_ed = build_end_store();
+    let (frozen_bp, world_seed, active_id) = if !world_base.trim().is_empty() {
+        let fallback = server_config()
+            .lock()
+            .map(|c| c.server_name.clone())
+            .unwrap_or_else(|_| "BedrockDroid".to_string());
+        let wid = crate::storage::active_world_id(world_base, &fallback);
+        let wdir = crate::storage::world_dir(world_base, &wid);
+        let bp = crate::storage::load_world_blueprint(&wdir);
+        let seed = crate::storage::load_level_dat(&wdir).map(|d| d.random_seed);
+        (bp, seed, Some(wid))
+    } else {
+        (None, None, None)
+    };
+    if let (Some(ref wid), Some(ref bp)) = (&active_id, &frozen_bp) {
+        log::info!(
+            "[WorldBlueprint] Mundo '{}' usando blueprint congelado '{}' (preset={:?})",
+            wid,
+            bp.id,
+            bp.terrain.preset
+        );
+    }
+    let new_ow = build_overworld_store_with_blueprint(frozen_bp.as_ref(), world_seed);
+    let new_ne = build_nether_store_with_blueprint(
+        frozen_bp.as_ref().and_then(|b| b.nether.as_ref()),
+        if frozen_bp.is_some() {
+            world_seed
+        } else {
+            None
+        },
+    );
+    let new_ed =
+        build_end_store_with_blueprint(frozen_bp.as_ref().and_then(|b| b.the_end.as_ref()));
     if let Ok(mut ow) = world_store().lock() {
         *ow = new_ow;
     }

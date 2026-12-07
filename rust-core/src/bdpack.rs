@@ -640,6 +640,8 @@ pub fn import_and_activate_bdpack(
     std::fs::rename(&tmp_dir, &final_dir)
         .map_err(|e| format!("rename {:?}->{:?}: {}", tmp_dir, final_dir, e))?;
 
+    install_bundled_blueprints(engine_dir, &entries)?;
+
     let mut active_file = load_active_file(engine_dir);
     if auto_activate {
         if !active_file.active_pack_ids.contains(&manifest.pack_id) {
@@ -660,6 +662,38 @@ pub fn import_and_activate_bdpack(
         active: is_active,
         installed_path: final_dir.display().to_string(),
     })
+}
+
+fn install_bundled_blueprints(
+    engine_dir: &Path,
+    entries: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<String>, String> {
+    let engine_str = engine_dir.to_string_lossy();
+    let mut installed = Vec::new();
+    for (rel, raw_bytes) in entries {
+        let clean = validate_entry_rel_path(rel)?;
+        let Some(fname) = clean.strip_prefix("blueprints/") else {
+            continue;
+        };
+        if fname.contains('/') || !fname.ends_with(".bdworld.json") {
+            continue;
+        }
+        let valid_name = crate::json_packs::validate_pack_filename(fname)?;
+        let content = std::str::from_utf8(raw_bytes)
+            .map_err(|_| format!("Blueprint '{}' no es UTF-8 válido", clean))?;
+        crate::json_packs::ensure_default_packs(&engine_str)?;
+        let dest = engine_dir.join("packs").join("worlds").join(&valid_name);
+        if dest.exists() {
+            log::info!(
+                "[bdpack] Omitiendo blueprint '{}' porque ya existe una receta local en packs/worlds/",
+                valid_name
+            );
+            continue;
+        }
+        crate::json_packs::save_pack(&engine_str, "worlds", &valid_name, content)?;
+        installed.push(valid_name);
+    }
+    Ok(installed)
 }
 
 pub fn list_installed_bdpacks(engine_dir: &Path) -> Vec<InstalledBdpackInfo> {
@@ -924,6 +958,65 @@ mod tests {
         std::fs::write(&wrong_proto, build_zip_bytes(&zip_map2).unwrap()).unwrap();
         let ins2 = inspect_bdpack_plan(&wrong_proto);
         assert!(!ins2.valid);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bdpack_extracts_bundled_bdworld_json_without_overwriting_local_edits() {
+        let dir = temp_dir("bundled_bp");
+        let bdpack_file = dir.join("combo_sky.bdpack");
+        let engine_dir = dir.join("engine");
+
+        let sky_bp = crate::json_packs::WorldBlueprint {
+            id: "community_sky".to_string(),
+            name: "Community Skyblock".to_string(),
+            terrain: crate::json_packs::TerrainBlueprint {
+                preset: crate::json_packs::WorldPreset::VoidSkyblock,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let sky_json = serde_json::to_vec_pretty(&sky_bp).unwrap();
+
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "registries/item_registry.bin.z".to_string(),
+            vec![0xa2, 0x01, 0x00],
+        );
+        entries.insert(
+            "blueprints/community_sky.bdworld.json".to_string(),
+            sky_json,
+        );
+
+        let ins = write_bdpack_v1(&bdpack_file, "combo_sky", "world_bundle", &entries)
+            .expect("write combo");
+        assert!(ins.valid);
+
+        let info =
+            import_and_activate_bdpack(&bdpack_file, &engine_dir, false).expect("import combo");
+        assert_eq!(info.pack_id, "combo_sky");
+
+        let installed_bp = engine_dir
+            .join("packs")
+            .join("worlds")
+            .join("community_sky.bdworld.json");
+        assert!(installed_bp.is_file());
+
+        // Editar receta local y reimportar: NO debe sobrescribir la edición local
+        let custom_edited = crate::json_packs::WorldBlueprint {
+            name: "Edición Local Protegida".to_string(),
+            ..sky_bp
+        };
+        std::fs::write(
+            &installed_bp,
+            serde_json::to_string_pretty(&custom_edited).unwrap(),
+        )
+        .unwrap();
+        let _ = import_and_activate_bdpack(&bdpack_file, &engine_dir, false).expect("reimport");
+        let after: crate::json_packs::WorldBlueprint =
+            serde_json::from_str(&std::fs::read_to_string(&installed_bp).unwrap()).unwrap();
+        assert_eq!(after.name, "Edición Local Protegida");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

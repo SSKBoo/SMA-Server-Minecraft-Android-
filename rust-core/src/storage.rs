@@ -744,6 +744,22 @@ pub fn set_active_world_id(world_base: &str, world_id: &str) -> std::io::Result<
     Ok(id)
 }
 
+pub const WORLD_BLUEPRINT_FILENAME: &str = "world_blueprint.json";
+
+pub fn save_world_blueprint(
+    world_dir: &Path,
+    bp: &crate::packs::WorldBlueprint,
+) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(bp)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_atomic(&world_dir.join(WORLD_BLUEPRINT_FILENAME), &bytes)
+}
+
+pub fn load_world_blueprint(world_dir: &Path) -> Option<crate::packs::WorldBlueprint> {
+    let raw = std::fs::read_to_string(world_dir.join(WORLD_BLUEPRINT_FILENAME)).ok()?;
+    serde_json::from_str::<crate::packs::WorldBlueprint>(&raw).ok()
+}
+
 pub fn create_world_bundle(
     world_base: &str,
     name: &str,
@@ -759,11 +775,21 @@ pub fn create_world_bundle(
         ..Default::default()
     };
     save_level_dat(&wdir, &dat)?;
+
+    // Congela el blueprint activo al momento de crear el mundo para evitar cortes en chunks futuros.
+    let mut bp = crate::packs::load_selected_world_blueprint(world_base)
+        .or_else(crate::packs::active_world_blueprint)
+        .unwrap_or_default();
+    bp.seed = Some(seed);
+    save_world_blueprint(&wdir, &bp)?;
+
     let meta_json = serde_json::json!({
         "id": id,
         "name": dat.level_name,
         "seed": dat.random_seed,
         "game_type": dat.game_type,
+        "blueprint_id": bp.id,
+        "blueprint_preset": bp.terrain.preset,
     });
     if let Ok(bytes) = serde_json::to_vec_pretty(&meta_json) {
         let _ = write_atomic(&wdir.join("world_meta.json"), &bytes);

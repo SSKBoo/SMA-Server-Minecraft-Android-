@@ -212,12 +212,16 @@ fun WorldsAdminScreen(
 
                 // Blueprints de Mundo (.bdworld.json)
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         JsonPackSelectorSection(
                             title = "Blueprints de Mundo (.bdworld.json)",
                             area = "worlds",
                             defaultExportName = "custom_world.bdworld.json",
                             showApplyButton = false
+                        )
+                        Text(
+                            text = "Receta editable en texto plano (presets, capas, biomas, minerales). Al crear un mundo se congela dentro de worlds/<id>/world_blueprint.json para evitar cortes al cambiar el blueprint global.",
+                            style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
@@ -234,7 +238,7 @@ fun WorldsAdminScreen(
                                 Text("Paquetes de Mundo (.bdpack v1)", fontWeight = FontWeight.Bold)
                                 HelpTooltipIcon(
                                     title = "Paquete .bdpack v1",
-                                    explanation = "Contenedor validado por SHA-256 que extrae registros pesados (ítems, biomas y entidades V2225) del APK y los activa en caliente."
+                                    explanation = "Contenedor ZIP validado por SHA-256 para repartir combos cerrados a la comunidad: registros V2225, blueprints .bdworld.json opcionales y packs."
                                 )
                             }
                             OutlinedButton(onClick = { bdpackPicker.launch(arrayOf("*/*")) }) {

@@ -4526,10 +4526,10 @@ pub fn build_v2225_set_health_bytes(health: i32) -> Bytes {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    static GLOBAL_WORLD_TEST_MUTEX: Mutex<()> = Mutex::new(());
+    pub(crate) static GLOBAL_WORLD_TEST_MUTEX: Mutex<()> = Mutex::new(());
 
     #[test]
     fn creative_content_is_populated_with_starter_items() {
@@ -4632,6 +4632,9 @@ mod tests {
 
     #[test]
     fn motd_advertisement_matches_minecraft_bedrock_format() {
+        let _world_test_guard = GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let motd = build_bedrock_advertisement("BedrockDroid RS\0\"Test\"", 19132);
         let sid = server_id();
         assert!(sid > 0 && sid <= i64::MAX as u64);
@@ -6294,5 +6297,60 @@ mod tests {
             .get(&cb_pos)
             .map(|cb| cb.last_success)
             .unwrap_or(false));
+    }
+
+    #[test]
+    fn per_world_frozen_blueprint_prevents_chunk_walls_when_global_changes() {
+        let _world_test_guard = GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "bdr_frozen_bp_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(1)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.to_string_lossy().to_string();
+        crate::packs::ensure_default_packs(&base).unwrap();
+
+        // 1. Seleccionar superflat_redstone y crear MundoPlano
+        crate::packs::select_active_pack(&base, "worlds", "superflat_redstone.bdworld.json")
+            .unwrap();
+        let res1 = create_world_json(&base, "MundoPlano", 101, 1);
+        assert!(res1.contains("MundoPlano"), "{}", res1);
+        assert!(crate::storage::world_dir(&base, "MundoPlano")
+            .join(crate::storage::WORLD_BLUEPRINT_FILENAME)
+            .is_file());
+
+        // 2. Cambiar blueprint global a amplified y crear MundoAmp
+        crate::packs::select_active_pack(&base, "worlds", "amplified.bdworld.json").unwrap();
+        let res2 = create_world_json(&base, "MundoAmp", 202, 0);
+        assert!(res2.contains("MundoAmp"), "{}", res2);
+
+        let sandstone = block_state_hash_nbtx("minecraft:sandstone");
+        let air = air_block_runtime_id();
+
+        // 3. Seleccionar MundoPlano: sigue generando superflat aunque el global sea amplified
+        let sel1 = select_active_world(&base, "MundoPlano");
+        assert!(sel1.contains("\"ok\":true"), "{}", sel1);
+        {
+            let ws = world_store().lock().expect("ws flat");
+            assert_eq!(ws.get_block(40, -61, -35), sandstone);
+            assert_eq!(ws.get_block(40, -60, -35), air);
+        }
+
+        // 4. Seleccionar MundoAmp: genera terreno alto amplified (>= 76, fuera de zona de cuevas)
+        let sel2 = select_active_world(&base, "MundoAmp");
+        assert!(sel2.contains("\"ok\":true"), "{}", sel2);
+        {
+            let ws = world_store().lock().expect("ws amp");
+            assert_ne!(ws.get_block(40, 75, -35), air);
+        }
+
+        crate::packs::set_active_world_blueprint(None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

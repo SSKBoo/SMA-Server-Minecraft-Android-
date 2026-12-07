@@ -73,6 +73,11 @@ pub struct NetherGenerator {
     pub netherrack_id: u32,
     pub lava_id: u32,
     pub quartz_ore_id: u32,
+    pub lava_level: i32,
+    pub floor_height: i32,
+    pub ceiling_height: i32,
+    pub quartz_rarity: u32,
+    pub flat_layers: Vec<u32>,
 }
 
 impl NetherGenerator {
@@ -91,12 +96,41 @@ impl NetherGenerator {
             netherrack_id,
             lava_id,
             quartz_ore_id,
+            lava_level: 31,
+            floor_height: 58,
+            ceiling_height: 75,
+            quartz_rarity: 41,
+            flat_layers: Vec::new(),
         }
+    }
+
+    pub fn with_blueprint(mut self, bp: &crate::packs::NetherBlueprint) -> Self {
+        self.lava_level = bp.lava_level.clamp(0, 120);
+        self.floor_height = bp.floor_height.clamp(1, 120);
+        self.ceiling_height = bp.ceiling_height.clamp(self.floor_height + 2, 126);
+        self.quartz_rarity = bp.quartz_rarity.max(1);
+        if let Some(ref layers) = bp.flat_layers {
+            self.flat_layers = layers
+                .iter()
+                .map(|name| crate::world::resolve_blueprint_block_id(name, self.air_id))
+                .collect();
+        }
+        self
     }
 }
 
 impl WorldGenerator for NetherGenerator {
     fn base_block(&self, x: i32, y: i32, z: i32) -> u32 {
+        if !self.flat_layers.is_empty() {
+            if y < 0 {
+                return self.air_id;
+            }
+            return self
+                .flat_layers
+                .get(y as usize)
+                .copied()
+                .unwrap_or(self.air_id);
+        }
         if !(0..=127).contains(&y) {
             return self.air_id;
         }
@@ -112,15 +146,17 @@ impl WorldGenerator for NetherGenerator {
                 return self.air_id;
             }
         }
-        if y <= 31 {
+        if y <= self.lava_level {
             return self.lava_id;
         }
-        if (32..=58).contains(&y) || (75..=118).contains(&y) {
+        if (self.lava_level + 1..=self.floor_height).contains(&y)
+            || (self.ceiling_height..=118).contains(&y)
+        {
             let h = ((self.seed as u64)
                 ^ (x as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 ^ (y as i64 as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
                 ^ (z as i64 as u64).wrapping_mul(0x94D0_49BB_1331_11EB))
-                % 41;
+                % u64::from(self.quartz_rarity.max(1));
             if self.quartz_ore_id != 0 && h == 0 {
                 return self.quartz_ore_id;
             }
@@ -143,6 +179,11 @@ pub struct TheEndGenerator {
     pub air_id: u32,
     pub end_stone_id: u32,
     pub obsidian_id: u32,
+    pub main_island_radius: i32,
+    pub pillars_enabled: bool,
+    pub outer_islands_enabled: bool,
+    pub outer_island_radius: i32,
+    pub flat_layers: Vec<u32>,
 }
 
 impl TheEndGenerator {
@@ -151,12 +192,41 @@ impl TheEndGenerator {
             air_id,
             end_stone_id,
             obsidian_id,
+            main_island_radius: 24,
+            pillars_enabled: true,
+            outer_islands_enabled: true,
+            outer_island_radius: 14,
+            flat_layers: Vec::new(),
         }
+    }
+
+    pub fn with_blueprint(mut self, bp: &crate::packs::TheEndBlueprint) -> Self {
+        self.main_island_radius = bp.main_island_radius.max(4);
+        self.pillars_enabled = bp.pillars_enabled;
+        self.outer_islands_enabled = bp.outer_islands_enabled;
+        self.outer_island_radius = bp.outer_island_radius.clamp(2, 28);
+        if let Some(ref layers) = bp.flat_layers {
+            self.flat_layers = layers
+                .iter()
+                .map(|name| crate::world::resolve_blueprint_block_id(name, self.air_id))
+                .collect();
+        }
+        self
     }
 }
 
 impl WorldGenerator for TheEndGenerator {
     fn base_block(&self, x: i32, y: i32, z: i32) -> u32 {
+        if !self.flat_layers.is_empty() {
+            if y < 0 {
+                return self.air_id;
+            }
+            return self
+                .flat_layers
+                .get(y as usize)
+                .copied()
+                .unwrap_or(self.air_id);
+        }
         // Plataforma segura en (0, 64, 0)
         if (-3..=3).contains(&x) && (-3..=3).contains(&z) {
             if y == 63 {
@@ -168,18 +238,20 @@ impl WorldGenerator for TheEndGenerator {
         }
         // Pilares de obsidian en círculo alrededor de (0, 0)
         let dist_sq = i64::from(x) * i64::from(x) + i64::from(z) * i64::from(z);
-        if (144..=196).contains(&dist_sq)
+        if self.pillars_enabled
+            && (144..=196).contains(&dist_sq)
             && (x.abs() == 12 || z.abs() == 12)
             && (64..=78).contains(&y)
         {
             return self.obsidian_id;
         }
-        // Isla central de end_stone (radio = 24)
-        if dist_sq <= 24 * 24 && (52..=63).contains(&y) {
+        // Isla central de end_stone
+        let main_sq = i64::from(self.main_island_radius) * i64::from(self.main_island_radius);
+        if dist_sq <= main_sq && (52..=63).contains(&y) {
             return self.end_stone_id;
         }
         // Islas exteriores del End más allá de 128 bloques del centro
-        if dist_sq > 128 * 128 && (54..=63).contains(&y) {
+        if self.outer_islands_enabled && dist_sq > 128 * 128 && (54..=63).contains(&y) {
             let rx = x.div_euclid(64);
             let rz = z.div_euclid(64);
             let h = ((rx as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -190,7 +262,9 @@ impl WorldGenerator for TheEndGenerator {
                 let cz = rz * 64 + 32;
                 let local_sq =
                     i64::from(x - cx) * i64::from(x - cx) + i64::from(z - cz) * i64::from(z - cz);
-                if local_sq <= 14 * 14 {
+                let outer_sq =
+                    i64::from(self.outer_island_radius) * i64::from(self.outer_island_radius);
+                if local_sq <= outer_sq {
                     return self.end_stone_id;
                 }
             }
@@ -365,5 +439,41 @@ mod tests {
             }
         }
         assert!(outer_end_stone, "deben existir islas exteriores en The End");
+    }
+
+    #[test]
+    fn nether_and_end_blueprints_override_terrain() {
+        let air = crate::redstone::block_state_hash_nbtx_props("minecraft:air", &[]);
+        let glass = crate::redstone::block_state_hash_nbtx_props("minecraft:glass", &[]);
+        let netherrack = crate::redstone::block_state_hash_nbtx_props("minecraft:netherrack", &[]);
+        let lava = crate::redstone::block_state_hash_nbtx_props(
+            "minecraft:lava",
+            &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
+        );
+
+        let nether = NetherGenerator::new(99, air, 7, netherrack, lava, 153).with_blueprint(
+            &crate::packs::NetherBlueprint {
+                lava_level: 10,
+                flat_layers: Some(vec![
+                    "minecraft:netherrack".into(),
+                    "minecraft:glass".into(),
+                ]),
+                ..Default::default()
+            },
+        );
+        assert_eq!(nether.base_block(5, 0, 5), netherrack);
+        assert_eq!(nether.base_block(5, 1, 5), glass);
+        assert_eq!(nether.base_block(5, 2, 5), air);
+
+        let end =
+            TheEndGenerator::new(air, 121, 49).with_blueprint(&crate::packs::TheEndBlueprint {
+                main_island_radius: 10,
+                pillars_enabled: false,
+                outer_islands_enabled: false,
+                ..Default::default()
+            });
+        assert_eq!(end.base_block(12, 70, 0), air); // sin pilares
+        assert_eq!(end.base_block(15, 60, 0), air); // radio reducido a 10
+        assert_eq!(end.base_block(8, 60, 0), 121);
     }
 }

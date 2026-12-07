@@ -4,15 +4,31 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldPreset {
+    #[default]
+    Overworld,
+    Superflat,
+    Amplified,
+    SingleBiome,
+    VoidSkyblock,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct TerrainBlueprint {
+    pub preset: WorldPreset,
     pub sea_level: i32,
     pub base_height: i32,
     pub height_scale: f64,
     pub continent_freq: f64,
     pub erosion_freq: f64,
+    pub caves_enabled: bool,
     pub cave_threshold: f64,
+    pub aquifers_enabled: bool,
+    pub tree_chance: f64,
+    pub allowed_biomes: Vec<String>,
     pub bedrock_floor_y: i32,
     pub build_limit_y: i32,
     pub flat_layers: Option<Vec<String>>,
@@ -21,12 +37,17 @@ pub struct TerrainBlueprint {
 impl Default for TerrainBlueprint {
     fn default() -> Self {
         Self {
+            preset: WorldPreset::Overworld,
             sea_level: 62,
             base_height: 61,
             height_scale: 1.0,
             continent_freq: 0.008,
             erosion_freq: 0.02,
+            caves_enabled: true,
             cave_threshold: 0.72,
+            aquifers_enabled: true,
+            tree_chance: 0.45,
+            allowed_biomes: Vec::new(),
             bedrock_floor_y: -64,
             build_limit_y: 319,
             flat_layers: None,
@@ -64,6 +85,7 @@ pub struct OreRule {
     pub max_y: i32,
     pub vein_size: u8,
     pub veins_per_chunk: u8,
+    pub rarity: u32,
 }
 
 impl Default for OreRule {
@@ -74,6 +96,61 @@ impl Default for OreRule {
             max_y: 56,
             vein_size: 8,
             veins_per_chunk: 6,
+            rarity: 0,
+        }
+    }
+}
+
+impl OreRule {
+    pub fn effective_rarity(&self) -> u64 {
+        if self.rarity > 0 {
+            u64::from(self.rarity)
+        } else {
+            u64::from((128u32 / u32::from(self.veins_per_chunk).max(1)).clamp(8, 128))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct NetherBlueprint {
+    pub lava_level: i32,
+    pub floor_height: i32,
+    pub ceiling_height: i32,
+    pub quartz_rarity: u32,
+    pub flat_layers: Option<Vec<String>>,
+}
+
+impl Default for NetherBlueprint {
+    fn default() -> Self {
+        Self {
+            lava_level: 31,
+            floor_height: 58,
+            ceiling_height: 75,
+            quartz_rarity: 41,
+            flat_layers: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct TheEndBlueprint {
+    pub main_island_radius: i32,
+    pub pillars_enabled: bool,
+    pub outer_islands_enabled: bool,
+    pub outer_island_radius: i32,
+    pub flat_layers: Option<Vec<String>>,
+}
+
+impl Default for TheEndBlueprint {
+    fn default() -> Self {
+        Self {
+            main_island_radius: 24,
+            pillars_enabled: true,
+            outer_islands_enabled: true,
+            outer_island_radius: 14,
+            flat_layers: None,
         }
     }
 }
@@ -132,6 +209,8 @@ pub struct WorldBlueprint {
     pub ores: Vec<OreRule>,
     pub structures: StructuresBlueprint,
     pub rules: WorldRulesBlueprint,
+    pub nether: Option<NetherBlueprint>,
+    pub the_end: Option<TheEndBlueprint>,
 }
 
 impl Default for WorldBlueprint {
@@ -152,25 +231,11 @@ impl Default for WorldBlueprint {
                     cave_biome: "dripstone_caves".to_string(),
                 },
             ],
-            ores: vec![
-                OreRule {
-                    block: "minecraft:coal_ore".to_string(),
-                    min_y: 0,
-                    max_y: 96,
-                    vein_size: 12,
-                    veins_per_chunk: 8,
-                },
-                OreRule::default(),
-                OreRule {
-                    block: "minecraft:diamond_ore".to_string(),
-                    min_y: -58,
-                    max_y: 12,
-                    vein_size: 4,
-                    veins_per_chunk: 2,
-                },
-            ],
+            ores: Vec::new(),
             structures: StructuresBlueprint::default(),
             rules: WorldRulesBlueprint::default(),
+            nether: None,
+            the_end: None,
         }
     }
 }
@@ -401,6 +466,7 @@ pub fn ensure_default_packs(engine_dir: &str) -> Result<(), String> {
         id: "amplified".to_string(),
         name: "Amplified Peaks".to_string(),
         terrain: TerrainBlueprint {
+            preset: WorldPreset::Amplified,
             sea_level: 62,
             base_height: 76,
             height_scale: 2.35,
@@ -415,9 +481,13 @@ pub fn ensure_default_packs(engine_dir: &str) -> Result<(), String> {
         id: "superflat_redstone".to_string(),
         name: "Superflat Redstone".to_string(),
         terrain: TerrainBlueprint {
+            preset: WorldPreset::Superflat,
             sea_level: 0,
             base_height: 4,
             height_scale: 0.0,
+            caves_enabled: false,
+            aquifers_enabled: false,
+            tree_chance: 0.0,
             bedrock_floor_y: -64,
             flat_layers: Some(vec![
                 "minecraft:bedrock".to_string(),
@@ -446,6 +516,7 @@ pub fn ensure_default_packs(engine_dir: &str) -> Result<(), String> {
         id: "cave_survival".to_string(),
         name: "Cave Survival".to_string(),
         terrain: TerrainBlueprint {
+            preset: WorldPreset::Overworld,
             sea_level: 40,
             base_height: 82,
             height_scale: 1.4,
@@ -459,6 +530,7 @@ pub fn ensure_default_packs(engine_dir: &str) -> Result<(), String> {
                 max_y: 96,
                 vein_size: 14,
                 veins_per_chunk: 12,
+                rarity: 16,
             },
             OreRule {
                 block: "minecraft:iron_ore".to_string(),
@@ -466,6 +538,7 @@ pub fn ensure_default_packs(engine_dir: &str) -> Result<(), String> {
                 max_y: 72,
                 vein_size: 10,
                 veins_per_chunk: 10,
+                rarity: 24,
             },
             OreRule {
                 block: "minecraft:diamond_ore".to_string(),
@@ -473,8 +546,31 @@ pub fn ensure_default_packs(engine_dir: &str) -> Result<(), String> {
                 max_y: 24,
                 vein_size: 6,
                 veins_per_chunk: 5,
+                rarity: 48,
             },
         ],
+        ..WorldBlueprint::default()
+    };
+    let void_skyblock = WorldBlueprint {
+        id: "void_skyblock".to_string(),
+        name: "Void Skyblock".to_string(),
+        terrain: TerrainBlueprint {
+            preset: WorldPreset::VoidSkyblock,
+            sea_level: 0,
+            base_height: 64,
+            height_scale: 0.0,
+            caves_enabled: false,
+            aquifers_enabled: false,
+            tree_chance: 0.0,
+            allowed_biomes: vec!["plains".to_string()],
+            ..TerrainBlueprint::default()
+        },
+        structures: StructuresBlueprint {
+            trees_enabled: false,
+            villages_enabled: false,
+            dungeons_enabled: false,
+            ruined_portals_enabled: false,
+        },
         ..WorldBlueprint::default()
     };
 
@@ -487,6 +583,10 @@ pub fn ensure_default_packs(engine_dir: &str) -> Result<(), String> {
     write_if_missing(
         &worlds_dir.join("cave_survival.bdworld.json"),
         &cave_survival,
+    )?;
+    write_if_missing(
+        &worlds_dir.join("void_skyblock.bdworld.json"),
+        &void_skyblock,
     )?;
 
     let bedrock_def = BedrockEditionPack::default();
@@ -630,6 +730,12 @@ pub fn select_active_pack(
     Ok(sel)
 }
 
+pub fn load_selected_world_blueprint(engine_dir: &str) -> Option<WorldBlueprint> {
+    let sel = load_active_packs(engine_dir).ok()?;
+    let raw = read_pack(engine_dir, "worlds", &sel.worlds).ok()?;
+    serde_json::from_str::<WorldBlueprint>(&raw).ok()
+}
+
 pub fn reload_active_packs(engine_dir: &str) -> Result<ActivePacksSelection, String> {
     set_active_packs_engine_dir(engine_dir);
     let sel = load_active_packs(engine_dir)?;
@@ -676,7 +782,7 @@ mod tests {
         ensure_default_packs(dir_str).unwrap();
 
         let worlds = list_packs(dir_str, "worlds").unwrap();
-        assert_eq!(worlds.len(), 4);
+        assert_eq!(worlds.len(), 5);
         assert!(worlds
             .iter()
             .any(|w| w.filename == "vanilla_26_60.bdworld.json"));
@@ -689,6 +795,9 @@ mod tests {
         assert!(worlds
             .iter()
             .any(|w| w.filename == "cave_survival.bdworld.json"));
+        assert!(worlds
+            .iter()
+            .any(|w| w.filename == "void_skyblock.bdworld.json"));
 
         // Editar vanilla_26_60.bdworld.json y verificar que re-semillar NO lo sobrescribe
         let custom_vanilla = WorldBlueprint {
@@ -737,6 +846,9 @@ mod tests {
 
     #[test]
     fn hot_reload_updates_active_bedrock_and_java_packs() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = temp_engine_dir("hot_reload");
         let dir_str = dir.to_str().unwrap();
         ensure_default_packs(dir_str).unwrap();
