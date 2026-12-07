@@ -28,6 +28,8 @@ import java.util.concurrent.atomic.AtomicLong
 object LogBuffer {
     const val DEFAULT_MAX_LINES = 500
     const val LOGCAT_STREAM_FILE_NAME = "logcat_pipe.log"
+    const val LOGCAT_STREAM_BACKUP_FILE_NAME = "logcat_pipe.log.1"
+    const val MAX_LOGCAT_STREAM_BYTES = 2L * 1024L * 1024L
 
     private val lock = Any()
     private val streamFileLock = Any()
@@ -138,18 +140,45 @@ object LogBuffer {
                     fos.close()
                 }
             }
-            val file = getLogcatStreamFile(ctx)
-            if (file.exists()) {
-                runCatching {
-                    FileOutputStream(file, false).use { fos ->
-                        fos.write(ByteArray(0))
-                        fos.flush()
-                        fos.close()
+            for (name in listOf(LOGCAT_STREAM_FILE_NAME, LOGCAT_STREAM_BACKUP_FILE_NAME)) {
+                val file = File(ctx.filesDir, name)
+                if (file.exists()) {
+                    runCatching {
+                        FileOutputStream(file, false).use { fos ->
+                            fos.write(ByteArray(0))
+                            fos.flush()
+                            fos.close()
+                        }
+                        file.delete()
                     }
-                    file.delete()
                 }
             }
         }
+    }
+
+    internal fun rotateStreamFileIfNeeded(
+        streamFile: File,
+        maxBytes: Long = MAX_LOGCAT_STREAM_BYTES
+    ): Boolean {
+        if (maxBytes <= 0L || !streamFile.exists() || streamFile.length() < maxBytes) {
+            return false
+        }
+        val backup = File(streamFile.parentFile, "${streamFile.name}.1")
+        if (backup.exists()) {
+            runCatching { backup.delete() }
+        }
+        val renamed = runCatching { streamFile.renameTo(backup) }.getOrDefault(false)
+        if (!renamed) {
+            runCatching { streamFile.copyTo(backup, overwrite = true) }
+            runCatching {
+                FileOutputStream(streamFile, false).use { fos ->
+                    fos.write(ByteArray(0))
+                    fos.flush()
+                }
+            }
+            runCatching { streamFile.delete() }
+        }
+        return true
     }
 
     fun snapshotText(entries: List<ConsoleLogLine> = _logs.value): String {
@@ -180,10 +209,16 @@ object LogBuffer {
             logcatJob = collectorScope.launch {
                 var streamFos: FileOutputStream? = null
                 var streamWriter: OutputStreamWriter? = null
+                var writtenBytes = 0L
                 try {
                     if (ctx != null) {
-                        streamFos = ctx.openFileOutput(LOGCAT_STREAM_FILE_NAME, Context.MODE_APPEND)
-                        streamWriter = OutputStreamWriter(streamFos, Charsets.UTF_8)
+                        synchronized(streamFileLock) {
+                            val streamFile = getLogcatStreamFile(ctx)
+                            rotateStreamFileIfNeeded(streamFile)
+                            writtenBytes = if (streamFile.exists()) streamFile.length() else 0L
+                            streamFos = ctx.openFileOutput(LOGCAT_STREAM_FILE_NAME, Context.MODE_APPEND)
+                            streamWriter = OutputStreamWriter(streamFos, Charsets.UTF_8)
+                        }
                     }
                     val proc = ProcessBuilder(*command)
                         .redirectErrorStream(true)
@@ -195,9 +230,20 @@ object LogBuffer {
                             val formatted = formatStreamLogcatLine(raw) ?: continue
                             if (streamWriter != null) {
                                 synchronized(streamFileLock) {
-                                    streamWriter.write(formatted)
-                                    streamWriter.write("\n")
-                                    streamWriter.flush()
+                                    streamWriter?.write(formatted)
+                                    streamWriter?.write("\n")
+                                    streamWriter?.flush()
+                                    writtenBytes += (formatted.toByteArray(Charsets.UTF_8).size + 1).toLong()
+                                    if (ctx != null && writtenBytes >= MAX_LOGCAT_STREAM_BYTES) {
+                                        runCatching { streamWriter?.flush() }
+                                        runCatching { streamWriter?.close() }
+                                        runCatching { streamFos?.close() }
+                                        val streamFile = getLogcatStreamFile(ctx)
+                                        rotateStreamFileIfNeeded(streamFile)
+                                        writtenBytes = if (streamFile.exists()) streamFile.length() else 0L
+                                        streamFos = ctx.openFileOutput(LOGCAT_STREAM_FILE_NAME, Context.MODE_APPEND)
+                                        streamWriter = OutputStreamWriter(streamFos, Charsets.UTF_8)
+                                    }
                                 }
                             }
                         }

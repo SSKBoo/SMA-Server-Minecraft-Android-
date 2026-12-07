@@ -82,7 +82,8 @@ object CrashLogFileManager {
         val candidates = listOfNotNull(
             getCrashLogFile(context),
             File(context.filesDir, CRASH_LOG_FILE_NAME),
-            File(context.filesDir, "logcat_pipe.log")
+            File(context.filesDir, "logcat_pipe.log"),
+            File(context.filesDir, "logcat_pipe.log.1")
         ).distinctBy { it.absolutePath }
 
         candidates.forEach { file ->
