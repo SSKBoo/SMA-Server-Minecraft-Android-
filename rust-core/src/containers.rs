@@ -111,6 +111,8 @@ struct ContainersDisk {
     #[serde(default)]
     dim_shulker_boxes: Vec<(DimBlockPos, Vec<SerSlot>)>,
     #[serde(default)]
+    dim_crafters: Vec<(DimBlockPos, Vec<SerSlot>)>,
+    #[serde(default)]
     shulker_item_payloads: Vec<(i32, Vec<SerSlot>)>,
     #[serde(default)]
     next_shulker_payload_id: i32,
@@ -131,6 +133,7 @@ pub struct ContainerStore {
     brewing_stands: HashMap<DimBlockPos, crate::brewing::BrewingStandState>,
     barrels: HashMap<DimBlockPos, [InvSlot; CHEST_SLOTS]>,
     shulker_boxes: HashMap<DimBlockPos, [InvSlot; CHEST_SLOTS]>,
+    crafters: HashMap<DimBlockPos, [InvSlot; 9]>,
     shulker_item_payloads: HashMap<i32, [InvSlot; CHEST_SLOTS]>,
     next_shulker_payload_id: i32,
     lru_order: std::collections::VecDeque<DimBlockPos>,
@@ -155,6 +158,7 @@ impl ContainerStore {
             + self.spilled_disk.dim_brewing_stands.len()
             + self.spilled_disk.dim_barrels.len()
             + self.spilled_disk.dim_shulker_boxes.len()
+            + self.spilled_disk.dim_crafters.len()
     }
 
     fn touch_lru(&mut self, key: DimBlockPos) {
@@ -172,6 +176,7 @@ impl ContainerStore {
             + self.brewing_stands.len()
             + self.barrels.len()
             + self.shulker_boxes.len()
+            + self.crafters.len()
     }
 
     fn evict_if_full(&mut self) {
@@ -242,6 +247,15 @@ impl ContainerStore {
             self.brewing_stands.remove(&empty_pos);
             return;
         }
+        if let Some(&empty_pos) = self
+            .crafters
+            .iter()
+            .find(|(_, slots)| slots.iter().all(|s| s.is_empty()))
+            .map(|(p, _)| p)
+        {
+            self.crafters.remove(&empty_pos);
+            return;
+        }
 
         // 2) Si todos contienen ítems, volcar el LRU a disco/archivo de respaldo antes de retirarlo de RAM.
         let victim = self
@@ -253,7 +267,8 @@ impl ContainerStore {
             .or_else(|| self.dispensers.keys().next().copied())
             .or_else(|| self.barrels.keys().next().copied())
             .or_else(|| self.shulker_boxes.keys().next().copied())
-            .or_else(|| self.brewing_stands.keys().next().copied());
+            .or_else(|| self.brewing_stands.keys().next().copied())
+            .or_else(|| self.crafters.keys().next().copied());
 
         if let Some(key) = victim {
             if let Some(slots) = self.chests.remove(&key) {
@@ -293,6 +308,10 @@ impl ContainerStore {
                     b.fuel_charges,
                     b.brew_time,
                 ));
+            } else if let Some(slots) = self.crafters.remove(&key) {
+                self.spilled_disk
+                    .dim_crafters
+                    .push((key, slots.iter().copied().map(SerSlot::from).collect()));
             }
             if let Some(dir) = &self.spill_dir {
                 let spill_path = dir.join("containers_spill.json");
@@ -452,8 +471,14 @@ impl ContainerStore {
             &f.slots
         } else if let Some(h) = self.hoppers.get(&key) {
             h
+        } else if let Some(d) = self.dispensers.get(&key) {
+            d
+        } else if let Some(b) = self.barrels.get(&key) {
+            b
+        } else if let Some(s) = self.shulker_boxes.get(&key) {
+            s
         } else {
-            self.dispensers.get(&key)?
+            self.crafters.get(&key)?
         };
         let total_slots = slots.len().max(1) as f32;
         let sum: f32 = slots
@@ -485,6 +510,12 @@ impl ContainerStore {
             h
         } else if let Some(d) = self.dispensers.get_mut(&key) {
             d
+        } else if let Some(b) = self.barrels.get_mut(&key) {
+            b
+        } else if let Some(s) = self.shulker_boxes.get_mut(&key) {
+            s
+        } else if let Some(cr) = self.crafters.get_mut(&key) {
+            cr
         } else {
             return false;
         };
@@ -531,6 +562,12 @@ impl ContainerStore {
             h
         } else if let Some(d) = self.dispensers.get_mut(&key) {
             d
+        } else if let Some(b) = self.barrels.get_mut(&key) {
+            b
+        } else if let Some(s) = self.shulker_boxes.get_mut(&key) {
+            s
+        } else if let Some(cr) = self.crafters.get_mut(&key) {
+            cr
         } else {
             &mut self.furnaces.get_mut(&key)?.slots[2..3]
         };
@@ -590,6 +627,11 @@ impl ContainerStore {
             self.touch_lru(to);
             return true;
         }
+        if let Some(cr) = self.crafters.remove(&from) {
+            self.crafters.insert(to, cr);
+            self.touch_lru(to);
+            return true;
+        }
         false
     }
 
@@ -607,6 +649,8 @@ impl ContainerStore {
             b
         } else if let Some(s) = self.shulker_boxes.get(&pos) {
             s
+        } else if let Some(cr) = self.crafters.get(&pos) {
+            cr
         } else {
             return 0;
         };
@@ -717,6 +761,20 @@ impl ContainerStore {
                 out.push(bs.fuel);
             }
         }
+        if let Some(slots) = self.barrels.remove(&key) {
+            for s in slots {
+                if !s.is_empty() {
+                    out.push(s);
+                }
+            }
+        }
+        if let Some(slots) = self.crafters.remove(&key) {
+            for s in slots {
+                if !s.is_empty() {
+                    out.push(s);
+                }
+            }
+        }
         out
     }
 
@@ -736,10 +794,17 @@ impl ContainerStore {
         completed
     }
 
-    /// Avanza 1 tick (20 TPS) todos los hornos activos. Devuelve actualizaciones `(pos, cook_time, burn_time, burn_duration)`.
-    pub fn tick_furnaces(&mut self) -> Vec<FurnaceTickUpdate> {
+    /// Avanza 1 tick (20 TPS) todos los hornos activos en todas las dimensiones.
+    pub fn tick_furnaces_with_dim(
+        &mut self,
+    ) -> Vec<(crate::dimensions::DimensionId, BlockPos, i32, i32, i32)> {
         let mut updates = Vec::new();
-        for (&(_dim, x, y, z), f) in self.furnaces.iter_mut() {
+        for (&(dim_i32, x, y, z), f) in self.furnaces.iter_mut() {
+            let dim = match dim_i32 {
+                1 => crate::dimensions::DimensionId::Nether,
+                2 => crate::dimensions::DimensionId::TheEnd,
+                _ => crate::dimensions::DimensionId::Overworld,
+            };
             let mut changed = false;
             if f.burn_time > 0 {
                 f.burn_time -= 1;
@@ -796,10 +861,18 @@ impl ContainerStore {
             }
 
             if changed {
-                updates.push(((x, y, z), f.cook_time, f.burn_time, f.burn_duration));
+                updates.push((dim, (x, y, z), f.cook_time, f.burn_time, f.burn_duration));
             }
         }
         updates
+    }
+
+    /// Avanza 1 tick (20 TPS) todos los hornos activos. Devuelve actualizaciones `(pos, cook_time, burn_time, burn_duration)`.
+    pub fn tick_furnaces(&mut self) -> Vec<FurnaceTickUpdate> {
+        self.tick_furnaces_with_dim()
+            .into_iter()
+            .map(|(_dim, pos, cook, burn, dur)| (pos, cook, burn, dur))
+            .collect()
     }
 
     pub fn save_to_world_dir(&self, world_dir: &Path) -> std::io::Result<()> {
@@ -951,6 +1024,11 @@ impl ContainerStore {
                 .filter(|(&(dim, _, _, _), _)| dim != 0)
                 .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
                 .collect(),
+            dim_crafters: self
+                .crafters
+                .iter()
+                .map(|(&pos, slots)| (pos, slots.iter().copied().map(SerSlot::from).collect()))
+                .collect(),
             shulker_item_payloads: self
                 .shulker_item_payloads
                 .iter()
@@ -1077,6 +1155,14 @@ impl ContainerStore {
                 arr[i] = InvSlot::from(s);
             }
             self.shulker_item_payloads.insert(id, arr);
+        }
+        self.crafters.clear();
+        for (pos, vec) in disk.dim_crafters {
+            let mut arr = [InvSlot::empty(); 9];
+            for (i, s) in vec.into_iter().take(9).enumerate() {
+                arr[i] = InvSlot::from(s);
+            }
+            self.crafters.insert(pos, arr);
         }
         self.next_shulker_payload_id = disk.next_shulker_payload_id;
         self.dispensers.clear();
@@ -1346,6 +1432,36 @@ impl ContainerStore {
             item,
         )
     }
+
+    pub fn crafter_mut_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> &mut [InvSlot; 9] {
+        let key = dim_key(dim, pos);
+        if !self.crafters.contains_key(&key) {
+            self.evict_if_full();
+        }
+        self.crafters
+            .entry(key)
+            .or_insert_with(|| [InvSlot::empty(); 9])
+    }
+
+    pub fn crafter_mut(&mut self, pos: (i32, i32, i32)) -> &mut [InvSlot; 9] {
+        self.crafter_mut_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
+
+    pub fn crafter_in_dim(
+        &self,
+        dim: crate::dimensions::DimensionId,
+        pos: (i32, i32, i32),
+    ) -> Option<&[InvSlot; 9]> {
+        self.crafters.get(&dim_key(dim, pos))
+    }
+
+    pub fn crafter(&self, pos: (i32, i32, i32)) -> Option<&[InvSlot; 9]> {
+        self.crafter_in_dim(crate::dimensions::DimensionId::Overworld, pos)
+    }
 }
 
 #[cfg(test)]
@@ -1539,5 +1655,53 @@ mod tests {
         };
         assert_eq!(store.spilled_count(), 1);
         assert_eq!(store.spilled_disk.dim_chests[0].1[0].count, 5);
+    }
+
+    #[test]
+    fn crafter_barrel_multidim_move_and_disk_roundtrip_work() {
+        let mut store = ContainerStore::new();
+        let nether = crate::dimensions::DimensionId::Nether;
+        let the_end = crate::dimensions::DimensionId::TheEnd;
+        let bpos = (5, 70, 5);
+        let cpos = (8, 64, 8);
+        let item = InvSlot {
+            network_id: 17,
+            count: 2,
+            block_runtime_id: 42,
+            ..Default::default()
+        };
+        assert!(store.barrel_mut_in_dim(nether, bpos)[0].is_empty());
+        assert!(store.insert_one_into_in_dim(nether, bpos, item));
+        let taken = store
+            .take_one_from_in_dim(nether, bpos)
+            .expect("take from nether barrel");
+        assert_eq!(taken.network_id, 17);
+
+        store.crafter_mut_in_dim(the_end, cpos)[0] = item;
+        assert!(store.comparator_signal_at((2, cpos.0, cpos.1, cpos.2)) >= 1);
+        assert!(store.move_container((2, cpos.0, cpos.1, cpos.2), (2, cpos.0 + 1, cpos.1, cpos.2)));
+        assert!(store.crafter_in_dim(the_end, cpos).is_none());
+        assert_eq!(
+            store
+                .crafter_in_dim(the_end, (cpos.0 + 1, cpos.1, cpos.2))
+                .unwrap()[0]
+                .count,
+            2
+        );
+
+        let tmp =
+            std::env::temp_dir().join(format!("bedrockdroid_fase3_crafter_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        store.save_to_world_dir(&tmp).expect("save crafters");
+        let mut loaded = ContainerStore::new();
+        loaded.load_from_world_dir(&tmp);
+        assert_eq!(
+            loaded
+                .crafter_in_dim(the_end, (cpos.0 + 1, cpos.1, cpos.2))
+                .unwrap()[0]
+                .network_id,
+            17
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

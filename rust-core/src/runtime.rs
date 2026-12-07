@@ -1044,6 +1044,46 @@ pub fn redstone_engine() -> &'static Mutex<crate::redstone::RedstoneEngine> {
     REDSTONE_ENGINE.get_or_init(|| Mutex::new(crate::redstone::RedstoneEngine::new()))
 }
 
+pub fn redstone_engine_for_dim(
+    dim: crate::dimensions::DimensionId,
+) -> &'static Mutex<crate::redstone::RedstoneEngine> {
+    match dim {
+        crate::dimensions::DimensionId::Overworld => redstone_engine(),
+        crate::dimensions::DimensionId::Nether => &dimension_shards().nether.redstone,
+        crate::dimensions::DimensionId::TheEnd => &dimension_shards().the_end.redstone,
+    }
+}
+
+pub fn sculk_world_for_dim(
+    dim: crate::dimensions::DimensionId,
+) -> &'static Mutex<crate::copper_sculk::SculkWorld> {
+    match dim {
+        crate::dimensions::DimensionId::Overworld => sculk_world(),
+        crate::dimensions::DimensionId::Nether => &dimension_shards().nether.sculk,
+        crate::dimensions::DimensionId::TheEnd => &dimension_shards().the_end.sculk,
+    }
+}
+
+pub fn command_block_world_for_dim(
+    dim: crate::dimensions::DimensionId,
+) -> &'static Mutex<crate::command_blocks::CommandBlockWorld> {
+    match dim {
+        crate::dimensions::DimensionId::Overworld => command_block_world(),
+        crate::dimensions::DimensionId::Nether => &dimension_shards().nether.command_blocks,
+        crate::dimensions::DimensionId::TheEnd => &dimension_shards().the_end.command_blocks,
+    }
+}
+
+pub fn drop_world_for_dim(
+    dim: crate::dimensions::DimensionId,
+) -> &'static Mutex<crate::drops::DropWorld> {
+    match dim {
+        crate::dimensions::DimensionId::Overworld => drop_world(),
+        crate::dimensions::DimensionId::Nether => &dimension_shards().nether.drops,
+        crate::dimensions::DimensionId::TheEnd => &dimension_shards().the_end.drops,
+    }
+}
+
 pub fn drop_world() -> &'static Mutex<crate::drops::DropWorld> {
     DROP_WORLD.get_or_init(|| Mutex::new(crate::drops::DropWorld::new()))
 }
@@ -1299,7 +1339,321 @@ fn build_v2225_container_content_bytes(
     buf.freeze()
 }
 
-fn broadcast_redstone_updates(updates: Vec<crate::redstone::RedstoneUpdate>) {
+/// Abre un contenedor al interactuar con `ClickBlock` y devuelve los paquetes (`ContainerOpen` + `InventoryContent`)
+/// listos para enviar al jugador, actualizando `progress.open_container`.
+pub fn open_container_on_click_block(
+    progress: &mut SessionProgress,
+    clicked_block: u32,
+    pos: (i32, i32, i32),
+) -> Option<Vec<Bytes>> {
+    let dim = progress.dimension;
+    let chest_id = block_state_hash_nbtx("minecraft:chest");
+    let workbench_id = block_state_hash_nbtx("minecraft:crafting_table");
+    let furnace_id = block_state_hash_nbtx("minecraft:furnace");
+    let lit_furnace_id = block_state_hash_nbtx("minecraft:lit_furnace");
+    let anvil_id = block_state_hash_nbtx("minecraft:anvil");
+    let brewing_id = block_state_hash_nbtx("minecraft:brewing_stand");
+    let stonecutter_id = block_state_hash_nbtx("minecraft:stonecutter_block");
+    let smithing_id = block_state_hash_nbtx("minecraft:smithing_table");
+    let shulker_id = block_state_hash_nbtx("minecraft:shulker_box");
+    let ender_chest_id = block_state_hash_nbtx("minecraft:ender_chest");
+    let barrel_id = block_state_hash_nbtx("minecraft:barrel");
+    let dispenser_id = block_state_hash_nbtx("minecraft:dispenser");
+    let dropper_id = block_state_hash_nbtx("minecraft:dropper");
+    let hopper_id = block_state_hash_nbtx("minecraft:hopper");
+    let crafter_id = block_state_hash_nbtx("minecraft:crafter");
+
+    let mut alloc_wid = || {
+        let wid = (progress.next_window_id % 100).max(1);
+        progress.next_window_id = wid.wrapping_add(1).max(1);
+        wid
+    };
+
+    let mut out = Vec::new();
+    if clicked_block == chest_id {
+        let wid = alloc_wid();
+        progress.open_container = Some((wid, 0, pos));
+        out.push(crate::containers::build_v2225_container_open_bytes(
+            wid, 0, pos.0, pos.1, pos.2,
+        ));
+        if let Ok(mut cs) = container_store().lock() {
+            let slots = cs.chest_mut_in_dim(dim, pos);
+            #[cfg(feature = "protocol-core")]
+            out.push(build_v2225_container_content_bytes(wid, slots, 7));
+            #[cfg(not(feature = "protocol-core"))]
+            let _ = slots;
+        }
+        Some(out)
+    } else if clicked_block == barrel_id {
+        let wid = alloc_wid();
+        progress.open_container = Some((wid, 30, pos));
+        out.push(crate::containers::build_v2225_container_open_bytes(
+            wid, 0, pos.0, pos.1, pos.2,
+        ));
+        if let Ok(mut cs) = container_store().lock() {
+            let slots = cs.barrel_mut_in_dim(dim, pos);
+            #[cfg(feature = "protocol-core")]
+            out.push(build_v2225_container_content_bytes(wid, slots, 7));
+            #[cfg(not(feature = "protocol-core"))]
+            let _ = slots;
+        }
+        Some(out)
+    } else if clicked_block == dispenser_id || clicked_block == dropper_id {
+        let wid = alloc_wid();
+        let ctype = if clicked_block == dispenser_id {
+            6u8
+        } else {
+            7u8
+        };
+        progress.open_container = Some((wid, ctype, pos));
+        out.push(crate::containers::build_v2225_container_open_bytes(
+            wid, ctype, pos.0, pos.1, pos.2,
+        ));
+        if let Ok(mut cs) = container_store().lock() {
+            let slots = cs.dispenser_mut_in_dim(dim, pos);
+            #[cfg(feature = "protocol-core")]
+            out.push(build_v2225_container_content_bytes(wid, slots, 7));
+            #[cfg(not(feature = "protocol-core"))]
+            let _ = slots;
+        }
+        Some(out)
+    } else if clicked_block == hopper_id {
+        let wid = alloc_wid();
+        progress.open_container = Some((wid, 8, pos));
+        out.push(crate::containers::build_v2225_container_open_bytes(
+            wid, 8, pos.0, pos.1, pos.2,
+        ));
+        if let Ok(mut cs) = container_store().lock() {
+            let slots = cs.hopper_mut_in_dim(dim, pos);
+            #[cfg(feature = "protocol-core")]
+            out.push(build_v2225_container_content_bytes(wid, slots, 7));
+            #[cfg(not(feature = "protocol-core"))]
+            let _ = slots;
+        }
+        Some(out)
+    } else if clicked_block == crafter_id {
+        let wid = alloc_wid();
+        progress.open_container = Some((wid, 36, pos));
+        out.push(crate::containers::build_v2225_container_open_bytes(
+            wid, 36, pos.0, pos.1, pos.2,
+        ));
+        if let Ok(mut cs) = container_store().lock() {
+            let slots = cs.crafter_mut_in_dim(dim, pos);
+            #[cfg(feature = "protocol-core")]
+            out.push(build_v2225_container_content_bytes(wid, slots, 7));
+            #[cfg(not(feature = "protocol-core"))]
+            let _ = slots;
+        }
+        Some(out)
+    } else if clicked_block == workbench_id {
+        let wid = alloc_wid();
+        progress.open_container = Some((wid, 1, pos));
+        out.push(crate::containers::build_v2225_container_open_bytes(
+            wid, 1, pos.0, pos.1, pos.2,
+        ));
+        Some(out)
+    } else if clicked_block == furnace_id || clicked_block == lit_furnace_id {
+        let wid = alloc_wid();
+        progress.open_container = Some((wid, 2, pos));
+        out.push(crate::containers::build_v2225_container_open_bytes(
+            wid, 2, pos.0, pos.1, pos.2,
+        ));
+        if let Ok(mut cs) = container_store().lock() {
+            let f = cs.furnace_mut_in_dim(dim, pos);
+            #[cfg(feature = "protocol-core")]
+            out.push(build_v2225_container_content_bytes(wid, &f.slots, 8));
+            for (prop, val) in [(0, f.cook_time), (1, f.burn_time), (2, f.burn_duration)] {
+                out.push(crate::containers::build_v2225_container_set_data_bytes(
+                    wid, prop, val,
+                ));
+            }
+        }
+        Some(out)
+    } else if clicked_block == anvil_id
+        || clicked_block == brewing_id
+        || clicked_block == stonecutter_id
+        || clicked_block == smithing_id
+    {
+        let wid = alloc_wid();
+        let ctype: u8 = if clicked_block == anvil_id {
+            5
+        } else if clicked_block == brewing_id {
+            if let Ok(mut cs) = container_store().lock() {
+                let _ = cs.brewing_stand_mut_in_dim(dim, pos);
+            }
+            4
+        } else if clicked_block == stonecutter_id {
+            26
+        } else {
+            29
+        };
+        progress.open_container = Some((wid, ctype, pos));
+        out.push(crate::containers::build_v2225_container_open_bytes(
+            wid, ctype, pos.0, pos.1, pos.2,
+        ));
+        Some(out)
+    } else if clicked_block == shulker_id {
+        let wid = alloc_wid();
+        progress.open_container = Some((wid, 13, pos));
+        out.push(crate::containers::build_v2225_container_open_bytes(
+            wid, 0, pos.0, pos.1, pos.2,
+        ));
+        if let Ok(mut cs) = container_store().lock() {
+            let slots = cs.shulker_mut_in_dim(dim, pos);
+            #[cfg(feature = "protocol-core")]
+            out.push(build_v2225_container_content_bytes(wid, slots, 7));
+            #[cfg(not(feature = "protocol-core"))]
+            let _ = slots;
+        }
+        Some(out)
+    } else if clicked_block == ender_chest_id {
+        let wid = alloc_wid();
+        progress.open_container = Some((wid, 27, pos));
+        out.push(crate::containers::build_v2225_container_open_bytes(
+            wid, 0, pos.0, pos.1, pos.2,
+        ));
+        #[cfg(feature = "protocol-core")]
+        out.push(build_v2225_container_content_bytes(
+            wid,
+            &progress.inventory.ender_chest,
+            7,
+        ));
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Procesa un `ItemStackRequest (0x93)` completo respetando la dimensión y tipo de contenedor abierto.
+/// Devuelve `(paquetes_respuesta_y_sync, items_dropeados)`.
+pub fn process_item_stack_request_for_player(
+    progress: &mut SessionProgress,
+    body: &[u8],
+) -> Option<(Vec<Bytes>, Vec<crate::inventory::InvSlot>)> {
+    let dim = progress.dimension;
+    let open = progress.open_container;
+    let req_res = match open {
+        Some((_, 0, cpos)) => container_store().lock().ok().and_then(|mut cs| {
+            crate::inventory::handle_item_stack_request_bytes_with_gui(
+                &mut progress.inventory,
+                crate::inventory::OpenGuiKind::Chest,
+                Some(cs.chest_mut_in_dim(dim, cpos)),
+                &mut progress.survival.xp_level,
+                body,
+            )
+        }),
+        Some((_, 2, fpos)) => container_store().lock().ok().and_then(|mut cs| {
+            crate::inventory::handle_item_stack_request_bytes_with_gui(
+                &mut progress.inventory,
+                crate::inventory::OpenGuiKind::Furnace,
+                Some(&mut cs.furnace_mut_in_dim(dim, fpos).slots),
+                &mut progress.survival.xp_level,
+                body,
+            )
+        }),
+        Some((_, ctype @ (6 | 7), dpos)) => container_store().lock().ok().and_then(|mut cs| {
+            crate::inventory::handle_item_stack_request_bytes_with_gui(
+                &mut progress.inventory,
+                crate::inventory::OpenGuiKind::from_container_type(ctype),
+                Some(cs.dispenser_mut_in_dim(dim, dpos)),
+                &mut progress.survival.xp_level,
+                body,
+            )
+        }),
+        Some((_, 8, hpos)) => container_store().lock().ok().and_then(|mut cs| {
+            crate::inventory::handle_item_stack_request_bytes_with_gui(
+                &mut progress.inventory,
+                crate::inventory::OpenGuiKind::Hopper,
+                Some(cs.hopper_mut_in_dim(dim, hpos)),
+                &mut progress.survival.xp_level,
+                body,
+            )
+        }),
+        Some((_, 13, spos)) => container_store().lock().ok().and_then(|mut cs| {
+            crate::inventory::handle_item_stack_request_bytes_with_gui(
+                &mut progress.inventory,
+                crate::inventory::OpenGuiKind::ShulkerBox,
+                Some(cs.shulker_mut_in_dim(dim, spos)),
+                &mut progress.survival.xp_level,
+                body,
+            )
+        }),
+        Some((_, 30, bpos)) => container_store().lock().ok().and_then(|mut cs| {
+            crate::inventory::handle_item_stack_request_bytes_with_gui(
+                &mut progress.inventory,
+                crate::inventory::OpenGuiKind::Barrel,
+                Some(cs.barrel_mut_in_dim(dim, bpos)),
+                &mut progress.survival.xp_level,
+                body,
+            )
+        }),
+        Some((_, 36, cpos)) => container_store().lock().ok().and_then(|mut cs| {
+            crate::inventory::handle_item_stack_request_bytes_with_gui(
+                &mut progress.inventory,
+                crate::inventory::OpenGuiKind::Crafter,
+                Some(cs.crafter_mut_in_dim(dim, cpos)),
+                &mut progress.survival.xp_level,
+                body,
+            )
+        }),
+        Some((_, ctype, _)) => crate::inventory::handle_item_stack_request_bytes_with_gui(
+            &mut progress.inventory,
+            crate::inventory::OpenGuiKind::from_container_type(ctype),
+            None,
+            &mut progress.survival.xp_level,
+            body,
+        ),
+        None => crate::inventory::handle_item_stack_request_bytes_with_gui(
+            &mut progress.inventory,
+            crate::inventory::OpenGuiKind::None,
+            None,
+            &mut progress.survival.xp_level,
+            body,
+        ),
+    }?;
+
+    let (resp, dropped) = req_res;
+    let was_ok = resp.get(3) == Some(&0x00);
+    let mut packets = vec![resp];
+    if was_ok {
+        #[cfg(feature = "protocol-core")]
+        packets.push(build_v2225_inventory_content_from_player(
+            &progress.inventory,
+        ));
+        if let Some((wid, ctype, cpos)) = open {
+            #[cfg(feature = "protocol-core")]
+            if matches!(ctype, 0 | 2 | 6 | 7 | 8 | 13 | 30 | 36) {
+                if let Ok(mut cs) = container_store().lock() {
+                    let (slots_vec, net_cid): (Vec<crate::inventory::InvSlot>, u8) = match ctype {
+                        0 => (cs.chest_mut_in_dim(dim, cpos).to_vec(), 7),
+                        2 => (cs.furnace_mut_in_dim(dim, cpos).slots.to_vec(), 8),
+                        6 | 7 => (cs.dispenser_mut_in_dim(dim, cpos).to_vec(), 7),
+                        8 => (cs.hopper_mut_in_dim(dim, cpos).to_vec(), 7),
+                        13 => (cs.shulker_mut_in_dim(dim, cpos).to_vec(), 7),
+                        30 => (cs.barrel_mut_in_dim(dim, cpos).to_vec(), 7),
+                        _ => (cs.crafter_mut_in_dim(dim, cpos).to_vec(), 7),
+                    };
+                    packets.push(build_v2225_container_content_bytes(
+                        wid, &slots_vec, net_cid,
+                    ));
+                }
+            }
+            #[cfg(not(feature = "protocol-core"))]
+            let _ = wid;
+            if let Ok(store) = store_for_dimension(dim).lock() {
+                if let Ok(mut rs) = redstone_engine_for_dim(dim).lock() {
+                    rs.notify_comparators_around(&store, (dim.as_i32(), cpos.0, cpos.1, cpos.2));
+                }
+            }
+        }
+    }
+    Some((packets, dropped))
+}
+
+fn broadcast_redstone_updates_in_dim(
+    dim: crate::dimensions::DimensionId,
+    updates: Vec<crate::redstone::RedstoneUpdate>,
+) {
     for u in updates {
         match u {
             crate::redstone::RedstoneUpdate::SetBlock {
@@ -1308,13 +1662,16 @@ fn broadcast_redstone_updates(updates: Vec<crate::redstone::RedstoneUpdate>) {
                 z,
                 runtime_id,
             } => {
-                invalidate_chunk_cache_block(0, x, z);
-                publish_broadcast(build_v2225_update_block_bytes(
-                    x,
-                    y,
-                    z,
-                    normalize_override_runtime_id(runtime_id),
-                ));
+                invalidate_chunk_cache_block(dim.as_i32(), x, z);
+                publish_to_dim(
+                    dim,
+                    build_v2225_update_block_bytes(
+                        x,
+                        y,
+                        z,
+                        normalize_override_runtime_id(runtime_id),
+                    ),
+                );
             }
             crate::redstone::RedstoneUpdate::BlockEvent {
                 x,
@@ -1323,9 +1680,10 @@ fn broadcast_redstone_updates(updates: Vec<crate::redstone::RedstoneUpdate>) {
                 event_type,
                 event_data,
             } => {
-                publish_broadcast(crate::redstone::build_v2225_block_event_bytes(
-                    x, y, z, event_type, event_data,
-                ));
+                publish_to_dim(
+                    dim,
+                    crate::redstone::build_v2225_block_event_bytes(x, y, z, event_type, event_data),
+                );
             }
             crate::redstone::RedstoneUpdate::PistonBlockActorData {
                 x,
@@ -1335,12 +1693,219 @@ fn broadcast_redstone_updates(updates: Vec<crate::redstone::RedstoneUpdate>) {
                 state,
                 progress,
             } => {
-                publish_broadcast(crate::redstone::build_v2225_piston_block_actor_data_bytes(
-                    x, y, z, sticky, state, progress,
-                ));
+                publish_to_dim(
+                    dim,
+                    crate::redstone::build_v2225_piston_block_actor_data_bytes(
+                        x, y, z, sticky, state, progress,
+                    ),
+                );
+            }
+            crate::redstone::RedstoneUpdate::MoveBlockEntity { from, to, applied } => {
+                if !applied {
+                    if let Ok(mut cs) = container_store().lock() {
+                        cs.move_container(
+                            (dim.as_i32(), from.0, from.1, from.2),
+                            (dim.as_i32(), to.0, to.1, to.2),
+                        );
+                    }
+                }
             }
         }
     }
+}
+
+fn broadcast_redstone_updates(updates: Vec<crate::redstone::RedstoneUpdate>) {
+    broadcast_redstone_updates_in_dim(crate::dimensions::DimensionId::Overworld, updates);
+}
+
+/// Emite una vibración Sculk en tiempo real respetando el orden canónico de locks:
+/// `store_for_dimension` -> (`sculk_world_for_dim`, `redstone_engine_for_dim`) -> liberar -> `publish_to_dim`.
+pub fn emit_sculk_vibration_in_dim(
+    dim: crate::dimensions::DimensionId,
+    src: (i32, i32, i32),
+    kind: crate::copper_sculk::VibrationKind,
+) -> Vec<((i32, i32, i32), u8)> {
+    let (triggered, shriek_summon, rs_updates) = if let Ok(mut store) =
+        store_for_dimension(dim).lock()
+    {
+        let (trig, summon) = if let Ok(mut sw) = sculk_world_for_dim(dim).lock() {
+            if sw.sensors.is_empty() && sw.shriekers.is_empty() {
+                (Vec::new(), None)
+            } else {
+                let trig = sw.emit_vibration(&store, src, kind);
+                let summon = if !trig.is_empty() {
+                    sw.on_vibration_near_shrieker(src)
+                } else {
+                    None
+                };
+                (trig, summon)
+            }
+        } else {
+            (Vec::new(), None)
+        };
+        let mut rsu = Vec::new();
+        if !trig.is_empty() {
+            if let Ok(mut rs) = redstone_engine_for_dim(dim).lock() {
+                for &(spos, _) in &trig {
+                    rs.notify_comparators_around(&store, (dim.as_i32(), spos.0, spos.1, spos.2));
+                    rsu.extend(rs.on_block_changed(&mut store, spos));
+                }
+            }
+        }
+        (trig, summon, rsu)
+    } else {
+        (Vec::new(), None, Vec::new())
+    };
+    broadcast_redstone_updates_in_dim(dim, rs_updates);
+    for &((sx, sy, sz), freq) in &triggered {
+        publish_to_dim(
+            dim,
+            crate::redstone::build_v2225_block_event_bytes(sx, sy, sz, 1, i32::from(freq)),
+        );
+    }
+    if let Some((wx, wy, wz)) = shriek_summon {
+        publish_to_dim(
+            dim,
+            crate::redstone::build_v2225_block_event_bytes(wx, wy, wz, 1, 4),
+        );
+        publish_to_dim(
+            dim,
+            build_v2225_raw_text_bytes(
+                "[Sculk] Un Screamer (Sculk Shrieker) alerta la presencia de un Warden cercano.",
+            ),
+        );
+    }
+    triggered
+}
+
+fn snapshot_command_block_positions(dim: crate::dimensions::DimensionId) -> Vec<(i32, i32, i32)> {
+    command_block_world_for_dim(dim)
+        .lock()
+        .map(|cbw| cbw.blocks.keys().copied().collect())
+        .unwrap_or_default()
+}
+
+fn eval_command_block_power(
+    positions: &[(i32, i32, i32)],
+    store: &crate::world::ChunkStore,
+    rs: &crate::redstone::RedstoneEngine,
+) -> Vec<((i32, i32, i32), bool)> {
+    positions
+        .iter()
+        .map(|&pos| (pos, rs.power_at(store, pos) > 0))
+        .collect()
+}
+
+/// Ejecuta los `CommandBlock` energizados (Impulse en flanco + Repeat + Chain) fuera de cualquier lock de mundo.
+pub fn step_command_blocks_for_dim(
+    dim: crate::dimensions::DimensionId,
+    power_states: &[((i32, i32, i32), bool)],
+) -> Vec<String> {
+    let mut queued: Vec<String> = Vec::new();
+    if let Ok(mut cbw) = command_block_world_for_dim(dim).lock() {
+        for &(pos, powered) in power_states {
+            let _ = cbw.set_redstone_power(pos, powered, &mut |cmd| {
+                queued.push(cmd.to_string());
+                true
+            });
+        }
+        if !cbw.blocks.is_empty() {
+            let _ = cbw.tick(&mut |cmd| {
+                queued.push(cmd.to_string());
+                true
+            });
+        }
+    }
+    for cmd in &queued {
+        let _ = execute_console_command(cmd);
+    }
+    queued
+}
+
+#[derive(Default)]
+struct SecondaryDimTickOutcome {
+    rs_updates: Vec<crate::redstone::RedstoneUpdate>,
+    fluid_updates: Vec<crate::fluids::FluidUpdate>,
+    drop_res: crate::drops::DropTickResult,
+    cb_power: Vec<((i32, i32, i32), bool)>,
+}
+
+fn tick_secondary_dimension(
+    dim: crate::dimensions::DimensionId,
+    rs_budget: usize,
+    rs_parity: crate::redstone::RedstoneParity,
+    dim_players: &[(SocketAddr, u64, f32, f32, f32)],
+) -> SecondaryDimTickOutcome {
+    let cb_positions = snapshot_command_block_positions(dim);
+    let mut outcome = if let Ok(mut store) = store_for_dimension(dim).lock() {
+        let (rsu, cbp) = if let (Ok(mut cs), Ok(mut dw), Ok(mut rs)) = (
+            container_store().lock(),
+            drop_world_for_dim(dim).lock(),
+            redstone_engine_for_dim(dim).lock(),
+        ) {
+            rs.set_parity(rs_parity);
+            let u = rs.drain_tick_budgeted_in_dim(
+                dim,
+                &mut store,
+                rs_budget,
+                Some(&mut cs),
+                Some(&mut dw),
+                None,
+            );
+            let p = eval_command_block_power(&cb_positions, &store, &rs);
+            (u, p)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let flu = fluid_engine()
+            .lock()
+            .map(|mut fe| fe.drain_tick_in_dim(dim, &mut store))
+            .unwrap_or_default();
+        let dr = drop_world_for_dim(dim)
+            .lock()
+            .map(|mut dw| dw.step_tick(&store, dim_players))
+            .unwrap_or_default();
+        SecondaryDimTickOutcome {
+            rs_updates: rsu,
+            fluid_updates: flu,
+            drop_res: dr,
+            cb_power: cbp,
+        }
+    } else {
+        SecondaryDimTickOutcome::default()
+    };
+
+    if !outcome.cb_power.is_empty()
+        || command_block_world_for_dim(dim)
+            .lock()
+            .map(|c| !c.blocks.is_empty())
+            .unwrap_or(false)
+    {
+        let _ = step_command_blocks_for_dim(dim, &outcome.cb_power);
+    }
+    if let Ok(mut sw) = sculk_world_for_dim(dim).lock() {
+        sw.tick();
+    }
+    if !outcome.rs_updates.is_empty() {
+        broadcast_redstone_updates_in_dim(dim, std::mem::take(&mut outcome.rs_updates));
+    }
+    for fu in &outcome.fluid_updates {
+        invalidate_chunk_cache_block(dim.as_i32(), fu.pos.0, fu.pos.2);
+        publish_to_dim(
+            dim,
+            build_v2225_update_block_bytes(fu.pos.0, fu.pos.1, fu.pos.2, fu.runtime_id),
+        );
+    }
+    for moved_item in &outcome.drop_res.moved {
+        publish_to_dim(
+            dim,
+            crate::drops::build_v2225_move_item_actor_bytes(moved_item),
+        );
+    }
+    for &rem_id in &outcome.drop_res.removed_ids {
+        publish_to_dim(dim, crate::drops::build_remove_drop_bytes(rem_id));
+    }
+    outcome
 }
 
 pub fn allow_list() -> &'static Mutex<crate::config::AllowList> {
@@ -5393,32 +5958,35 @@ fn on_block_placed_hook(
     rs: &mut crate::redstone::RedstoneEngine,
 ) {
     let dim_id = dim.as_i32();
-    if effective_id == block_state_hash_nbtx("minecraft:sculk_shrieker") {
-        if let Ok(mut sw) = sculk_world().lock() {
-            sw.register_shrieker((x, y, z));
-        }
-    } else if effective_id == block_state_hash_nbtx("minecraft:copper_block") {
-        if let Ok(mut cw) = copper_world().lock() {
-            cw.register((x, y, z), "copper_block");
-        }
-    } else if effective_id == block_state_hash_nbtx("minecraft:lightning_rod") {
-        if let Ok(mut ws) = weather_state().lock() {
-            ws.register_lightning_rod_in_dim(dim, (x, y, z));
-        }
-    }
+    let copper_bulb_id = block_state_hash_nbtx("minecraft:copper_bulb");
+    let copper_bulb_lit0_id = crate::redstone::block_state_hash_nbtx_props(
+        "minecraft:copper_bulb",
+        &[crate::redstone::NbtProp::Byte("lit", 0)],
+    );
+    let copper_bulb_lit1_id = crate::redstone::block_state_hash_nbtx_props(
+        "minecraft:copper_bulb",
+        &[crate::redstone::NbtProp::Byte("lit", 1)],
+    );
     let hopper_id = block_state_hash_nbtx("minecraft:hopper");
     let dispenser_id = block_state_hash_nbtx("minecraft:dispenser");
     let dropper_id = block_state_hash_nbtx("minecraft:dropper");
     let crafter_id = block_state_hash_nbtx("minecraft:crafter");
-    let copper_bulb_id = block_state_hash_nbtx("minecraft:copper_bulb");
     if effective_id == hopper_id {
         rs.register_hopper((x, y, z));
     } else if effective_id == dispenser_id || effective_id == dropper_id {
         rs.register_dispenser((x, y, z), effective_id == dispenser_id);
     } else if effective_id == crafter_id {
         rs.crafters.entry((dim_id, x, y, z)).or_default();
-    } else if effective_id == copper_bulb_id {
-        rs.copper_bulbs.entry((dim_id, x, y, z)).or_default();
+    } else if effective_id == copper_bulb_id
+        || effective_id == copper_bulb_lit0_id
+        || effective_id == copper_bulb_lit1_id
+    {
+        rs.copper_bulbs
+            .entry((dim_id, x, y, z))
+            .or_insert(crate::redstone::CopperBulbState {
+                lit: effective_id == copper_bulb_lit1_id,
+                was_powered: false,
+            });
     }
 }
 
@@ -5427,11 +5995,130 @@ fn on_block_broken_hook(
     x: i32,
     y: i32,
     z: i32,
-    prev_id: u32,
+    _prev_id: u32,
     rs: &mut crate::redstone::RedstoneEngine,
 ) {
-    let _ = prev_id;
     rs.on_block_removed((dim.as_i32(), x, y, z));
+}
+
+fn register_auxiliary_block_in_dim(
+    dim: crate::dimensions::DimensionId,
+    x: i32,
+    y: i32,
+    z: i32,
+    effective_id: u32,
+) {
+    let copper_bulb_id = block_state_hash_nbtx("minecraft:copper_bulb");
+    let copper_bulb_lit0_id = crate::redstone::block_state_hash_nbtx_props(
+        "minecraft:copper_bulb",
+        &[crate::redstone::NbtProp::Byte("lit", 0)],
+    );
+    let copper_bulb_lit1_id = crate::redstone::block_state_hash_nbtx_props(
+        "minecraft:copper_bulb",
+        &[crate::redstone::NbtProp::Byte("lit", 1)],
+    );
+    if effective_id == block_state_hash_nbtx("minecraft:conduit") {
+        if let Ok(mut cp) = conduit_positions().lock() {
+            cp.insert((dim, x, y, z));
+        }
+    } else if effective_id == block_state_hash_nbtx("minecraft:sculk_shrieker") {
+        if let Ok(mut sw) = sculk_world_for_dim(dim).lock() {
+            sw.register_shrieker((x, y, z));
+        }
+    } else if effective_id == block_state_hash_nbtx("minecraft:sculk_sensor") {
+        if let Ok(mut sw) = sculk_world_for_dim(dim).lock() {
+            sw.register_sensor((x, y, z), false, 1);
+        }
+    } else if effective_id == block_state_hash_nbtx("minecraft:calibrated_sculk_sensor") {
+        if let Ok(mut sw) = sculk_world_for_dim(dim).lock() {
+            sw.register_sensor((x, y, z), true, 12);
+        }
+    } else if effective_id == block_state_hash_nbtx("minecraft:copper_block") {
+        if dim == crate::dimensions::DimensionId::Overworld {
+            if let Ok(mut cw) = copper_world().lock() {
+                cw.register((x, y, z), "copper_block");
+            }
+        }
+    } else if effective_id == copper_bulb_id
+        || effective_id == copper_bulb_lit0_id
+        || effective_id == copper_bulb_lit1_id
+    {
+        if dim == crate::dimensions::DimensionId::Overworld {
+            if let Ok(mut cw) = copper_world().lock() {
+                cw.register((x, y, z), "copper_bulb");
+            }
+        }
+    } else if effective_id == block_state_hash_nbtx("minecraft:lightning_rod") {
+        if let Ok(mut ws) = weather_state().lock() {
+            ws.register_lightning_rod_in_dim(dim, (x, y, z));
+        }
+    } else if effective_id == block_state_hash_nbtx("minecraft:command_block")
+        || effective_id == block_state_hash_nbtx("minecraft:repeating_command_block")
+        || effective_id == block_state_hash_nbtx("minecraft:chain_command_block")
+    {
+        let mode = if effective_id == block_state_hash_nbtx("minecraft:repeating_command_block") {
+            crate::command_blocks::CommandBlockMode::Repeat
+        } else if effective_id == block_state_hash_nbtx("minecraft:chain_command_block") {
+            crate::command_blocks::CommandBlockMode::Chain
+        } else {
+            crate::command_blocks::CommandBlockMode::Impulse
+        };
+        if let Ok(mut cbw) = command_block_world_for_dim(dim).lock() {
+            cbw.blocks
+                .entry((x, y, z))
+                .or_insert_with(|| crate::command_blocks::CommandBlock {
+                    pos: (x, y, z),
+                    mode,
+                    facing: crate::command_blocks::CommandBlockFacing::East,
+                    conditional: false,
+                    command: String::new(),
+                    powered: false,
+                    auto: mode == crate::command_blocks::CommandBlockMode::Chain,
+                    last_success: false,
+                });
+        }
+    }
+}
+
+fn unregister_auxiliary_block_in_dim(
+    dim: crate::dimensions::DimensionId,
+    x: i32,
+    y: i32,
+    z: i32,
+    prev_id: u32,
+) {
+    if prev_id == block_state_hash_nbtx("minecraft:conduit") {
+        if let Ok(mut cp) = conduit_positions().lock() {
+            cp.remove(&(dim, x, y, z));
+        }
+    } else if prev_id == block_state_hash_nbtx("minecraft:lightning_rod") {
+        if let Ok(mut ws) = weather_state().lock() {
+            ws.unregister_lightning_rod_in_dim(dim, (x, y, z));
+        }
+    } else if prev_id == block_state_hash_nbtx("minecraft:sculk_sensor")
+        || prev_id == block_state_hash_nbtx("minecraft:calibrated_sculk_sensor")
+        || prev_id == block_state_hash_nbtx("minecraft:sculk_shrieker")
+    {
+        if let Ok(mut sw) = sculk_world_for_dim(dim).lock() {
+            sw.sensors.remove(&(x, y, z));
+            sw.shriekers.remove(&(x, y, z));
+        }
+    } else if dim == crate::dimensions::DimensionId::Overworld
+        && (prev_id == block_state_hash_nbtx("minecraft:copper_block")
+            || prev_id == block_state_hash_nbtx("minecraft:copper_bulb"))
+    {
+        if let Ok(mut cw) = copper_world().lock() {
+            cw.blocks.remove(&(x, y, z));
+            cw.bulbs.remove(&(x, y, z));
+        }
+    } else if prev_id == block_state_hash_nbtx("minecraft:command_block")
+        || prev_id == block_state_hash_nbtx("minecraft:repeating_command_block")
+        || prev_id == block_state_hash_nbtx("minecraft:chain_command_block")
+    {
+        if let Ok(mut cbw) = command_block_world_for_dim(dim).lock() {
+            let _ = cbw.remove((x, y, z));
+        }
+    }
 }
 
 /// Registra la colocación de un bloque en la dimensión indicada y la difunde a todos los peers.
@@ -5466,45 +6153,32 @@ pub fn apply_block_place_in_dim(
             fb.spawn_if_unsupported(&mut store, x, y, z, effective_id, sand_id, gravel_id)
         });
         if let Ok(mut fe) = fluid_engine().lock() {
-            fe.on_block_changed_in_dim(
-                crate::dimensions::DimensionId::Overworld,
-                &store,
-                (x, y, z),
-            );
-        }
-        if effective_id == block_state_hash_nbtx("minecraft:conduit") {
-            if let Ok(mut cp) = conduit_positions().lock() {
-                cp.insert((crate::dimensions::DimensionId::Overworld, x, y, z));
-            }
-        } else if effective_id == block_state_hash_nbtx("minecraft:sculk_shrieker") {
-            if let Ok(mut sw) = sculk_world().lock() {
-                sw.register_shrieker((x, y, z));
-            }
-        } else if effective_id == block_state_hash_nbtx("minecraft:copper_block") {
-            if let Ok(mut cw) = copper_world().lock() {
-                cw.register((x, y, z), "copper_block");
-            }
-        } else if effective_id == block_state_hash_nbtx("minecraft:lightning_rod") {
-            if let Ok(mut ws) = weather_state().lock() {
-                ws.register_lightning_rod_in_dim(
-                    crate::dimensions::DimensionId::Overworld,
-                    (x, y, z),
-                );
-            }
+            fe.on_block_changed_in_dim(dim, &store, (x, y, z));
         }
         let hopper_id = block_state_hash_nbtx("minecraft:hopper");
         let dispenser_id = block_state_hash_nbtx("minecraft:dispenser");
         let dropper_id = block_state_hash_nbtx("minecraft:dropper");
-        if effective_id == hopper_id {
+        let barrel_id = block_state_hash_nbtx("minecraft:barrel");
+        let crafter_id = block_state_hash_nbtx("minecraft:crafter");
+        if effective_id == hopper_id
+            || effective_id == dispenser_id
+            || effective_id == dropper_id
+            || effective_id == barrel_id
+            || effective_id == crafter_id
+        {
             if let Ok(mut cs) = container_store().lock() {
-                let _ = cs.hopper_mut((x, y, z));
-            }
-        } else if effective_id == dispenser_id || effective_id == dropper_id {
-            if let Ok(mut cs) = container_store().lock() {
-                let _ = cs.dispenser_mut((x, y, z));
+                if effective_id == hopper_id {
+                    let _ = cs.hopper_mut_in_dim(dim, (x, y, z));
+                } else if effective_id == dispenser_id || effective_id == dropper_id {
+                    let _ = cs.dispenser_mut_in_dim(dim, (x, y, z));
+                } else if effective_id == barrel_id {
+                    let _ = cs.barrel_mut_in_dim(dim, (x, y, z));
+                } else {
+                    let _ = cs.crafter_mut_in_dim(dim, (x, y, z));
+                }
             }
         }
-        let rsu = redstone_engine()
+        let rsu = redstone_engine_for_dim(dim)
             .lock()
             .map(|mut rs| {
                 on_block_placed_hook(dim, x, y, z, effective_id, &mut rs);
@@ -5515,6 +6189,7 @@ pub fn apply_block_place_in_dim(
     } else {
         (Vec::new(), None)
     };
+    register_auxiliary_block_in_dim(dim, x, y, z, effective_id);
     let final_id = if let Some(ref fb) = fell_fb {
         let falling_mob = crate::entities::MobEntity {
             runtime_id: fb.runtime_id,
@@ -5530,7 +6205,10 @@ pub fn apply_block_place_in_dim(
             burn_ticks: 0,
             tick_phase: 0,
         };
-        publish_broadcast(crate::entities::build_v2225_add_actor_bytes(&falling_mob));
+        publish_to_dim(
+            dim,
+            crate::entities::build_v2225_add_actor_bytes(&falling_mob),
+        );
         air_block_runtime_id()
     } else {
         effective_id
@@ -5545,7 +6223,12 @@ pub fn apply_block_place_in_dim(
         bedrock_id: final_id,
         java_state_id: crate::bridge::bedrock_to_java_block(final_id),
     });
-    broadcast_redstone_updates(rs_updates);
+    broadcast_redstone_updates_in_dim(dim, rs_updates);
+    let _ = emit_sculk_vibration_in_dim(
+        dim,
+        (x, y, z),
+        crate::copper_sculk::VibrationKind::BlockPlace,
+    );
 }
 
 /// Registra la rotura de un bloque en los overrides, spawnea su drop y la difunde a todos los peers.
@@ -5573,25 +6256,9 @@ pub fn apply_block_break_in_dim(
             .map(|mut fb| fb.trigger_column_above_spawned(&mut store, x, y, z, sand_id, gravel_id))
             .unwrap_or_default();
         if let Ok(mut fe) = fluid_engine().lock() {
-            fe.on_block_changed_in_dim(
-                crate::dimensions::DimensionId::Overworld,
-                &store,
-                (x, y, z),
-            );
+            fe.on_block_changed_in_dim(dim, &store, (x, y, z));
         }
-        if prev == block_state_hash_nbtx("minecraft:conduit") {
-            if let Ok(mut cp) = conduit_positions().lock() {
-                cp.remove(&(crate::dimensions::DimensionId::Overworld, x, y, z));
-            }
-        } else if prev == block_state_hash_nbtx("minecraft:lightning_rod") {
-            if let Ok(mut ws) = weather_state().lock() {
-                ws.unregister_lightning_rod_in_dim(
-                    crate::dimensions::DimensionId::Overworld,
-                    (x, y, z),
-                );
-            }
-        }
-        let rsu = redstone_engine()
+        let rsu = redstone_engine_for_dim(dim)
             .lock()
             .map(|mut rs| {
                 on_block_broken_hook(dim, x, y, z, prev, &mut rs);
@@ -5600,7 +6267,7 @@ pub fn apply_block_break_in_dim(
             .unwrap_or_default();
         let c_items = container_store()
             .lock()
-            .map(|mut cs| cs.take_all_items_at((x, y, z)))
+            .map(|mut cs| cs.take_all_items_at_in_dim(dim, (x, y, z)))
             .unwrap_or_default();
         (prev, next_id, rsu, c_items, fell)
     } else {
@@ -5612,9 +6279,10 @@ pub fn apply_block_break_in_dim(
             Vec::new(),
         )
     };
+    unregister_auxiliary_block_in_dim(dim, x, y, z, prev_id);
     let air_id = air_block_runtime_id();
     for ((fx, fy, fz), fb) in fell_above {
-        publish_broadcast(build_v2225_update_block_bytes(fx, fy, fz, air_id));
+        publish_to_dim(dim, build_v2225_update_block_bytes(fx, fy, fz, air_id));
         let falling_mob = crate::entities::MobEntity {
             runtime_id: fb.runtime_id,
             entity_type: "minecraft:falling_block".to_string(),
@@ -5629,9 +6297,12 @@ pub fn apply_block_break_in_dim(
             burn_ticks: 0,
             tick_phase: 0,
         };
-        publish_broadcast(crate::entities::build_v2225_add_actor_bytes(&falling_mob));
+        publish_to_dim(
+            dim,
+            crate::entities::build_v2225_add_actor_bytes(&falling_mob),
+        );
     }
-    publish_broadcast(build_v2225_update_block_bytes(x, y, z, next_id));
+    publish_to_dim(dim, build_v2225_update_block_bytes(x, y, z, next_id));
     invalidate_chunk_cache_block(dim.as_i32(), x, z);
     crate::bridge::cross_play_bus().publish(crate::bridge::UnifiedEvent::BlockUpdate {
         x,
@@ -5640,7 +6311,12 @@ pub fn apply_block_break_in_dim(
         bedrock_id: next_id,
         java_state_id: crate::bridge::bedrock_to_java_block(next_id),
     });
-    broadcast_redstone_updates(rs_updates);
+    broadcast_redstone_updates_in_dim(dim, rs_updates);
+    let _ = emit_sculk_vibration_in_dim(
+        dim,
+        (x, y, z),
+        crate::copper_sculk::VibrationKind::BlockDestroy,
+    );
     if let Some((net_id, block_rid, count)) = block_runtime_to_drop_item_at(prev_id, (x, y, z)) {
         spawn_drop_and_broadcast(
             net_id,
@@ -5699,18 +6375,6 @@ pub fn handle_auth_input_block_actions(
                     if let Ok(mut ph) = plugin_host().lock() {
                         let mut cb = RuntimeWasmCallbacks;
                         ph.dispatch_block_break(a.x, a.y, a.z, 0, &mut cb);
-                    }
-                    // Orden canónico de locks: world_store() -> sculk_world() (nunca sculk_world() antes que world_store())
-                    if let Ok(store) = world_store().lock() {
-                        if let Ok(mut sw) = sculk_world().lock() {
-                            if !sw.sensors.is_empty() {
-                                let _ = sw.emit_vibration(
-                                    &store,
-                                    (a.x, a.y, a.z),
-                                    crate::copper_sculk::VibrationKind::BlockDestroy,
-                                );
-                            }
-                        }
                     }
                     if let Ok(sh) = script_host().lock() {
                         if !sh.handlers.is_empty() {
@@ -9169,21 +9833,6 @@ pub fn handle_bedrock_session_data(
                                                     .lock()
                                                     .map(|s| s.get_block(pos.x, pos.y, pos.z))
                                                     .unwrap_or(0);
-                                            let chest_id = block_state_hash_nbtx("minecraft:chest");
-                                            let workbench_id =
-                                                block_state_hash_nbtx("minecraft:crafting_table");
-                                            let furnace_id =
-                                                block_state_hash_nbtx("minecraft:furnace");
-                                            let lit_furnace_id =
-                                                block_state_hash_nbtx("minecraft:lit_furnace");
-                                            let anvil_id = block_state_hash_nbtx("minecraft:anvil");
-                                            let brewing_id =
-                                                block_state_hash_nbtx("minecraft:brewing_stand");
-                                            let stonecutter_id = block_state_hash_nbtx(
-                                                "minecraft:stonecutter_block",
-                                            );
-                                            let smithing_id =
-                                                block_state_hash_nbtx("minecraft:smithing_table");
                                             let bed_id = block_state_hash_nbtx("minecraft:bed");
                                             let red_bed_id =
                                                 block_state_hash_nbtx("minecraft:red_bed");
@@ -9218,159 +9867,17 @@ pub fn handle_bedrock_session_data(
                                                     ));
                                                 }
                                                 container_handled = true;
-                                            } else if clicked_block == chest_id {
-                                                let wid = (progress.next_window_id % 100).max(1);
-                                                progress.next_window_id =
-                                                    wid.wrapping_add(1).max(1);
-                                                progress.open_container =
-                                                    Some((wid, 0, (pos.x, pos.y, pos.z)));
-                                                publish_to(
-                                                    BroadcastTarget::Only(peer_addr),
-                                                    crate::containers::build_v2225_container_open_bytes(
-                                                        wid, 0, pos.x, pos.y, pos.z,
-                                                    ),
-                                                );
-                                                if let Ok(mut cs) = container_store().lock() {
-                                                    let slots = cs.chest_mut((pos.x, pos.y, pos.z));
+                                            } else if let Some(pkts) = open_container_on_click_block(
+                                                progress,
+                                                clicked_block,
+                                                (pos.x, pos.y, pos.z),
+                                            ) {
+                                                for pkt in pkts {
                                                     publish_to(
                                                         BroadcastTarget::Only(peer_addr),
-                                                        build_v2225_container_content_bytes(
-                                                            wid, slots, 7,
-                                                        ),
+                                                        pkt,
                                                     );
                                                 }
-                                                container_handled = true;
-                                            } else if clicked_block == workbench_id {
-                                                let wid = (progress.next_window_id % 100).max(1);
-                                                progress.next_window_id =
-                                                    wid.wrapping_add(1).max(1);
-                                                progress.open_container =
-                                                    Some((wid, 1, (pos.x, pos.y, pos.z)));
-                                                publish_to(
-                                                    BroadcastTarget::Only(peer_addr),
-                                                    crate::containers::build_v2225_container_open_bytes(
-                                                        wid, 1, pos.x, pos.y, pos.z,
-                                                    ),
-                                                );
-                                                container_handled = true;
-                                            } else if clicked_block == furnace_id
-                                                || clicked_block == lit_furnace_id
-                                            {
-                                                let wid = (progress.next_window_id % 100).max(1);
-                                                progress.next_window_id =
-                                                    wid.wrapping_add(1).max(1);
-                                                progress.open_container =
-                                                    Some((wid, 2, (pos.x, pos.y, pos.z)));
-                                                publish_to(
-                                                    BroadcastTarget::Only(peer_addr),
-                                                    crate::containers::build_v2225_container_open_bytes(
-                                                        wid, 2, pos.x, pos.y, pos.z,
-                                                    ),
-                                                );
-                                                if let Ok(mut cs) = container_store().lock() {
-                                                    let f = cs.furnace_mut((pos.x, pos.y, pos.z));
-                                                    publish_to(
-                                                        BroadcastTarget::Only(peer_addr),
-                                                        build_v2225_container_content_bytes(
-                                                            wid, &f.slots, 8,
-                                                        ),
-                                                    );
-                                                    for (prop, val) in [
-                                                        (0, f.cook_time),
-                                                        (1, f.burn_time),
-                                                        (2, f.burn_duration),
-                                                    ] {
-                                                        publish_to(
-                                                            BroadcastTarget::Only(peer_addr),
-                                                            crate::containers::build_v2225_container_set_data_bytes(
-                                                                wid, prop, val,
-                                                            ),
-                                                        );
-                                                    }
-                                                }
-                                                container_handled = true;
-                                            } else if clicked_block == anvil_id
-                                                || clicked_block == brewing_id
-                                                || clicked_block == stonecutter_id
-                                                || clicked_block == smithing_id
-                                            {
-                                                {
-                                                    let wid =
-                                                        (progress.next_window_id % 100).max(1);
-                                                    progress.next_window_id =
-                                                        wid.wrapping_add(1).max(1);
-                                                    let ctype: u8 = if clicked_block == anvil_id {
-                                                        5
-                                                    } else if clicked_block == brewing_id {
-                                                        if let Ok(mut cs) = container_store().lock()
-                                                        {
-                                                            let _ = cs.brewing_stand_mut((
-                                                                pos.x, pos.y, pos.z,
-                                                            ));
-                                                        }
-                                                        4
-                                                    } else if clicked_block == stonecutter_id {
-                                                        26
-                                                    } else {
-                                                        29
-                                                    };
-                                                    progress.open_container =
-                                                        Some((wid, ctype, (pos.x, pos.y, pos.z)));
-                                                    publish_to(
-                                                        BroadcastTarget::Only(peer_addr),
-                                                        crate::containers::build_v2225_container_open_bytes(
-                                                            wid, ctype, pos.x, pos.y, pos.z,
-                                                        ),
-                                                    );
-                                                    container_handled = true;
-                                                }
-                                            } else if clicked_block
-                                                == block_state_hash_nbtx("minecraft:shulker_box")
-                                            {
-                                                let wid = (progress.next_window_id % 100).max(1);
-                                                progress.next_window_id =
-                                                    wid.wrapping_add(1).max(1);
-                                                progress.open_container =
-                                                    Some((wid, 13, (pos.x, pos.y, pos.z)));
-                                                publish_to(
-                                                    BroadcastTarget::Only(peer_addr),
-                                                    crate::containers::build_v2225_container_open_bytes(
-                                                        wid, 0, pos.x, pos.y, pos.z,
-                                                    ),
-                                                );
-                                                if let Ok(mut cs) = container_store().lock() {
-                                                    let slots =
-                                                        cs.shulker_mut((pos.x, pos.y, pos.z));
-                                                    publish_to(
-                                                        BroadcastTarget::Only(peer_addr),
-                                                        build_v2225_container_content_bytes(
-                                                            wid, slots, 7,
-                                                        ),
-                                                    );
-                                                }
-                                                container_handled = true;
-                                            } else if clicked_block
-                                                == block_state_hash_nbtx("minecraft:ender_chest")
-                                            {
-                                                let wid = (progress.next_window_id % 100).max(1);
-                                                progress.next_window_id =
-                                                    wid.wrapping_add(1).max(1);
-                                                progress.open_container =
-                                                    Some((wid, 27, (pos.x, pos.y, pos.z)));
-                                                publish_to(
-                                                    BroadcastTarget::Only(peer_addr),
-                                                    crate::containers::build_v2225_container_open_bytes(
-                                                        wid, 0, pos.x, pos.y, pos.z,
-                                                    ),
-                                                );
-                                                publish_to(
-                                                    BroadcastTarget::Only(peer_addr),
-                                                    build_v2225_container_content_bytes(
-                                                        wid,
-                                                        &progress.inventory.ender_chest,
-                                                        7,
-                                                    ),
-                                                );
                                                 container_handled = true;
                                             }
 
@@ -9462,20 +9969,35 @@ pub fn handle_bedrock_session_data(
                                                 || lit_end_portal
                                             {
                                                 true
-                                            } else if let (Ok(mut store), Ok(mut rs)) = (
-                                                store_for_dimension(progress.dimension).lock(),
-                                                redstone_engine().lock(),
-                                            ) {
-                                                let (ok, updates) = rs.on_player_interact(
-                                                    &mut store,
-                                                    (pos.x, pos.y, pos.z),
-                                                );
-                                                if ok {
-                                                    broadcast_redstone_updates(updates);
-                                                }
-                                                ok
                                             } else {
-                                                false
+                                                let rs_res = if let (Ok(mut store), Ok(mut rs)) = (
+                                                    store_for_dimension(progress.dimension).lock(),
+                                                    redstone_engine_for_dim(progress.dimension)
+                                                        .lock(),
+                                                ) {
+                                                    Some(rs.on_player_interact(
+                                                        &mut store,
+                                                        (pos.x, pos.y, pos.z),
+                                                    ))
+                                                } else {
+                                                    None
+                                                };
+                                                if let Some((ok, updates)) = rs_res {
+                                                    if ok {
+                                                        broadcast_redstone_updates_in_dim(
+                                                            progress.dimension,
+                                                            updates,
+                                                        );
+                                                        let _ = emit_sculk_vibration_in_dim(
+                                                            progress.dimension,
+                                                            (pos.x, pos.y, pos.z),
+                                                            crate::copper_sculk::VibrationKind::EntityInteract,
+                                                        );
+                                                    }
+                                                    ok
+                                                } else {
+                                                    false
+                                                }
                                             };
                                             if !interacted && use_item.held_item.network_id != 0 {
                                                 // `block_runtime_id` es el bloque apuntado, no el
@@ -9719,60 +10241,11 @@ pub fn handle_bedrock_session_data(
                 // P1: ItemStackRequest (0x93) -> ItemStackResponse (0x94) + Contenedores/Crafteo/Drops
                 0x93 => {
                     progress.last_packet_name = "ItemStackRequest".to_string();
-                    let req_res = match progress.open_container {
-                        Some((_, 0, cpos)) => container_store().lock().ok().and_then(|mut cs| {
-                            crate::inventory::handle_item_stack_request_bytes_with_gui(
-                                &mut progress.inventory,
-                                crate::inventory::OpenGuiKind::Chest,
-                                Some(cs.chest_mut(cpos)),
-                                &mut progress.survival.xp_level,
-                                &pkt.body,
-                            )
-                        }),
-                        Some((_, 2, fpos)) => container_store().lock().ok().and_then(|mut cs| {
-                            crate::inventory::handle_item_stack_request_bytes_with_gui(
-                                &mut progress.inventory,
-                                crate::inventory::OpenGuiKind::Furnace,
-                                Some(&mut cs.furnace_mut(fpos).slots),
-                                &mut progress.survival.xp_level,
-                                &pkt.body,
-                            )
-                        }),
-                        Some((_, 13, spos)) => container_store().lock().ok().and_then(|mut cs| {
-                            crate::inventory::handle_item_stack_request_bytes_with_gui(
-                                &mut progress.inventory,
-                                crate::inventory::OpenGuiKind::ShulkerBox,
-                                Some(cs.shulker_mut(spos)),
-                                &mut progress.survival.xp_level,
-                                &pkt.body,
-                            )
-                        }),
-                        Some((_, ctype, _)) => {
-                            crate::inventory::handle_item_stack_request_bytes_with_gui(
-                                &mut progress.inventory,
-                                crate::inventory::OpenGuiKind::from_container_type(ctype),
-                                None,
-                                &mut progress.survival.xp_level,
-                                &pkt.body,
-                            )
-                        }
-                        None => crate::inventory::handle_item_stack_request_bytes_with_gui(
-                            &mut progress.inventory,
-                            crate::inventory::OpenGuiKind::None,
-                            None,
-                            &mut progress.survival.xp_level,
-                            &pkt.body,
-                        ),
-                    };
-                    if let Some((resp, dropped)) = req_res {
-                        let was_ok = resp.get(3) == Some(&0x00);
-                        publish_to(BroadcastTarget::Only(peer_addr), resp);
-                        if was_ok {
-                            #[cfg(feature = "protocol-core")]
-                            publish_to(
-                                BroadcastTarget::Only(peer_addr),
-                                build_v2225_inventory_content_from_player(&progress.inventory),
-                            );
+                    if let Some((packets, dropped)) =
+                        process_item_stack_request_for_player(progress, &pkt.body)
+                    {
+                        for p in packets {
+                            publish_to(BroadcastTarget::Only(peer_addr), p);
                         }
                         let (px, py, pz) = progress.last_position;
                         for d in dropped {
@@ -11286,68 +11759,96 @@ pub fn start_async_engine(
                 }
                 _ = redstone_tick.tick() => {
                     let tick_start = Instant::now();
-                    let player_positions: Vec<(SocketAddr, u64, f32, f32, f32)> = if let Ok(guard) = peers.lock() {
-                        guard
-                            .values()
-                            .filter(|p| p.progress.client_sent_local_player_init)
-                            .map(|p| {
-                                (
+                    let (player_positions, player_positions_ne, player_positions_ed, active_dims_and_pos) =
+                        if let Ok(guard) = peers.lock() {
+                            let mut ow = Vec::new();
+                            let mut ne = Vec::new();
+                            let mut ed = Vec::new();
+                            let mut dims = Vec::with_capacity(guard.len());
+                            for p in guard.values() {
+                                dims.push((p.progress.dimension, p.progress.last_position));
+                                if !p.progress.client_sent_local_player_init {
+                                    continue;
+                                }
+                                let entry = (
                                     p.remote_addr,
                                     p.progress.remote_entity_id.max(1),
                                     p.progress.last_position.0,
                                     p.progress.last_position.1 - crate::physics::PLAYER_EYE_HEIGHT,
                                     p.progress.last_position.2,
-                                )
-                            })
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    let active_dims_and_pos: Vec<(crate::dimensions::DimensionId, (f32, f32, f32))> =
-                        if let Ok(guard) = peers.lock() {
-                            guard
-                                .values()
-                                .map(|p| (p.progress.dimension, p.progress.last_position))
-                                .collect()
+                                );
+                                match p.progress.dimension {
+                                    crate::dimensions::DimensionId::Overworld => ow.push(entry),
+                                    crate::dimensions::DimensionId::Nether => ne.push(entry),
+                                    crate::dimensions::DimensionId::TheEnd => ed.push(entry),
+                                }
+                            }
+                            (ow, ne, ed, dims)
                         } else {
-                            Vec::new()
+                            (Vec::new(), Vec::new(), Vec::new(), Vec::new())
                         };
+                    let (rs_budget, rs_parity) = server_config()
+                        .lock()
+                        .map(|c| (c.max_redstone_updates_per_tick, c.redstone_parity_mode()))
+                        .unwrap_or((512, crate::redstone::RedstoneParity::BedrockVanilla));
+                    let cb_positions_ow =
+                        snapshot_command_block_positions(crate::dimensions::DimensionId::Overworld);
                     // Orden canónico de locks:
                     // 1) peers (recolección rápida y liberación)
-                    // 2) world_store() -> motores locales (nunca peers ni sculk_world dentro de world_store())
-                    // 3) sculk_world() / boss_world() / raid_manager() -> peers
-                    let (rs_updates, fluid_updates, drop_res, falling_res, bubble_deltas, conduit_targets) =
-                        if let Ok(mut store) = world_store().lock() {
-                        let (rs_budget, rs_parity) = server_config()
-                            .lock()
-                            .map(|c| (c.max_redstone_updates_per_tick, c.redstone_parity_mode()))
-                            .unwrap_or((512, crate::redstone::RedstoneParity::BedrockVanilla));
-                        let rsu = if let (Ok(mut cs), Ok(mut dw), Ok(mut pw), Ok(mut rs)) = (
+                    // 2) Overworld -> Nether -> TheEnd (`world_store` -> motores locales, nunca `peers` ni `sculk_world` ni `command_block_world` ni `execute_console_command` dentro de world locks)
+                    // 3) sculk_world() / command_block_world() / boss_world() / raid_manager() -> peers
+                    let (
+                        rs_updates,
+                        fluid_updates,
+                        copper_updates,
+                        cb_power_ow,
+                        drop_res,
+                        falling_res,
+                        bubble_deltas,
+                        conduit_targets,
+                    ) = if let Ok(mut store) = world_store().lock() {
+                        let (rsu, cb_ow) = if let (Ok(mut cs), Ok(mut dw), Ok(mut pw), Ok(mut rs)) = (
                             container_store().lock(),
                             drop_world().lock(),
                             projectile_world().lock(),
                             redstone_engine().lock(),
                         ) {
                             rs.set_parity(rs_parity);
-                            rs.drain_tick_budgeted(
+                            let u = rs.drain_tick_budgeted_in_dim(
+                                crate::dimensions::DimensionId::Overworld,
                                 &mut store,
                                 rs_budget,
                                 Some(&mut cs),
                                 Some(&mut dw),
                                 Some(&mut pw),
-                            )
+                            );
+                            let p = eval_command_block_power(&cb_positions_ow, &store, &rs);
+                            (u, p)
                         } else {
-                            redstone_engine()
+                            let u = redstone_engine()
                                 .lock()
                                 .map(|mut rs| {
                                     rs.set_parity(rs_parity);
-                                    rs.drain_tick_budgeted(&mut store, rs_budget, None, None, None)
+                                    rs.drain_tick_budgeted_in_dim(
+                                        crate::dimensions::DimensionId::Overworld,
+                                        &mut store,
+                                        rs_budget,
+                                        None,
+                                        None,
+                                        None,
+                                    )
                                 })
-                                .unwrap_or_default()
+                                .unwrap_or_default();
+                            (u, Vec::new())
                         };
                         let flu = fluid_engine()
                             .lock()
-                            .map(|mut fe| fe.drain_tick(&mut store))
+                            .map(|mut fe| {
+                                fe.drain_tick_in_dim(
+                                    crate::dimensions::DimensionId::Overworld,
+                                    &mut store,
+                                )
+                            })
                             .unwrap_or_default();
                         let dr = drop_world()
                             .lock()
@@ -11399,9 +11900,12 @@ pub fn start_async_engine(
                                 }
                             }
                         }
+                        let mut c_updates: Vec<((i32, i32, i32), u32)> = Vec::new();
                         if let Ok(mut cw) = copper_world().lock() {
                             if !cw.blocks.is_empty() {
-                                let _ = cw.tick_oxidation(&mut store, 24_000);
+                                for cpos in cw.tick_oxidation(&mut store, 24_000) {
+                                    c_updates.push((cpos, store.get_block(cpos.0, cpos.1, cpos.2)));
+                                }
                             }
                         }
                         if let Ok(mut ws) = weather_state().lock() {
@@ -11421,14 +11925,6 @@ pub fn start_async_engine(
                                         cx, cy, cz, cid,
                                     ));
                                 }
-                            }
-                        }
-                        if let Ok(mut cbw) = command_block_world().lock() {
-                            if !cbw.blocks.is_empty() {
-                                let _ = cbw.tick(&mut |cmd| {
-                                    dispatch_datapack_command(cmd);
-                                    true
-                                });
                             }
                         }
                         if let Ok(dp) = datapack_registry().lock() {
@@ -11494,9 +11990,20 @@ pub fn start_async_engine(
                                 }
                             }
                         }
-                        (rsu, flu, dr, fb_res, bubble_deltas, conduit_targets)
+                        (
+                            rsu,
+                            flu,
+                            c_updates,
+                            cb_ow,
+                            dr,
+                            fb_res,
+                            bubble_deltas,
+                            conduit_targets,
+                        )
                     } else {
                         (
+                            Vec::new(),
+                            Vec::new(),
                             Vec::new(),
                             Vec::new(),
                             crate::drops::DropTickResult::default(),
@@ -11505,6 +12012,29 @@ pub fn start_async_engine(
                             Vec::new(),
                         )
                     };
+                    if !cb_power_ow.is_empty()
+                        || command_block_world()
+                            .lock()
+                            .map(|c| !c.blocks.is_empty())
+                            .unwrap_or(false)
+                    {
+                        let _ = step_command_blocks_for_dim(
+                            crate::dimensions::DimensionId::Overworld,
+                            &cb_power_ow,
+                        );
+                    }
+                    let nether_tick_outcome = tick_secondary_dimension(
+                        crate::dimensions::DimensionId::Nether,
+                        rs_budget,
+                        rs_parity,
+                        &player_positions_ne,
+                    );
+                    let end_tick_outcome = tick_secondary_dimension(
+                        crate::dimensions::DimensionId::TheEnd,
+                        rs_budget,
+                        rs_parity,
+                        &player_positions_ed,
+                    );
                     if !bubble_deltas.is_empty() || !conduit_targets.is_empty() {
                         if let Ok(mut guard) = peers.lock() {
                             for (addr, dy) in bubble_deltas {
@@ -11646,15 +12176,28 @@ pub fn start_async_engine(
                             }
                         }
                     }
-                    broadcast_redstone_updates(rs_updates);
+                    broadcast_redstone_updates_in_dim(
+                        crate::dimensions::DimensionId::Overworld,
+                        rs_updates,
+                    );
+                    for ((cx, cy, cz), bid) in copper_updates {
+                        invalidate_chunk_cache_block(0, cx, cz);
+                        publish_to_dim(
+                            crate::dimensions::DimensionId::Overworld,
+                            build_v2225_update_block_bytes(cx, cy, cz, bid),
+                        );
+                    }
                     for fu in &fluid_updates {
                         invalidate_chunk_cache_block(0, fu.pos.0, fu.pos.2);
-                        publish_broadcast(build_v2225_update_block_bytes(
-                            fu.pos.0,
-                            fu.pos.1,
-                            fu.pos.2,
-                            fu.runtime_id,
-                        ));
+                        publish_to_dim(
+                            crate::dimensions::DimensionId::Overworld,
+                            build_v2225_update_block_bytes(
+                                fu.pos.0,
+                                fu.pos.1,
+                                fu.pos.2,
+                                fu.runtime_id,
+                            ),
+                        );
                     }
                     for fb in falling_res.moved {
                         publish_broadcast(crate::entities::build_v2225_move_actor_pos_bytes(
@@ -11698,10 +12241,28 @@ pub fn start_async_engine(
                     for rem_id in drop_res.removed_ids {
                         publish_broadcast(crate::drops::build_remove_drop_bytes(rem_id));
                     }
-                    if !drop_res.pickups.is_empty() {
+                    let secondary_pickups = nether_tick_outcome
+                        .drop_res
+                        .pickups
+                        .into_iter()
+                        .map(|pk| (crate::dimensions::DimensionId::Nether, pk))
+                        .chain(
+                            end_tick_outcome
+                                .drop_res
+                                .pickups
+                                .into_iter()
+                                .map(|pk| (crate::dimensions::DimensionId::TheEnd, pk)),
+                        );
+                    let mut all_pickups: Vec<(crate::dimensions::DimensionId, crate::drops::PickupEvent)> = drop_res
+                        .pickups
+                        .into_iter()
+                        .map(|pk| (crate::dimensions::DimensionId::Overworld, pk))
+                        .collect();
+                    all_pickups.extend(secondary_pickups);
+                    if !all_pickups.is_empty() {
                         let mut inv_packets: Vec<(SocketAddr, Bytes)> = Vec::new();
                         if let Ok(mut guard) = peers.lock() {
-                            for pk in &drop_res.pickups {
+                            for (_pdim, pk) in &all_pickups {
                                 if let Some(peer) = guard.values_mut().find(|p| p.remote_addr == pk.taker_peer) {
                                     peer.progress.inventory.give_item(
                                         pk.network_id,
@@ -11716,11 +12277,14 @@ pub fn start_async_engine(
                                 }
                             }
                         }
-                        for pk in drop_res.pickups {
-                            publish_broadcast(build_v2225_take_item_actor_packet_bytes(
-                                pk.item_runtime_id,
-                                pk.taker_runtime_id,
-                            ));
+                        for (pdim, pk) in all_pickups {
+                            publish_to_dim(
+                                pdim,
+                                build_v2225_take_item_actor_packet_bytes(
+                                    pk.item_runtime_id,
+                                    pk.taker_runtime_id,
+                                ),
+                            );
                         }
                         for (addr, inv_pkt) in inv_packets {
                             publish_to(BroadcastTarget::Only(addr), inv_pkt);
@@ -11728,15 +12292,18 @@ pub fn start_async_engine(
                     }
                     let furnace_updates = container_store()
                         .lock()
-                        .map(|mut cs| cs.tick_furnaces())
+                        .map(|mut cs| cs.tick_furnaces_with_dim())
                         .unwrap_or_default();
                     if !furnace_updates.is_empty() {
                         let mut to_send: Vec<(SocketAddr, Bytes)> = Vec::new();
                         if let Ok(guard) = peers.lock() {
                             for peer in guard.values() {
                                 if let Some((wid, 2, fpos)) = peer.progress.open_container {
-                                    if let Some((_, cook, burn, dur)) =
-                                        furnace_updates.iter().find(|(p, _, _, _)| *p == fpos)
+                                    if let Some((_, _, cook, burn, dur)) = furnace_updates
+                                        .iter()
+                                        .find(|(fdim, p, _, _, _)| {
+                                            *fdim == peer.progress.dimension && *p == fpos
+                                        })
                                     {
                                         for (prop, val) in [(0, *cook), (1, *burn), (2, *dur)] {
                                             to_send.push((
@@ -13891,9 +14458,9 @@ mod tests {
     fn ola28_catalog_copper_sculk_and_containers_wire_cleanly() {
         assert!(crate::block_catalog::build_canonical_block_pairs().len() > 500);
 
+        let store = world_store().lock().expect("ws lock");
         let mut sw = sculk_world().lock().expect("sw lock");
         sw.register_sensor((50, 64, 50), false, 0);
-        let store = world_store().lock().expect("ws lock");
         let trig = sw.emit_vibration(
             &store,
             (52, 64, 50),
@@ -14298,5 +14865,203 @@ mod tests {
         assert!(execute_console_command("/allowlist list").contains("botalpha"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fase3_multidim_tick_guis_sculk_and_command_blocks_wire_cleanly() {
+        use crate::dimensions::DimensionId;
+
+        // 1) ClickBlock + ItemStackRequest en vivo para barrel, hopper, dispenser, dropper y crafter en Nether
+        let mut p = SessionProgress {
+            dimension: DimensionId::Nether,
+            ..Default::default()
+        };
+        p.inventory.give_item(5, 16, 0);
+        let sid = p.inventory.slots[0].stack_network_id;
+
+        for (block_name, expected_type, cid) in [
+            ("minecraft:barrel", 30u8, 53u8),
+            ("minecraft:hopper", 8u8, 58u8),
+            ("minecraft:dispenser", 6u8, 59u8),
+            ("minecraft:dropper", 7u8, 59u8),
+            ("minecraft:crafter", 36u8, 63u8),
+        ] {
+            let pos = (400 + i32::from(expected_type), 65, 400);
+            let rid = block_state_hash_nbtx(block_name);
+            let pkts = open_container_on_click_block(&mut p, rid, pos)
+                .expect("debe abrir GUI del contenedor");
+            assert!(!pkts.is_empty());
+            assert_eq!(pkts[0][0], 0x2e); // ContainerOpen
+            assert_eq!(p.open_container.map(|(_, t, _)| t), Some(expected_type));
+
+            let mut req = Vec::new();
+            encode_varuint32(1, &mut req);
+            encode_varuint32(zigzag32(77), &mut req);
+            req.push(1); // 1 action
+            req.push(1); // Place
+            req.push(2); // count
+            req.push(28); // player slots
+            req.push(0); // no dynamic
+            req.push(0); // slot 0
+            encode_varuint32(zigzag32(sid), &mut req);
+            req.push(cid);
+            req.push(0); // no dynamic
+            req.push(0); // container slot 0
+            encode_varuint32(0, &mut req);
+
+            let (res_pkts, dropped) =
+                process_item_stack_request_for_player(&mut p, &req).expect("ItemStackRequest ok");
+            assert!(dropped.is_empty());
+            assert_eq!(res_pkts[0][3], 0x00);
+        }
+
+        // 2) Tick multi-dimensión Nether / TheEnd con Crafter + CopperBulb sin locks cruzados
+        let crafter_pos = (520, 66, 520);
+        apply_block_place_in_dim(
+            DimensionId::Nether,
+            crafter_pos.0,
+            crafter_pos.1,
+            crafter_pos.2,
+            block_state_hash_nbtx("minecraft:crafter"),
+        );
+        {
+            let mut cs = container_store().lock().expect("cs");
+            cs.crafter_mut_in_dim(DimensionId::Nether, crafter_pos)[0] =
+                crate::inventory::InvSlot {
+                    network_id: 17,
+                    count: 1,
+                    ..Default::default()
+                };
+        }
+        apply_block_place_in_dim(
+            DimensionId::Nether,
+            crafter_pos.0,
+            crafter_pos.1,
+            crafter_pos.2 - 1,
+            crate::redstone::RedstoneBlockKind::RedstoneBlock.runtime_id(),
+        );
+        let bulb_pos = (530, 66, 530);
+        apply_block_place_in_dim(
+            DimensionId::TheEnd,
+            bulb_pos.0,
+            bulb_pos.1,
+            bulb_pos.2,
+            block_state_hash_nbtx("minecraft:copper_bulb"),
+        );
+        apply_block_place_in_dim(
+            DimensionId::TheEnd,
+            bulb_pos.0 - 1,
+            bulb_pos.1,
+            bulb_pos.2,
+            crate::redstone::RedstoneBlockKind::RedstoneBlock.runtime_id(),
+        );
+        let _ = tick_secondary_dimension(
+            DimensionId::Nether,
+            256,
+            crate::redstone::RedstoneParity::BedrockVanilla,
+            &[],
+        );
+        let _ = tick_secondary_dimension(
+            DimensionId::TheEnd,
+            256,
+            crate::redstone::RedstoneParity::BedrockVanilla,
+            &[],
+        );
+        assert!(
+            container_store()
+                .lock()
+                .expect("cs")
+                .crafter_in_dim(DimensionId::Nether, crafter_pos)
+                .unwrap()[0]
+                .is_empty(),
+            "Crafter en Nether debe consumir el tronco y craftear al energizarse"
+        );
+        assert!(
+            redstone_engine_for_dim(DimensionId::TheEnd)
+                .lock()
+                .expect("rs end")
+                .copper_bulbs[&(
+                DimensionId::TheEnd.as_i32(),
+                bulb_pos.0,
+                bulb_pos.1,
+                bulb_pos.2
+            )]
+                .lit,
+            "CopperBulb en TheEnd debe encenderse tras flanco ascendente"
+        );
+
+        // 3) Vibración Sculk en tiempo real + CommandBlockWorld energizado fuera de world_store()
+        let sensor_pos = (600, 65, 600);
+        let shrieker_pos = (602, 65, 600);
+        apply_block_place_in_dim(
+            DimensionId::Overworld,
+            sensor_pos.0,
+            sensor_pos.1,
+            sensor_pos.2,
+            block_state_hash_nbtx("minecraft:sculk_sensor"),
+        );
+        apply_block_place_in_dim(
+            DimensionId::Overworld,
+            shrieker_pos.0,
+            shrieker_pos.1,
+            shrieker_pos.2,
+            block_state_hash_nbtx("minecraft:sculk_shrieker"),
+        );
+        let trig = emit_sculk_vibration_in_dim(
+            DimensionId::Overworld,
+            (601, 65, 601),
+            crate::copper_sculk::VibrationKind::EntityInteract,
+        );
+        assert!(trig.iter().any(|&(pos, _)| pos == sensor_pos));
+        // Colocar lana bloquea vibración entre (601,65,599) y sensor en (600,65,600) con fuente (598,65,600)
+        apply_block_place_in_dim(
+            DimensionId::Overworld,
+            599,
+            65,
+            600,
+            block_state_hash_nbtx("minecraft:white_wool"),
+        );
+        let occluded = emit_sculk_vibration_in_dim(
+            DimensionId::Overworld,
+            (598, 65, 600),
+            crate::copper_sculk::VibrationKind::Step,
+        );
+        assert!(!occluded.iter().any(|&(pos, _)| pos == sensor_pos));
+
+        let cb_pos = (620, 65, 620);
+        apply_block_place_in_dim(
+            DimensionId::Overworld,
+            cb_pos.0,
+            cb_pos.1,
+            cb_pos.2,
+            block_state_hash_nbtx("minecraft:command_block"),
+        );
+        if let Ok(mut cbw) = command_block_world().lock() {
+            if let Some(cb) = cbw.blocks.get_mut(&cb_pos) {
+                cb.command = "/say fase3_cmd_ok".to_string();
+            }
+        }
+        apply_block_place_in_dim(
+            DimensionId::Overworld,
+            cb_pos.0 - 1,
+            cb_pos.1,
+            cb_pos.2,
+            crate::redstone::RedstoneBlockKind::RedstoneBlock.runtime_id(),
+        );
+        let cb_positions = snapshot_command_block_positions(DimensionId::Overworld);
+        let cb_pw = if let (Ok(store), Ok(rs)) = (world_store().lock(), redstone_engine().lock()) {
+            eval_command_block_power(&cb_positions, &store, &rs)
+        } else {
+            Vec::new()
+        };
+        let ran = step_command_blocks_for_dim(DimensionId::Overworld, &cb_pw);
+        assert!(ran.iter().any(|c| c == "/say fase3_cmd_ok"));
+        assert!(command_block_world()
+            .lock()
+            .expect("cbw lock")
+            .blocks
+            .get(&cb_pos)
+            .map(|cb| cb.last_success)
+            .unwrap_or(false));
     }
 }

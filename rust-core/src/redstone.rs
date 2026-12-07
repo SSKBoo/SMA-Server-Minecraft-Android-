@@ -458,6 +458,11 @@ pub enum RedstoneUpdate {
         state: u8,
         progress: f32,
     },
+    MoveBlockEntity {
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        applied: bool,
+    },
 }
 
 const NEIGHBORS_6: [(i32, i32, i32); 6] = [
@@ -660,6 +665,7 @@ impl BurnoutTracker {
 fn is_movable_block_entity(id: u32) -> bool {
     id == block_state_hash_nbtx_props("minecraft:chest", &[])
         || id == block_state_hash_nbtx_props("minecraft:furnace", &[])
+        || id == block_state_hash_nbtx_props("minecraft:lit_furnace", &[])
         || id == block_state_hash_nbtx_props("minecraft:hopper", &[])
         || id == block_state_hash_nbtx_props("minecraft:dispenser", &[])
         || id == block_state_hash_nbtx_props("minecraft:dropper", &[])
@@ -817,6 +823,40 @@ impl RedstoneEngine {
 
     pub fn register_dispenser(&mut self, pos: BlockPos, is_dispenser: bool) {
         self.dispensers.entry(pos).or_insert((is_dispenser, false));
+    }
+
+    fn migrate_block_metadata(&mut self, from: BlockPos, to: BlockPos) {
+        if self.hoppers.remove(&from) {
+            self.hoppers.insert(to);
+        }
+        if let Some(d) = self.dispensers.remove(&from) {
+            self.dispensers.insert(to, d);
+        }
+        if let Some(cm) = self.comparator_mem.remove(&from) {
+            self.comparator_mem.insert(to, cm);
+        }
+        let crafter_keys: Vec<DimPos> = self
+            .crafters
+            .keys()
+            .copied()
+            .filter(|k| (k.1, k.2, k.3) == from)
+            .collect();
+        for k in crafter_keys {
+            if let Some(c) = self.crafters.remove(&k) {
+                self.crafters.insert((k.0, to.0, to.1, to.2), c);
+            }
+        }
+        let bulb_keys: Vec<DimPos> = self
+            .copper_bulbs
+            .keys()
+            .copied()
+            .filter(|k| (k.1, k.2, k.3) == from)
+            .collect();
+        for k in bulb_keys {
+            if let Some(b) = self.copper_bulbs.remove(&k) {
+                self.copper_bulbs.insert((k.0, to.0, to.1, to.2), b);
+            }
+        }
     }
 
     pub fn schedule_tick(&mut self, pos: (i32, i32, i32), delay_ticks: u64) {
@@ -1332,34 +1372,41 @@ impl RedstoneEngine {
         facing: u8,
         updates: &mut Vec<RedstoneUpdate>,
     ) {
+        let Some(order) = resolve_piston_push(world, &self.registry, pos, facing, self.parity)
+        else {
+            return;
+        };
         let (fx, fy, fz) = facing6_offset(facing);
-        let mut chain = Vec::new();
-        for i in 1..=13i32 {
-            let cp = (pos.0 + fx * i, pos.1 + fy * i, pos.2 + fz * i);
-            let id = world.get_block(cp.0, cp.1, cp.2);
-            if id == 0 || id == world.air_id() {
-                break;
-            }
-            if i > 12 || id == self.registry.bedrock_id {
-                return;
-            }
-            if matches!(
-                self.registry.lookup(id),
-                Some(RedstoneBlockKind::PistonArm { .. })
-            ) {
-                return;
-            }
-            chain.push((cp, id));
-        }
+        let moves: Vec<(BlockPos, BlockPos, u32)> = order
+            .iter()
+            .map(|&cp| {
+                let id = world.get_block(cp.0, cp.1, cp.2);
+                let dst = (cp.0 + fx, cp.1 + fy, cp.2 + fz);
+                (cp, dst, id)
+            })
+            .collect();
+        let dst_set: HashSet<BlockPos> = moves.iter().map(|&(_, dst, _)| dst).collect();
+        let head_pos = (pos.0 + fx, pos.1 + fy, pos.2 + fz);
 
-        let mut affected = Vec::with_capacity(chain.len() + 2);
-        for &(cp, id) in chain.iter().rev() {
-            let dst = (cp.0 + fx, cp.1 + fy, cp.2 + fz);
+        let mut affected = Vec::with_capacity(moves.len() * 2 + 1);
+        for &(cp, _, _) in &moves {
+            if cp != head_pos && !dst_set.contains(&cp) {
+                self.set_world_block(world, cp, world.air_id(), updates);
+            }
+        }
+        for &(cp, dst, id) in moves.iter().rev() {
             self.set_world_block(world, dst, id, updates);
             affected.push(cp);
             affected.push(dst);
+            if is_movable_block_entity(id) {
+                self.migrate_block_metadata(cp, dst);
+                updates.push(RedstoneUpdate::MoveBlockEntity {
+                    from: cp,
+                    to: dst,
+                    applied: false,
+                });
+            }
         }
-        let head_pos = (pos.0 + fx, pos.1 + fy, pos.2 + fz);
         self.set_world_block(
             world,
             head_pos,
@@ -1408,9 +1455,16 @@ impl RedstoneEngine {
         if sticky && !one_tick_pulse {
             let pull_pos = (pos.0 + fx * 2, pos.1 + fy * 2, pos.2 + fz * 2);
             let pull_id = world.get_block(pull_pos.0, pull_pos.1, pull_pos.2);
+            let immovable = matches!(
+                block_conductivity(world, &self.registry, pull_pos),
+                BlockConductivity::Immovable
+            );
+            let blocked_be =
+                self.parity == RedstoneParity::JavaTechnical && is_movable_block_entity(pull_id);
             if pull_id != 0
                 && pull_id != world.air_id()
-                && pull_id != self.registry.bedrock_id
+                && !immovable
+                && !blocked_be
                 && !matches!(
                     self.registry.lookup(pull_id),
                     Some(RedstoneBlockKind::PistonArm { .. })
@@ -1419,6 +1473,14 @@ impl RedstoneEngine {
                 self.set_world_block(world, head_pos, pull_id, updates);
                 self.set_world_block(world, pull_pos, world.air_id(), updates);
                 affected.push(pull_pos);
+                if is_movable_block_entity(pull_id) {
+                    self.migrate_block_metadata(pull_pos, head_pos);
+                    updates.push(RedstoneUpdate::MoveBlockEntity {
+                        from: pull_pos,
+                        to: head_pos,
+                        applied: false,
+                    });
+                }
             }
         }
         updates.push(RedstoneUpdate::BlockEvent {
@@ -1609,15 +1671,36 @@ impl RedstoneEngine {
         self.drain_tick_budgeted(world, 512, containers, drops, projectiles)
     }
 
-    /// Drena ticks de redstone con presupuesto acotado (`budget`), re-encolando cualquier excedente al siguiente tick sin descartar trabajo.
+    /// Drena ticks de redstone con presupuesto acotado (`budget`) en Overworld.
     pub fn drain_tick_budgeted(
         &mut self,
+        world: &mut ChunkStore,
+        budget: usize,
+        containers: Option<&mut crate::containers::ContainerStore>,
+        drops: Option<&mut crate::drops::DropWorld>,
+        projectiles: Option<&mut crate::projectiles::ProjectileWorld>,
+    ) -> Vec<RedstoneUpdate> {
+        self.drain_tick_budgeted_in_dim(
+            crate::dimensions::DimensionId::Overworld,
+            world,
+            budget,
+            containers,
+            drops,
+            projectiles,
+        )
+    }
+
+    /// Drena ticks de redstone con presupuesto acotado (`budget`) aislado por dimensión (`Overworld`, `Nether`, `TheEnd`).
+    pub fn drain_tick_budgeted_in_dim(
+        &mut self,
+        dim: crate::dimensions::DimensionId,
         world: &mut ChunkStore,
         budget: usize,
         containers: Option<&mut crate::containers::ContainerStore>,
         mut drops: Option<&mut crate::drops::DropWorld>,
         mut projectiles: Option<&mut crate::projectiles::ProjectileWorld>,
     ) -> Vec<RedstoneUpdate> {
+        let dim_id = dim.as_i32();
         self.current_tick = self.current_tick.saturating_add(1);
         let max_due = budget.max(1);
         let mut updates = Vec::new();
@@ -1646,6 +1729,9 @@ impl RedstoneEngine {
             };
             match kind {
                 RedstoneBlockKind::Torch { lit, facing } => {
+                    if self.burnout.is_burned_out(pos, self.current_tick) {
+                        continue;
+                    }
                     let att = facing.attached_offset();
                     let should_lit =
                         self.power_at(world, (pos.0 + att.0, pos.1 + att.1, pos.2 + att.2)) == 0;
@@ -1661,6 +1747,7 @@ impl RedstoneEngine {
                             &mut updates,
                         )
                     {
+                        self.burnout.record_toggle(pos, self.current_tick);
                         changed_positions.push(pos);
                     }
                 }
@@ -1717,18 +1804,26 @@ impl RedstoneEngine {
                 } => {
                     let back = dir4_back_offset(direction);
                     let back_pos = (pos.0 + back.0, pos.1 + back.1, pos.2 + back.2);
+                    let back_dpos = (dim_id, back_pos.0, back_pos.1, back_pos.2);
                     let container_p = containers
                         .as_deref()
-                        .and_then(|cs| cs.fill_ratio_at(back_pos))
-                        .map(|r| {
-                            if r <= 0.0 {
-                                0
-                            } else {
-                                ((1.0 + r * 14.0).floor() as u8).clamp(1, 15)
-                            }
-                        })
+                        .map(|cs| cs.comparator_signal_at(back_dpos))
                         .unwrap_or(0);
-                    let back_p = self.power_at(world, back_pos).max(container_p);
+                    let crafter_p = self
+                        .crafters
+                        .get(&back_dpos)
+                        .map(CrafterState::comparator_signal)
+                        .unwrap_or(0);
+                    let bulb_p = self
+                        .copper_bulbs
+                        .get(&back_dpos)
+                        .map(CopperBulbState::comparator_signal)
+                        .unwrap_or(0);
+                    let back_p = self
+                        .power_at(world, back_pos)
+                        .max(container_p)
+                        .max(crafter_p)
+                        .max(bulb_p);
                     let sides = dir4_side_offsets(direction);
                     let side_p = self
                         .power_at(
@@ -1822,7 +1917,45 @@ impl RedstoneEngine {
             }
         }
 
+        // Copper Bulb (T-Flip-Flop en flanco ascendente)
+        let bulb_keys: Vec<DimPos> = self
+            .copper_bulbs
+            .keys()
+            .copied()
+            .filter(|k| k.0 == dim_id)
+            .collect();
+        let mut bulb_toggled = Vec::new();
+        for dpos in bulb_keys {
+            let pos = (dpos.1, dpos.2, dpos.3);
+            let now_powered = self.power_at(world, pos) > 0;
+            if let Some(bulb) = self.copper_bulbs.get_mut(&dpos) {
+                if bulb.on_power_change(now_powered) {
+                    bulb_toggled.push((dpos, bulb.lit));
+                }
+            }
+        }
+        for (dpos, lit) in bulb_toggled {
+            let pos = (dpos.1, dpos.2, dpos.3);
+            let bulb_rid = block_state_hash_nbtx_props(
+                "minecraft:copper_bulb",
+                &[NbtProp::Byte("lit", u8::from(lit))],
+            );
+            let _ = self.set_world_block(world, pos, bulb_rid, &mut updates);
+            self.notify_comparators_around(world, dpos);
+        }
+
         if let Some(cs) = containers {
+            for u in updates.iter_mut() {
+                if let RedstoneUpdate::MoveBlockEntity { from, to, applied } = u {
+                    if !*applied {
+                        cs.move_container(
+                            (dim_id, from.0, from.1, from.2),
+                            (dim_id, to.0, to.1, to.2),
+                        );
+                        *applied = true;
+                    }
+                }
+            }
             if self.current_tick.is_multiple_of(8) {
                 let hopper_list: Vec<BlockPos> = self.hoppers.iter().copied().collect();
                 for hpos in hopper_list {
@@ -1830,9 +1963,9 @@ impl RedstoneEngine {
                         continue;
                     }
                     let above = (hpos.0, hpos.1 + 1, hpos.2);
-                    if let Some(taken) = cs.take_one_from(above) {
-                        if !cs.insert_one_into(hpos, taken) {
-                            let _ = cs.insert_one_into(above, taken);
+                    if let Some(taken) = cs.take_one_from_in_dim(dim, above) {
+                        if !cs.insert_one_into_in_dim(dim, hpos, taken) {
+                            let _ = cs.insert_one_into_in_dim(dim, above, taken);
                         }
                     } else if let Some(dw) = drops.as_deref_mut() {
                         if let Some(d) = dw.take_drop_at(above.0, above.1, above.2) {
@@ -1844,7 +1977,7 @@ impl RedstoneEngine {
                                 damage: 0,
                                 enchants: [None; 3],
                             };
-                            if !cs.insert_one_into(hpos, item) {
+                            if !cs.insert_one_into_in_dim(dim, hpos, item) {
                                 let _ = dw.spawn_drop(
                                     d.network_id,
                                     d.block_runtime_id,
@@ -1866,9 +1999,9 @@ impl RedstoneEngine {
                         }
                     }
                     let below = (hpos.0, hpos.1 - 1, hpos.2);
-                    if let Some(taken) = cs.take_one_from(hpos) {
-                        if !cs.insert_one_into(below, taken) {
-                            let _ = cs.insert_one_into(hpos, taken);
+                    if let Some(taken) = cs.take_one_from_in_dim(dim, hpos) {
+                        if !cs.insert_one_into_in_dim(dim, below, taken) {
+                            let _ = cs.insert_one_into_in_dim(dim, hpos, taken);
                         }
                     }
                 }
@@ -1882,7 +2015,7 @@ impl RedstoneEngine {
             for (dpos, is_disp, was_powered) in disp_list {
                 let now_powered = self.power_at(world, dpos) > 0;
                 if !was_powered && now_powered {
-                    if let Some(item) = cs.take_one_from(dpos) {
+                    if let Some(item) = cs.take_one_from_in_dim(dim, dpos) {
                         if is_disp && item.network_id == 262 {
                             if let Some(pw) = projectiles.as_deref_mut() {
                                 let _ = pw.spawn_arrow(
@@ -1912,6 +2045,72 @@ impl RedstoneEngine {
                     }
                 }
                 self.dispensers.insert(dpos, (is_disp, now_powered));
+            }
+
+            // Crafter auto-crafteo en flanco ascendente de redstone
+            let crafter_keys: Vec<DimPos> = self
+                .crafters
+                .keys()
+                .copied()
+                .filter(|k| k.0 == dim_id)
+                .collect();
+            for dpos in crafter_keys {
+                let pos = (dpos.1, dpos.2, dpos.3);
+                let now_powered = self.power_at(world, pos) > 0;
+                let was_powered = self
+                    .crafters
+                    .get(&dpos)
+                    .map(|c| c.was_powered)
+                    .unwrap_or(false);
+                if let Some(slots) = cs.crafter_in_dim(dim, pos) {
+                    if let Some(st) = self.crafters.get_mut(&dpos) {
+                        for i in 0..9 {
+                            st.slots_occupied[i] = !slots[i].is_empty();
+                        }
+                        st.was_powered = now_powered;
+                    }
+                } else if let Some(st) = self.crafters.get_mut(&dpos) {
+                    st.was_powered = now_powered;
+                }
+                if !was_powered && now_powered {
+                    let crafted_opt =
+                        crate::crafting::try_craft_from_grid(cs.crafter_mut_in_dim(dim, pos));
+                    if let Some(slots_after) = cs.crafter_in_dim(dim, pos) {
+                        if let Some(st) = self.crafters.get_mut(&dpos) {
+                            for i in 0..9 {
+                                st.slots_occupied[i] = !slots_after[i].is_empty();
+                            }
+                        }
+                    }
+                    if let Some(crafted) = crafted_opt {
+                        let front = (pos.0, pos.1, pos.2 + 1);
+                        let mut rem = crafted.count;
+                        for _ in 0..crafted.count {
+                            let one = crate::inventory::InvSlot {
+                                count: 1,
+                                ..crafted
+                            };
+                            if cs.insert_one_into_in_dim(dim, front, one) {
+                                rem = rem.saturating_sub(1);
+                            } else {
+                                break;
+                            }
+                        }
+                        if rem > 0 {
+                            if let Some(dw) = drops.as_deref_mut() {
+                                let _ = dw.spawn_drop(
+                                    crafted.network_id,
+                                    crafted.block_runtime_id,
+                                    rem,
+                                    (pos.0 as f32 + 0.5, pos.1 as f32 + 0.5, pos.2 as f32 + 1.2),
+                                    (0.0, 0.15, 0.2),
+                                    0,
+                                );
+                            }
+                        }
+                        self.notify_comparators_around(world, dpos);
+                    }
+                }
             }
         }
         updates
@@ -2544,5 +2743,86 @@ mod tests {
         assert_eq!(engine.scheduled_set.len(), 1);
         let _ = engine.drain_tick_budgeted(&mut world, 1, None, None, None);
         assert_eq!(engine.scheduled_set.len(), 0);
+    }
+
+    #[test]
+    fn slime_piston_moves_chest_and_copper_bulb_and_crafter_tick_live() {
+        let mut world = ChunkStore::flat_for_test(0, 1, 2);
+        let mut engine = RedstoneEngine::new();
+        let mut cs = crate::containers::ContainerStore::new();
+        let mut drops = crate::drops::DropWorld::new();
+
+        // 1) Pistón + Slime + Cofre en (1,65,1) movido a (2,65,1) con su contenido intacto
+        let slime = block_state_hash_nbtx_props("minecraft:slime", &[]);
+        let chest = block_state_hash_nbtx_props("minecraft:chest", &[]);
+        world.set_block(
+            0,
+            65,
+            0,
+            RedstoneBlockKind::Piston {
+                sticky: false,
+                facing: 5,
+            }
+            .runtime_id(),
+        );
+        world.set_block(1, 65, 0, slime);
+        world.set_block(1, 65, 1, chest);
+        cs.chest_mut((1, 65, 1))[0] = crate::inventory::InvSlot {
+            network_id: 264,
+            count: 3,
+            ..Default::default()
+        };
+        world.set_block(-1, 65, 0, RedstoneBlockKind::RedstoneBlock.runtime_id());
+        let updates = engine.on_block_changed(&mut world, (-1, 65, 0));
+        for u in updates {
+            if let RedstoneUpdate::MoveBlockEntity { from, to, .. } = u {
+                cs.move_container((0, from.0, from.1, from.2), (0, to.0, to.1, to.2));
+            }
+        }
+        assert_eq!(world.get_block(2, 65, 0), slime);
+        assert_eq!(world.get_block(2, 65, 1), chest);
+        assert_eq!(cs.chest((2, 65, 1)).unwrap()[0].network_id, 264);
+
+        // 2) CopperBulb: flanco ascendente enciende y da señal 15 al comparador
+        let bulb_pos = (10, 65, 10);
+        world.set_block(
+            bulb_pos.0,
+            bulb_pos.1,
+            bulb_pos.2,
+            block_state_hash_nbtx_props("minecraft:copper_bulb", &[NbtProp::Byte("lit", 0)]),
+        );
+        engine
+            .copper_bulbs
+            .entry((0, bulb_pos.0, bulb_pos.1, bulb_pos.2))
+            .or_default();
+        world.set_block(10, 65, 9, RedstoneBlockKind::RedstoneBlock.runtime_id());
+        engine.drain_tick_with_containers(&mut world, Some(&mut cs), Some(&mut drops), None);
+        assert!(engine.copper_bulbs[&(0, 10, 65, 10)].lit);
+
+        // 3) Crafter: flanco ascendente craftea oak_planks y emite drop con block_runtime_id != 0
+        let cpos = (20, 65, 20);
+        world.set_block(
+            cpos.0,
+            cpos.1,
+            cpos.2,
+            block_state_hash_nbtx_props("minecraft:crafter", &[]),
+        );
+        engine
+            .crafters
+            .entry((0, cpos.0, cpos.1, cpos.2))
+            .or_default();
+        cs.crafter_mut(cpos)[0] = crate::inventory::InvSlot {
+            network_id: 17,
+            count: 1,
+            ..Default::default()
+        };
+        world.set_block(20, 65, 19, RedstoneBlockKind::RedstoneBlock.runtime_id());
+        engine.drain_tick_with_containers(&mut world, Some(&mut cs), Some(&mut drops), None);
+        assert!(cs.crafter(cpos).unwrap()[0].is_empty());
+        assert_eq!(drops.items().len(), 1);
+        let dropped_planks = &drops.items()[0];
+        assert_eq!(dropped_planks.network_id, 5);
+        assert_eq!(dropped_planks.count, 4);
+        assert_ne!(dropped_planks.block_runtime_id, 0);
     }
 }

@@ -361,6 +361,54 @@ pub const ESSENTIAL_RECIPES: &[CraftRecipeDef] = &[
         output_block_runtime_id: 0,
         output_count: 1,
     },
+    CraftRecipeDef {
+        recipe_net_id: 44,
+        recipe_id: "minecraft:hopper",
+        ingredients: &[(305, 5), (54, 1)],
+        output_network_id: 154,
+        output_block_runtime_id: 0,
+        output_count: 1,
+    },
+    CraftRecipeDef {
+        recipe_net_id: 45,
+        recipe_id: "minecraft:dispenser",
+        ingredients: &[(4, 7), (331, 1), (261, 1)],
+        output_network_id: 23,
+        output_block_runtime_id: 0,
+        output_count: 1,
+    },
+    CraftRecipeDef {
+        recipe_net_id: 46,
+        recipe_id: "minecraft:dropper",
+        ingredients: &[(4, 7), (331, 1)],
+        output_network_id: 125,
+        output_block_runtime_id: 0,
+        output_count: 1,
+    },
+    CraftRecipeDef {
+        recipe_net_id: 47,
+        recipe_id: "minecraft:barrel",
+        ingredients: &[(5, 6), (158, 2)],
+        output_network_id: 458,
+        output_block_runtime_id: 0,
+        output_count: 1,
+    },
+    CraftRecipeDef {
+        recipe_net_id: 48,
+        recipe_id: "minecraft:crafter",
+        ingredients: &[(305, 5), (58, 1), (331, 2), (125, 1)],
+        output_network_id: 780,
+        output_block_runtime_id: 0,
+        output_count: 1,
+    },
+    CraftRecipeDef {
+        recipe_net_id: 49,
+        recipe_id: "minecraft:copper_bulb",
+        ingredients: &[(720, 3), (369, 1), (331, 1)],
+        output_network_id: 781,
+        output_block_runtime_id: 0,
+        output_count: 1,
+    },
 ];
 
 /// Recetas de Cortapiedras (`1:1` para escaleras/ladrillos, `1:2` para losas).
@@ -460,7 +508,12 @@ pub fn execute_stonecutter(inv: &mut PlayerInventory, recipe_id: &str, times: u1
             }
         }
     }
-    inv.give_item(r.output_network_id, total_out, 0).is_some()
+    inv.give_item(
+        r.output_network_id,
+        total_out,
+        resolve_recipe_block_runtime_id(r.recipe_id),
+    )
+    .is_some()
 }
 
 pub const ITEM_NETHERITE_UPGRADE_TEMPLATE: i32 = 741;
@@ -621,9 +674,120 @@ pub fn resolve_recipe_block_runtime_id(recipe_id: &str) -> i32 {
         "minecraft:ender_chest" => "minecraft:ender_chest",
         "minecraft:crafter" => "minecraft:crafter",
         "minecraft:copper_bulb" => "minecraft:copper_bulb",
+        "minecraft:stone_bricks_from_stone" => "minecraft:stonebrick",
+        "minecraft:stone_brick_stairs_from_stone" => "minecraft:stone_brick_stairs",
+        "minecraft:stone_slab_from_stone"
+        | "minecraft:stone_brick_slab_from_stone_bricks"
+        | "minecraft:cobblestone_slab_from_cobblestone"
+        | "minecraft:quartz_slab_from_quartz" => "minecraft:stone_block_slab",
+        "minecraft:cobblestone_stairs_from_cobblestone" => "minecraft:stone_stairs",
+        "minecraft:quartz_pillar_from_quartz" => "minecraft:quartz_block",
         _ => return 0,
     };
     crate::redstone::block_state_hash_nbtx_props(block_name, &[]) as i32
+}
+
+fn matches_ingredients(slots: &[crate::inventory::InvSlot; 9], ingredients: &[(i32, u16)]) -> bool {
+    if ingredients.is_empty() {
+        return false;
+    }
+    for &(ing_id, need) in ingredients {
+        let available: u32 = slots
+            .iter()
+            .filter(|s| !s.is_empty() && s.network_id == ing_id)
+            .map(|s| u32::from(s.count))
+            .sum();
+        if available < u32::from(need) {
+            return false;
+        }
+    }
+    true
+}
+
+fn covers_all_grid_items(
+    slots: &[crate::inventory::InvSlot; 9],
+    ingredients: &[(i32, u16)],
+) -> bool {
+    slots.iter().filter(|s| !s.is_empty()).all(|s| {
+        ingredients
+            .iter()
+            .any(|&(ing_id, _)| ing_id == s.network_id)
+    })
+}
+
+fn try_consume_from_grid(
+    slots: &mut [crate::inventory::InvSlot; 9],
+    ingredients: &[(i32, u16)],
+) -> bool {
+    if !matches_ingredients(slots, ingredients) {
+        return false;
+    }
+    for &(ing_id, mut rem) in ingredients {
+        for slot in slots.iter_mut() {
+            if rem == 0 {
+                break;
+            }
+            if !slot.is_empty() && slot.network_id == ing_id {
+                let take = slot.count.min(rem);
+                slot.count -= take;
+                rem -= take;
+                if slot.count == 0 {
+                    *slot = crate::inventory::InvSlot::empty();
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Intenta craftear la receta coincidente más específica usando los ingredientes presentes en una cuadrícula 3x3 de `Crafter`.
+pub fn try_craft_from_grid(
+    slots: &mut [crate::inventory::InvSlot; 9],
+) -> Option<crate::inventory::InvSlot> {
+    let pick_essential = |exact: bool| -> Option<&'static CraftRecipeDef> {
+        ESSENTIAL_RECIPES
+            .iter()
+            .filter(|r| {
+                matches_ingredients(slots, r.ingredients)
+                    && (!exact || covers_all_grid_items(slots, r.ingredients))
+            })
+            .max_by_key(|r| r.ingredients.len())
+    };
+    if let Some(r) = pick_essential(true).or_else(|| pick_essential(false)) {
+        if try_consume_from_grid(slots, r.ingredients) {
+            let block_rid = if r.output_block_runtime_id != 0 {
+                r.output_block_runtime_id
+            } else {
+                resolve_recipe_block_runtime_id(r.recipe_id)
+            };
+            return Some(crate::inventory::InvSlot {
+                network_id: r.output_network_id,
+                count: r.output_count,
+                block_runtime_id: block_rid,
+                stack_network_id: 0,
+                damage: 0,
+                enchants: [None; 3],
+            });
+        }
+    }
+    let custom_snapshot: Vec<DynamicCraftRecipe> = custom_recipes_store()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    for cr in custom_snapshot {
+        if try_consume_from_grid(slots, &cr.ingredients) {
+            let block_rid = resolve_recipe_block_runtime_id(&cr.recipe_id);
+            return Some(crate::inventory::InvSlot {
+                network_id: cr.output_network_id,
+                count: cr.output_count,
+                block_runtime_id: block_rid,
+                stack_network_id: 0,
+                damage: 0,
+                enchants: [None; 3],
+            });
+        }
+    }
+    None
 }
 
 /// Valida ingredientes reales en `inv` y acredita el resultado si alcanza; devuelve `false` si faltan materiales.
@@ -839,5 +1003,45 @@ mod tests {
             .find(|s| s.network_id == 323)
             .expect("stick en inventario");
         assert_eq!(stick_slot.block_runtime_id, 0);
+    }
+
+    #[test]
+    fn stonecutter_and_crafter_grid_preserve_nonzero_block_runtime_id() {
+        let mut inv = PlayerInventory::default();
+        inv.give_item(1, 1, 0); // stone
+        assert!(execute_stonecutter(
+            &mut inv,
+            "minecraft:stone_bricks_from_stone",
+            1
+        ));
+        assert_eq!(inv.slots[0].network_id, 98);
+        assert_ne!(inv.slots[0].block_runtime_id, 0);
+
+        let mut grid = [crate::inventory::InvSlot::empty(); 9];
+        grid[4] = crate::inventory::InvSlot {
+            network_id: 17, // oak_log -> oak_planks x4
+            count: 1,
+            ..Default::default()
+        };
+        let crafted = try_craft_from_grid(&mut grid).expect("crafter oak_planks");
+        assert_eq!(crafted.network_id, 5);
+        assert_eq!(crafted.count, 4);
+        assert_ne!(crafted.block_runtime_id, 0);
+        assert!(grid[4].is_empty());
+
+        grid[0] = crate::inventory::InvSlot {
+            network_id: 5,
+            count: 6,
+            ..Default::default()
+        };
+        grid[1] = crate::inventory::InvSlot {
+            network_id: 158,
+            count: 2,
+            ..Default::default()
+        };
+        let barrel = try_craft_from_grid(&mut grid).expect("crafter barrel");
+        assert_eq!(barrel.network_id, 458);
+        assert_eq!(barrel.count, 1);
+        assert_ne!(barrel.block_runtime_id, 0);
     }
 }

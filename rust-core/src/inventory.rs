@@ -210,10 +210,11 @@ fn slot_slice_mut<'a>(
     container_slots: Option<&'a mut [InvSlot]>,
     container_id: u8,
 ) -> Option<&'a mut [InvSlot]> {
-    // 6 = Armor, 7 = LevelEntity (Chest), 8 = Furnace, 13 = Container, 33 = Offhand
+    // 6 = Armor, 7 = LevelEntity (Chest), 8 = Furnace, 13 = Container/Shulker,
+    // 53 = Barrel, 58 = Hopper, 59 = Dispenser/Dropper, 63 = Crafter, 33 = Offhand
     match container_id {
         6 => Some(&mut inv.armor),
-        7 | 8 | 13 => container_slots,
+        7 | 8 | 13 | 53 | 58 | 59 | 63 => container_slots,
         33 => Some(std::slice::from_mut(&mut inv.offhand)),
         _ => Some(&mut inv.slots),
     }
@@ -258,13 +259,13 @@ fn try_apply_stack_actions(
                 let d_idx = dst_slot as usize;
                 let src_bucket = match sc {
                     6 => 1u8,
-                    7 | 8 | 13 => 2u8,
+                    7 | 8 | 13 | 53 | 58 | 59 | 63 => 2u8,
                     33 => 3u8,
                     _ => 0u8,
                 };
                 let dst_bucket = match dc {
                     6 => 1u8,
-                    7 | 8 | 13 => 2u8,
+                    7 | 8 | 13 | 53 | 58 | 59 | 63 => 2u8,
                     33 => 3u8,
                     _ => 0u8,
                 };
@@ -346,13 +347,13 @@ fn try_apply_stack_actions(
                 let d_idx = dst_slot as usize;
                 let src_bucket = match sc {
                     6 => 1u8,
-                    7 | 8 | 13 => 2u8,
+                    7 | 8 | 13 | 53 | 58 | 59 | 63 => 2u8,
                     33 => 3u8,
                     _ => 0u8,
                 };
                 let dst_bucket = match dc {
                     6 => 1u8,
-                    7 | 8 | 13 => 2u8,
+                    7 | 8 | 13 | 53 | 58 | 59 | 63 => 2u8,
                     33 => 3u8,
                     _ => 0u8,
                 };
@@ -538,10 +539,15 @@ pub enum OpenGuiKind {
     Furnace,
     Anvil,
     BrewingStand,
+    Dispenser,
+    Dropper,
+    Hopper,
     Stonecutter,
     SmithingTable,
     ShulkerBox,
     EnderChest,
+    Barrel,
+    Crafter,
 }
 
 impl OpenGuiKind {
@@ -551,10 +557,15 @@ impl OpenGuiKind {
             2 => Self::Furnace,
             4 => Self::BrewingStand,
             5 => Self::Anvil,
+            6 => Self::Dispenser,
+            7 => Self::Dropper,
+            8 => Self::Hopper,
             13 => Self::ShulkerBox,
             26 => Self::Stonecutter,
             27 => Self::EnderChest,
             29 => Self::SmithingTable,
+            30 => Self::Barrel,
+            36 => Self::Crafter,
             _ => Self::None,
         }
     }
@@ -679,5 +690,50 @@ mod tests {
         let resp2 = handle_item_stack_request_bytes(&mut inv, &ok_req).unwrap();
         assert_eq!(resp2[3], 0x00);
         assert_eq!(inv.offhand.network_id, 257);
+    }
+
+    #[test]
+    fn item_stack_request_moves_items_with_barrel_hopper_dispenser_and_crafter_containers() {
+        for (container_type, container_id, slots_len) in [
+            (30u8, 53u8, 27usize), // Barrel
+            (8u8, 58u8, 5usize),   // Hopper
+            (6u8, 59u8, 9usize),   // Dispenser / Dropper
+            (36u8, 63u8, 9usize),  // Crafter
+        ] {
+            let mut inv = PlayerInventory::default();
+            inv.give_item(5, 4, 123);
+            let sid = inv.slots[0].stack_network_id;
+            let mut cslots = vec![InvSlot::empty(); slots_len];
+
+            let mut req = Vec::new();
+            encode_varuint32(1, &mut req);
+            encode_varuint32(zigzag32(5), &mut req);
+            req.push(1); // 1 action
+            req.push(1); // Place
+            req.push(2); // count = 2
+            req.push(28); // hotbar/inv
+            req.push(0); // has_dynamic = false
+            req.push(0); // slot 0
+            encode_varuint32(zigzag32(sid), &mut req);
+            req.push(container_id);
+            req.push(0); // has_dynamic = false
+            req.push(0); // dst slot 0
+            encode_varuint32(0, &mut req);
+
+            let mut xp = 0u32;
+            let (resp, dropped) = handle_item_stack_request_bytes_with_gui(
+                &mut inv,
+                OpenGuiKind::from_container_type(container_type),
+                Some(&mut cslots),
+                &mut xp,
+                &req,
+            )
+            .expect("container stack response");
+            assert_eq!(resp[3], 0x00);
+            assert!(dropped.is_empty());
+            assert_eq!(inv.slots[0].count, 2);
+            assert_eq!(cslots[0].network_id, 5);
+            assert_eq!(cslots[0].count, 2);
+        }
     }
 }
