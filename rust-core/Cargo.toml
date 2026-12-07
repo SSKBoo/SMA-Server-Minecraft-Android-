@@ -3,6 +3,8 @@ name = "bedrock_android_core"
 version = "0.2.0"
 edition = "2021"
 rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
 
 [lib]
 name = "bedrock_android_core"

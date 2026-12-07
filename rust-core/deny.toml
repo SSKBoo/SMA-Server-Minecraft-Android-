@@ -1,0 +1,72 @@
+# LicenseGuard P0 — BedrockDroid RS
+# Permite únicamente licencias comerciales permisivas compatibles con distribución en tiendas (Google Play / Steam / directa).
+# Cualquier crate GPL, AGPL, LGPL, MPL, SSPL o no comercial (NC) falla explícitamente esta compuerta.
+
+[graph]
+all-features = true
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+unused-allowed-license = "allow"
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unlicense",
+    "CDLA-Permissive-2.0",
+    "OpenSSL",
+]
+
+[licenses.private]
+ignore = true
+
+# Upstream bedrock-rs declara Apache-2.0 en LICENSE raíz del repositorio pero omite `license = "Apache-2.0"` en sus subcrates.
+[[licenses.clarify]]
+name = "bedrock"
+expression = "Apache-2.0"
+license-files = [{ path = "../LICENSE", hash = 0x2b21f020 }]
+
+[[licenses.clarify]]
+name = "bedrock_auth"
+expression = "Apache-2.0"
+license-files = [{ path = "../../LICENSE", hash = 0x2b21f020 }]
+
+[[licenses.clarify]]
+name = "bedrock_level"
+expression = "Apache-2.0"
+license-files = [{ path = "../../LICENSE", hash = 0x2b21f020 }]
+
+[[licenses.clarify]]
+name = "bedrock_macros"
+expression = "Apache-2.0"
+license-files = [{ path = "../../LICENSE", hash = 0x2b21f020 }]
+
+[[licenses.clarify]]
+name = "bedrock_network"
+expression = "Apache-2.0"
+license-files = [{ path = "../../LICENSE", hash = 0x2b21f020 }]
+
+[[licenses.clarify]]
+name = "bedrock_protocol"
+expression = "Apache-2.0"
+license-files = [{ path = "../../LICENSE", hash = 0x2b21f020 }]
+
+[[licenses.clarify]]
+name = "bedrock_protocol_core"
+expression = "Apache-2.0"
+license-files = [{ path = "../../LICENSE", hash = 0x2b21f020 }]
+
+[[licenses.clarify]]
+name = "bedrock_shared"
+expression = "Apache-2.0"
+license-files = [{ path = "../../LICENSE", hash = 0x2b21f020 }]

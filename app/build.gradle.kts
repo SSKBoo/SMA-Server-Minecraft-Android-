@@ -6,13 +6,17 @@ plugins {
 
 android {
     namespace = "com.bedrockdroid.rs"
-    compileSdk = 35
+    val resolvedSdkDir = System.getenv("ANDROID_HOME")
+        ?: System.getenv("ANDROID_SDK_ROOT")
+        ?: "${System.getenv("LOCALAPPDATA")}/Android/Sdk"
+    val hasApi36Platform = file("$resolvedSdkDir/platforms/android-36").isDirectory
+    compileSdk = if (hasApi36Platform) 36 else 35
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.bedrockdroid.rs"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 15
         versionName = "0.21.1"
     }
