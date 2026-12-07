@@ -24,9 +24,11 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
@@ -347,26 +349,30 @@ class MainActivity : FragmentActivity() {
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.PANEL,
                                     onClick = { currentTab = AppTab.PANEL },
-                                    icon = { Icon(Icons.Default.Info, contentDescription = null) },
-                                    label = { Text("Panel") }
+                                    icon = { Icon(Icons.Default.Info, contentDescription = "Panel") },
+                                    label = { Text("Panel") },
+                                    alwaysShowLabel = false
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.CONSOLE,
                                     onClick = { currentTab = AppTab.CONSOLE },
-                                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
-                                    label = { Text("Consola") }
+                                    icon = { Icon(Icons.Default.Home, contentDescription = "Consola") },
+                                    label = { Text("Consola") },
+                                    alwaysShowLabel = false
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.WORLDS,
                                     onClick = { currentTab = AppTab.WORLDS },
-                                    icon = { Icon(Icons.Default.Public, contentDescription = null) },
-                                    label = { Text("Mundos") }
+                                    icon = { Icon(Icons.Default.Public, contentDescription = "Mundos") },
+                                    label = { Text("Mundos") },
+                                    alwaysShowLabel = false
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.SETTINGS,
                                     onClick = { currentTab = AppTab.SETTINGS },
-                                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                                    label = { Text("Ajustes") }
+                                    icon = { Icon(Icons.Default.Settings, contentDescription = "Ajustes") },
+                                    label = { Text("Ajustes") },
+                                    alwaysShowLabel = false
                                 )
                             }
                         }
@@ -616,7 +622,13 @@ class MainActivity : FragmentActivity() {
                                     ),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(if (isRunning) "Detener Servidor" else "Iniciar Servidor")
+                                    Icon(
+                                        imageVector = if (isRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                        contentDescription = if (isRunning) "Detener" else "Iniciar",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (isRunning) "Detener" else "Iniciar")
                                 }
 
                                 // Selector rápido de Modo / Carril

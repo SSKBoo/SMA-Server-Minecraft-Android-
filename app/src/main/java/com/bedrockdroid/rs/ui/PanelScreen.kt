@@ -16,6 +16,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -428,6 +442,14 @@ fun PanelScreen(
         val meshRole = meshObj?.optString("role", "off") ?: "off"
         val meshRoute = meshObj?.optString("route", "direct_p2p") ?: "direct_p2p"
         val meshRtt = meshObj?.optInt("rtt_ms", 0) ?: 0
+        val relayObj = runCatching { JSONObject(relayStatusRaw) }.getOrNull()
+        val relayRunning = relayObj?.optBoolean("running", false) ?: false
+        val relayPort = relayObj?.optInt("port", 19151) ?: 19151
+        val relayPublicAddr = relayObj?.optString("public_addr", "") ?: ""
+        val relayUpnp = relayObj?.optBoolean("upnp_mapped", false) ?: false
+        val relayPeers = relayObj?.optInt("registered_peers", 0) ?: 0
+        val relayPkts = relayObj?.optLong("relayed_packets", 0L) ?: 0L
+
         val meshPeers = meshObj?.optInt("connected_peers", 0) ?: 0
         val meshPub = meshObj?.optString("public_key_b64", "") ?: ""
         val meshPublicWan = meshObj?.optString("public_addr", "") ?: ""
@@ -439,7 +461,13 @@ fun PanelScreen(
 
         Card(shape = RoundedCornerShape(12.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Túnel Mesh (Noise IKpsk2)", fontWeight = FontWeight.SemiBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("Túnel Mesh", fontWeight = FontWeight.SemiBold)
+                }
                 Text(
                     "Rol: $meshRole | Ruta: $meshRoute | RTT: ${meshRtt}ms | Peers: $meshPeers | UPnP: ${if (meshUpnpMapped) "OK" else "—"}",
                     fontFamily = FontFamily.Monospace,
@@ -447,7 +475,7 @@ fun PanelScreen(
                 )
                 if (meshPublicWan.isNotEmpty()) {
                     Text(
-                        "WAN STUN: $meshPublicWan (incluida automáticamente en la invitación)",
+                        "WAN STUN: $meshPublicWan",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary
@@ -455,7 +483,7 @@ fun PanelScreen(
                 }
                 if (!vpnIpDetected.isNullOrBlank()) {
                     Text(
-                        "VPN Mesh detectada (Tailscale/ZeroTier): $vpnIpDetected",
+                        "Red VPN Mesh: $vpnIpDetected",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary
@@ -490,9 +518,13 @@ fun PanelScreen(
                         }
                     }
                     if (meshRole == "off") {
-                        Button(onClick = onOffClick) { Text("Local", fontSize = 12.sp) }
+                        Button(onClick = onOffClick, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.WifiOff, contentDescription = "Local", modifier = Modifier.size(18.dp))
+                        }
                     } else {
-                        OutlinedButton(onClick = onOffClick) { Text("Local", fontSize = 12.sp) }
+                        OutlinedButton(onClick = onOffClick, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.WifiOff, contentDescription = "Local", modifier = Modifier.size(18.dp))
+                        }
                     }
 
                     val onHostClick: () -> Unit = {
@@ -515,9 +547,13 @@ fun PanelScreen(
                         }
                     }
                     if (meshRole == "host") {
-                        Button(onClick = onHostClick) { Text("Host Mesh", fontSize = 12.sp) }
+                        Button(onClick = onHostClick, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Router, contentDescription = "Host Mesh", modifier = Modifier.size(18.dp))
+                        }
                     } else {
-                        OutlinedButton(onClick = onHostClick) { Text("Host Mesh", fontSize = 12.sp) }
+                        OutlinedButton(onClick = onHostClick, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Router, contentDescription = "Host Mesh", modifier = Modifier.size(18.dp))
+                        }
                     }
 
                     val onClientClick: () -> Unit = {
@@ -553,9 +589,13 @@ fun PanelScreen(
                         }
                     }
                     if (meshRole == "client") {
-                        Button(onClick = onClientClick) { Text("Cliente Mesh", fontSize = 12.sp) }
+                        Button(onClick = onClientClick, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.PhoneAndroid, contentDescription = "Cliente Mesh", modifier = Modifier.size(18.dp))
+                        }
                     } else {
-                        OutlinedButton(onClick = onClientClick) { Text("Cliente Mesh", fontSize = 12.sp) }
+                        OutlinedButton(onClick = onClientClick, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.PhoneAndroid, contentDescription = "Cliente Mesh", modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
                 if (meshError.isNotEmpty()) {
@@ -601,53 +641,85 @@ fun PanelScreen(
                             }
                         }
                     }) {
-                        Text("Pegar", fontSize = 12.sp, maxLines = 1)
+                        Icon(Icons.Default.ContentPaste, contentDescription = "Pegar", modifier = Modifier.size(18.dp))
                     }
                 }
                 OutlinedTextField(
                     value = meshRelayInput,
                     onValueChange = { meshRelayInput = it },
-                    placeholder = { Text("Relay NM2 opcional para CGNAT estricto (host:puerto)") },
+                    placeholder = { Text("Relay NM2 (host:puerto)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     var showQrDialog by remember { mutableStateOf(false) }
-                    var qrUseWan by remember { mutableStateOf(false) }
+                    var qrUseWan by remember { mutableStateOf(true) }
                     suspend fun generateInviteForNetwork(useWan: Boolean): String {
                         val net = ServerRuntimeState.networkReport.value
                         val vpnCandidate = com.bedrockdroid.rs.engine.EngineLaunchPlanner.findMeshVpnIpv4()
                         val lanCandidate = net?.lanIp?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
-                        val wanCandidate = vpnCandidate
-                            ?: net?.publicIp?.takeIf { it.isNotBlank() }
-                            ?: net?.igdWanIp?.takeIf { it.isNotBlank() }
-                        val realIp = if (useWan) {
-                            wanCandidate ?: lanCandidate ?: "127.0.0.1"
+                        val wanEndpoint = meshPublicWan.takeIf { it.isNotBlank() }
+                            ?: vpnCandidate?.let { "$it:19150" }
+                            ?: net?.publicIp?.takeIf { it.isNotBlank() }?.let { "$it:19150" }
+                            ?: net?.igdWanIp?.takeIf { it.isNotBlank() }?.let { "$it:19150" }
+                        val directEndpoint = if (useWan) {
+                            wanEndpoint ?: lanCandidate?.let { "$it:19150" } ?: "127.0.0.1:19150"
                         } else {
-                            lanCandidate ?: wanCandidate ?: "127.0.0.1"
+                            lanCandidate?.let { "$it:19150" } ?: wanEndpoint ?: "127.0.0.1:19150"
+                        }
+                        val effectiveRelay = meshRelayInput.trim().ifBlank {
+                            if (useWan && relayPublicAddr.isNotBlank()) relayPublicAddr else ""
                         }
                         return withContext(Dispatchers.IO) {
-                            RustCoreBridge.createMeshInviteSafe("$realIp:19150", meshRelayInput.trim())
+                            RustCoreBridge.createMeshInviteSafe(directEndpoint, effectiveRelay)
                         }
                     }
-                    OutlinedButton(onClick = {
-                        withStepUpAuth("Generar QR de MeshInvite (incluye PSK)") {
+                    // QR LAN
+                    OutlinedButton(
+                        onClick = {
                             scope.launch {
-                                val net = ServerRuntimeState.networkReport.value
-                                val hasValidLan = !net?.lanIp.isNullOrBlank() && net?.lanIp != "0.0.0.0"
-                                val isUpnpOk = net?.networkState == com.bedrockdroid.rs.model.NetworkStateKind.UPNP_OK
-                                val defaultWan = !hasValidLan || isUpnpOk
-                                qrUseWan = defaultWan
-                                revealedInvite = generateInviteForNetwork(defaultWan)
+                                qrUseWan = false
+                                revealedInvite = generateInviteForNetwork(false)
                                 showQrDialog = true
                             }
-                        }
-                    }) { Text("Ver QR", fontSize = 12.sp) }
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.Wifi, contentDescription = "QR LAN", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Icon(Icons.Default.QrCode2, contentDescription = "QR LAN", modifier = Modifier.size(16.dp))
+                    }
+                    // QR Externo (Fuera de red: WAN STUN + Relay NM2)
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                qrUseWan = true
+                                revealedInvite = generateInviteForNetwork(true)
+                                showQrDialog = true
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.Public, contentDescription = "QR Fuera de red", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Icon(Icons.Default.QrCode2, contentDescription = "QR Fuera de red", modifier = Modifier.size(16.dp))
+                    }
                     if (showQrDialog && revealedInvite.isNotEmpty()) {
                         val qrPayload = "bedrockdroid://mesh?invite=${Uri.encode(revealedInvite)}"
                         AlertDialog(
                             onDismissRequest = { showQrDialog = false },
-                            title = { Text("Invitación Mesh (QR)", fontWeight = FontWeight.Bold) },
+                            title = {
+                                Text(
+                                    if (qrUseWan) "QR Fuera de Red (WAN/Relay)" else "QR Red Local (LAN)",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp
+                                )
+                            },
                             text = {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -665,17 +737,25 @@ fun PanelScreen(
                                         }
                                         if (!qrUseWan) {
                                             Button(onClick = { selectNetwork(false) }, modifier = Modifier.weight(1f)) {
-                                                Text("LAN Wi-Fi", fontSize = 11.sp)
+                                                Icon(Icons.Default.Wifi, contentDescription = "LAN", modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("LAN", fontSize = 11.sp)
                                             }
                                             OutlinedButton(onClick = { selectNetwork(true) }, modifier = Modifier.weight(1f)) {
-                                                Text("WAN Pública", fontSize = 11.sp)
+                                                Icon(Icons.Default.Public, contentDescription = "Externo", modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Externo", fontSize = 11.sp)
                                             }
                                         } else {
                                             OutlinedButton(onClick = { selectNetwork(false) }, modifier = Modifier.weight(1f)) {
-                                                Text("LAN Wi-Fi", fontSize = 11.sp)
+                                                Icon(Icons.Default.Wifi, contentDescription = "LAN", modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("LAN", fontSize = 11.sp)
                                             }
                                             Button(onClick = { selectNetwork(true) }, modifier = Modifier.weight(1f)) {
-                                                Text("WAN Pública", fontSize = 11.sp)
+                                                Icon(Icons.Default.Public, contentDescription = "Externo", modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Externo", fontSize = 11.sp)
                                             }
                                         }
                                     }
@@ -687,7 +767,11 @@ fun PanelScreen(
                                             .padding(16.dp)
                                     )
                                     Text(
-                                        text = "Escanea con la cámara del teléfono o copia el código Base64 para unirte al túnel Mesh.",
+                                        text = if (qrUseWan) {
+                                            "Incluye WAN STUN + Relay NM2 para conectar desde cualquier red."
+                                        } else {
+                                            "Incluye IP Wi-Fi local para conectar en la misma red."
+                                        },
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -701,54 +785,68 @@ fun PanelScreen(
                                         )
                                     }
                                     statusIsError = false
-                                    statusMsg = "MeshInvite copiado al portapapeles."
+                                    statusMsg = "MeshInvite copiado."
                                     showQrDialog = false
-                                }) { Text("Copiar") }
+                                }) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copiar", modifier = Modifier.size(16.dp))
+                                }
                             },
                             dismissButton = {
                                 TextButton(onClick = { showQrDialog = false }) { Text("Cerrar") }
                             }
                         )
                     }
-                    OutlinedButton(onClick = {
-                        withStepUpAuth("Mostrar y copiar MeshInvite (incluye PSK)") {
+                    OutlinedButton(
+                        onClick = {
                             scope.launch {
-                                val net = ServerRuntimeState.networkReport.value
-                                val hasValidLan = !net?.lanIp.isNullOrBlank() && net?.lanIp != "0.0.0.0"
-                                val isUpnpOk = net?.networkState == NetworkStateKind.UPNP_OK
-                                val useWan = !hasValidLan || isUpnpOk
-                                val inv = generateInviteForNetwork(useWan)
+                                val inv = generateInviteForNetwork(true)
                                 revealedInvite = inv
                                 clipboard.setClipEntry(
                                     ClipEntry(ClipData.newPlainText("MeshInvite", inv))
                                 )
                                 statusIsError = false
-                                statusMsg = "MeshInvite copiado al portapapeles."
+                                statusMsg = "Invitación externa copiada."
                             }
-                        }
-                    }) { Text("Copiar Invite", fontSize = 12.sp) }
-                    Button(onClick = {
-                        val playPort = com.bedrockdroid.rs.model.LauncherPrefs.load(context).bedrockPort
-                        val encodedArg = Uri.encode("BedrockDroid Mesh|127.0.0.1:$playPort")
-                        val uri = Uri.parse("minecraft://?addExternalServer=$encodedArg")
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                        }.onFailure {
-                            statusMsg = "No se encontró Minecraft Bedrock instalado."
-                        }
-                    }) { Text("Jugar ahora", fontSize = 12.sp) }
-                    OutlinedButton(onClick = {
-                        withStepUpAuth("Rotar llave privada X25519 del túnel Mesh") {
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    val newSec = SecureKeyStore.rotateAndSave(context)
-                                    RustCoreBridge.setMeshSecretKeySafe(newSec)
+                        },
+                        modifier = Modifier.weight(0.8f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copiar Invite", modifier = Modifier.size(18.dp))
+                    }
+                    Button(
+                        onClick = {
+                            val playPort = com.bedrockdroid.rs.model.LauncherPrefs.load(context).bedrockPort
+                            val encodedArg = Uri.encode("BedrockDroid Mesh|127.0.0.1:$playPort")
+                            val uri = Uri.parse("minecraft://?addExternalServer=$encodedArg")
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            }.onFailure {
+                                statusMsg = "Minecraft Bedrock no instalado."
+                            }
+                        },
+                        modifier = Modifier.weight(0.8f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.SportsEsports, contentDescription = "Jugar", modifier = Modifier.size(18.dp))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            withStepUpAuth("Rotar llave privada X25519") {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        val newSec = SecureKeyStore.rotateAndSave(context)
+                                        RustCoreBridge.setMeshSecretKeySafe(newSec)
+                                    }
+                                    meshStatusRaw = withContext(Dispatchers.IO) { RustCoreBridge.getMeshStatusJsonSafe() }
+                                    statusMsg = "Llave X25519 rotada."
                                 }
-                                meshStatusRaw = withContext(Dispatchers.IO) { RustCoreBridge.getMeshStatusJsonSafe() }
-                                statusMsg = "Llave X25519 rotada en AndroidKeyStore."
                             }
-                        }
-                    }) { Text("Rotar X25519", fontSize = 12.sp) }
+                        },
+                        modifier = Modifier.weight(0.8f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.VpnKey, contentDescription = "Rotar X25519", modifier = Modifier.size(18.dp))
+                    }
                 }
                 if (revealedInvite.isNotEmpty()) {
                     Text(revealedInvite, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -757,18 +855,17 @@ fun PanelScreen(
         }
 
         // Apartado Relay UDP NM2 embebido en el servidor
-        val relayObj = runCatching { JSONObject(relayStatusRaw) }.getOrNull()
-        val relayRunning = relayObj?.optBoolean("running", false) ?: false
-        val relayPort = relayObj?.optInt("port", 19151) ?: 19151
-        val relayPublicAddr = relayObj?.optString("public_addr", "") ?: ""
-        val relayUpnp = relayObj?.optBoolean("upnp_mapped", false) ?: false
-        val relayPeers = relayObj?.optInt("registered_peers", 0) ?: 0
-        val relayPkts = relayObj?.optLong("relayed_packets", 0L) ?: 0L
         var relayError by remember { mutableStateOf("") }
 
         Card(shape = RoundedCornerShape(12.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Relay UDP NM2 Integrado (Tipo Tailscale)", fontWeight = FontWeight.SemiBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("Relay UDP NM2", fontWeight = FontWeight.SemiBold)
+                }
                 Text(
                     "Estado: ${if (relayRunning) "ACTIVO (UDP $relayPort)" else "DETENIDO"} | UPnP: ${if (relayUpnp) "OK" else "—"} | Nodos: $relayPeers | Pkts: $relayPkts",
                     fontFamily = FontFamily.Monospace,
@@ -776,7 +873,7 @@ fun PanelScreen(
                 )
                 if (relayPublicAddr.isNotEmpty()) {
                     Text(
-                        "Dirección pública Relay: $relayPublicAddr",
+                        "Relay: $relayPublicAddr",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary
@@ -802,7 +899,13 @@ fun PanelScreen(
                         },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(if (relayRunning) "Detener Relay UDP" else "Activar Relay UDP", fontSize = 12.sp)
+                        Icon(
+                            imageVector = if (relayRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                            contentDescription = if (relayRunning) "Detener Relay" else "Activar Relay",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (relayRunning) "Detener" else "Activar", fontSize = 12.sp)
                     }
                     if (relayPublicAddr.isNotEmpty()) {
                         OutlinedButton(onClick = {
@@ -813,9 +916,9 @@ fun PanelScreen(
                                 )
                             }
                             statusIsError = false
-                            statusMsg = "Relay $relayPublicAddr copiado y asignado al Host Mesh."
+                            statusMsg = "Relay $relayPublicAddr asignado y copiado."
                         }) {
-                            Text("Usar / Copiar", fontSize = 12.sp)
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Usar y copiar Relay", modifier = Modifier.size(18.dp))
                         }
                     }
                 }

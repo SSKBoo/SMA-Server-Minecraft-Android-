@@ -27,14 +27,25 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -349,7 +360,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Escanear QR", maxLines = 1)
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = "Escanear QR", modifier = Modifier.size(20.dp))
                         }
                         OutlinedButton(
                             enabled = !isActive,
@@ -367,7 +378,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Pegar", maxLines = 1)
+                            Icon(Icons.Default.ContentPaste, contentDescription = "Pegar", modifier = Modifier.size(20.dp))
                         }
                     }
                     Button(
@@ -386,6 +397,12 @@ private fun MeshClientScreen(initialInvite: String = "") {
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
+                        Icon(
+                            Icons.Default.PowerSettingsNew,
+                            contentDescription = if (isActive) "Desconectar" else "Conectar",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
                         Text(if (isActive) "Desconectar" else "Conectar")
                     }
 
@@ -445,7 +462,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Copiar dirección")
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Copiar dirección", modifier = Modifier.size(20.dp))
                         }
                         Button(
                             onClick = {
@@ -456,7 +473,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Abrir Minecraft")
+                            Icon(Icons.Default.SportsEsports, contentDescription = "Abrir Minecraft", modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -489,12 +506,23 @@ private fun MeshClientScreen(initialInvite: String = "") {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "Relay UDP NM2 Integrado (Tipo Tailscale)",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        color = Color(0xFF1E293B)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Public,
+                            contentDescription = null,
+                            tint = Color(0xFF0F766E),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Relay UDP NM2",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = Color(0xFF1E293B)
+                        )
+                    }
                     Text(
                         text = "Estado: ${if (relayRunning) "ACTIVO (UDP $relayPort)" else "DETENIDO"} · UPnP: ${if (relayUpnp) "OK" else "—"} · Nodos: $relayPeers · Pkts: $relayPkts",
                         fontFamily = FontFamily.Monospace,
@@ -503,7 +531,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                     )
                     if (relayPublicAddr.isNotEmpty()) {
                         Text(
-                            text = "Dirección pública Relay: $relayPublicAddr",
+                            text = "Relay: $relayPublicAddr",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             color = Color(0xFF0F766E)
@@ -535,7 +563,13 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             ),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(if (relayRunning) "Detener Relay UDP" else "Activar Relay UDP", maxLines = 1)
+                            Icon(
+                                imageVector = if (relayRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                contentDescription = if (relayRunning) "Detener Relay" else "Activar Relay",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (relayRunning) "Detener" else "Activar", maxLines = 1)
                         }
                         if (relayPublicAddr.isNotEmpty()) {
                             OutlinedButton(
@@ -548,7 +582,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                                     Toast.makeText(context, "Relay $relayPublicAddr copiado", Toast.LENGTH_SHORT).show()
                                 }
                             ) {
-                                Text("Copiar", maxLines = 1)
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copiar Relay", modifier = Modifier.size(18.dp))
                             }
                         }
                     }

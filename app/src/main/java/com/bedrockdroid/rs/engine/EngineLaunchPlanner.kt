@@ -175,7 +175,7 @@ object EngineLaunchPlanner {
                 NetworkStateKind.UPNP_OK ->
                     "En este móvil juega por 127.0.0.1:$port (<1 ms). Wi-Fi LAN: $lanIp:$port y router UPnP listo${if (publicIp != null) " (WAN $publicIp)" else ""}."
                 NetworkStateKind.CGNAT ->
-                    "CGNAT detectado${if (publicIp != null) " (WAN=$publicIp, IGD=${igdWanIp ?: "móvil"})" else ""}. Port-forward no funcionará. Usa túnel (playit.gg / Tailscale / ngrok)."
+                    "CGNAT detectado${if (publicIp != null) " (WAN=$publicIp, IGD=${igdWanIp ?: "móvil"})" else ""}. Port-forward no funcionará. Usa Túnel Mesh / Relay UDP NM2."
                 NetworkStateKind.LOCAL_ONLY ->
                     "Router sin UPnP IGD: abre $port/tcp y $port/udp manualmente. LAN $lanIp:$port lista."
             }
