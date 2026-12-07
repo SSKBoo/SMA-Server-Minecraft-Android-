@@ -127,12 +127,11 @@ class ServerForegroundService : Service() {
                         lanDiscovery = LanDiscoveryManager(this@ServerForegroundService).apply {
                             runCatching {
                                 registerLanService(cfg.serverName, cfg.bedrockPort, "_minecraft._udp", clearExisting = true)
-                                registerLanService("${cfg.serverName}-Java", cfg.javaPort, "_minecraft._tcp", clearExisting = false)
                             }
                                 .onSuccess {
                                     ServerRuntimeState.appendLog(
                                         LogStream.NET,
-                                        "[mDNS] Anunciando _minecraft._udp (${cfg.bedrockPort}) y _minecraft._tcp (${cfg.javaPort})"
+                                        "[mDNS] Anunciando _minecraft._udp (${cfg.bedrockPort})"
                                     )
                                 }
                                 .onFailure { err ->

@@ -1941,8 +1941,24 @@ fn save_world_overrides(base: &str) -> usize {
         ..Default::default()
     };
     let _ = crate::storage::save_level_dat(&wdir, &dat);
-    if let Ok(store) = world_store().lock() {
-        let _ = crate::storage::save_overrides_atomic(&wdir, &store);
+    let primary_res = if let Ok(store) = world_store().lock() {
+        Some(crate::storage::save_overrides_atomic(&wdir, &store))
+    } else {
+        None
+    };
+    if let Some(res) = primary_res {
+        match res {
+            Ok(saved_n) => log::info!(
+                "[Bedrock World] Guardados {} overrides en {}",
+                saved_n,
+                wdir.display()
+            ),
+            Err(e) => log::warn!(
+                "[Bedrock World] Error guardando overrides en {}: {}",
+                wdir.display(),
+                e
+            ),
+        }
     }
     if let Ok(mut db) = crate::leveldb_store::LevelDbStore::open(&wdir.join("db")) {
         if let Ok(ow) = world_store().lock() {
@@ -1978,16 +1994,13 @@ fn save_world_overrides(base: &str) -> usize {
         std::fs::rename(&tmp_path, &path)?;
         Ok(())
     })();
-    match write_res {
-        Ok(_) => log::info!(
-            "[Bedrock World] Guardados {} overrides en {}",
-            count,
-            path.display()
-        ),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp_path);
-            log::warn!("[Bedrock World] Error guardando overrides: {}", e);
-        }
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        log::warn!(
+            "[Bedrock World] Error guardando espejo legado {}: {}",
+            path.display(),
+            e
+        );
     }
     if let Ok(cs) = container_store().lock() {
         if let Err(e) = cs.save_to_world_dir(&wdir) {
