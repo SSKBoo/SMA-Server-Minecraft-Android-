@@ -96,10 +96,14 @@ class MeshClientActivity : ComponentActivity() {
     }
 
     private fun extractInviteFromIntent(intent: Intent?): String {
+        val rawUri = intent?.data?.toString()
+        if (!rawUri.isNullOrBlank() && rawUri.contains("invite=")) {
+            return MeshInviteValidator.normalizeBase64(rawUri)
+        }
         val dataInvite = intent?.data?.getQueryParameter("invite")
-        if (!dataInvite.isNullOrBlank()) return dataInvite.trim().replace(' ', '+')
+        if (!dataInvite.isNullOrBlank()) return MeshInviteValidator.normalizeBase64(dataInvite)
         val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)
-        if (!sharedText.isNullOrBlank()) return sharedText.trim()
+        if (!sharedText.isNullOrBlank()) return MeshInviteValidator.normalizeBase64(sharedText)
         return ""
     }
 }
@@ -116,12 +120,13 @@ private fun MeshClientScreen(initialInvite: String = "") {
     var localError by remember { mutableStateOf("") }
 
     fun connectWithInvite(raw: String) {
-        val clean = raw.removePrefix("bedrockdroid://mesh?invite=").trim()
+        val clean = MeshInviteValidator.normalizeBase64(raw)
         inviteText = clean
         MeshInviteValidator.validateBase64(clean).onSuccess { inv ->
             localError = ""
+            val normalizedB64 = inv.normalizedInviteB64.ifBlank { clean }
             val startIntent = Intent(context, MeshClientService::class.java).apply {
-                putExtra(MeshClientService.EXTRA_INVITE_B64, clean)
+                putExtra(MeshClientService.EXTRA_INVITE_B64, normalizedB64)
                 putExtra(MeshClientService.EXTRA_ROOM_ID, inv.roomId)
                 putExtra(MeshClientService.EXTRA_LAN_BRIDGE, lanBridge)
             }
@@ -207,7 +212,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -221,7 +226,9 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             text = pillText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = pillColor
+                            color = pillColor,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -337,7 +344,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Escanear QR")
+                            Text("Escanear QR", maxLines = 1)
                         }
                         OutlinedButton(
                             enabled = !isActive,
@@ -346,7 +353,8 @@ private fun MeshClientScreen(initialInvite: String = "") {
                                     val entry = clipboard.getClipEntry()
                                     val text = entry?.clipData?.getItemAt(0)?.text?.toString().orEmpty()
                                     if (text.isNotBlank()) {
-                                        connectWithInvite(text)
+                                        inviteText = MeshInviteValidator.normalizeBase64(text)
+                                        localError = ""
                                     } else {
                                         localError = "Portapapeles vacío"
                                     }
@@ -354,41 +362,26 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Pegar invitación")
+                            Text("Pegar", maxLines = 1)
                         }
-                        Button(
-                            onClick = {
-                                if (isActive) {
-                                    val stopIntent = Intent(context, MeshClientService::class.java).apply {
-                                        action = MeshClientService.ACTION_DISCONNECT
-                                    }
-                                    context.startService(stopIntent)
-                                } else {
-                                    val parsed = MeshInviteValidator.validateBase64(inviteText)
-                                    parsed.onSuccess { inv ->
-                                        localError = ""
-                                        val startIntent = Intent(context, MeshClientService::class.java).apply {
-                                            putExtra(MeshClientService.EXTRA_INVITE_B64, inviteText.trim())
-                                            putExtra(MeshClientService.EXTRA_ROOM_ID, inv.roomId)
-                                            putExtra(MeshClientService.EXTRA_LAN_BRIDGE, lanBridge)
-                                        }
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                            ContextCompat.startForegroundService(context, startIntent)
-                                        } else {
-                                            context.startService(startIntent)
-                                        }
-                                    }.onFailure { err ->
-                                        localError = err.message ?: "Invitación inválida"
-                                    }
+                    }
+                    Button(
+                        onClick = {
+                            if (isActive) {
+                                val stopIntent = Intent(context, MeshClientService::class.java).apply {
+                                    action = MeshClientService.ACTION_DISCONNECT
                                 }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isActive) Color(0xFFB91C1C) else Color(0xFF0F766E)
-                            ),
-                            modifier = Modifier.weight(1.4f)
-                        ) {
-                            Text(if (isActive) "Desconectar" else "Conectar")
-                        }
+                                context.startService(stopIntent)
+                            } else {
+                                connectWithInvite(inviteText)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isActive) Color(0xFFB91C1C) else Color(0xFF0F766E)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (isActive) "Desconectar" else "Conectar")
                     }
 
                     val shownErr = localError.ifBlank { status.error }

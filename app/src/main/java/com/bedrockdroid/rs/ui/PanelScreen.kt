@@ -34,6 +34,8 @@ import com.bedrockdroid.rs.model.ServerRuntimeState
 import com.bedrockdroid.rs.model.AndroidLauncherConfig
 import com.bedrockdroid.rs.model.EngineLane
 import com.bedrockdroid.rs.model.LauncherPrefs
+import com.bedrockdroid.rs.model.MeshInviteValidator
+import com.bedrockdroid.rs.model.NetworkStateKind
 import com.bedrockdroid.rs.nativebridge.RustCoreBridge
 import com.bedrockdroid.rs.security.BiometricAuthManager
 import com.bedrockdroid.rs.security.SecureKeyStore
@@ -434,18 +436,24 @@ fun PanelScreen(
                 if (meshPub.isNotEmpty()) {
                     Text("PubKey: ${meshPub.take(20)}...", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Color.Gray)
                 }
+                var meshError by remember { mutableStateOf("") }
+                var meshNotice by remember { mutableStateOf("") }
                 fun applyMeshResult(raw: String) {
                     meshStatusRaw = raw
                     val err = runCatching { JSONObject(raw).optString("error", "") }.getOrDefault("")
                     if (err.isNotBlank()) {
+                        meshError = "Mesh error: $err"
                         statusIsError = true
-                        statusMsg = "Mesh error: $err"
+                        statusMsg = meshError
                     } else {
+                        meshError = ""
                         statusIsError = false
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val onOffClick = {
+                        meshError = ""
+                        meshNotice = ""
                         withStepUpAuth("Cambiar túnel Mesh a Local (Off)") {
                             scope.launch {
                                 val res = withContext(Dispatchers.IO) {
@@ -462,6 +470,8 @@ fun PanelScreen(
                     }
 
                     val onHostClick = {
+                        meshError = ""
+                        meshNotice = ""
                         withStepUpAuth("Activar Host Mesh cifrado") {
                             scope.launch {
                                 val res = withContext(Dispatchers.IO) {
@@ -477,19 +487,31 @@ fun PanelScreen(
                         OutlinedButton(onClick = onHostClick) { Text("Host Mesh", fontSize = 12.sp) }
                     }
 
-                    val onClientClick = {
-                        val inv = meshInviteInput.trim()
-                        if (inv.isEmpty()) {
+                    val onClientClick: () -> Unit = {
+                        val parsedRes = MeshInviteValidator.validateBase64(meshInviteInput)
+                        parsedRes.onFailure { err ->
+                            meshError = err.message ?: "MeshInvite Base64 inválido."
                             statusIsError = true
-                            statusMsg = "Pega un MeshInvite Base64 primero."
-                        } else {
+                            statusMsg = meshError
+                        }.onSuccess { parsed ->
+                            meshError = ""
+                            val normalizedInv = parsed.normalizedInviteB64.ifBlank {
+                                MeshInviteValidator.normalizeBase64(meshInviteInput)
+                            }
+                            meshInviteInput = normalizedInv
+                            val clientBedrockPort = if (isRunning) 19134 else 19132
+                            meshNotice = if (isRunning) {
+                                "Servidor local activo en 19132 -> Cliente Mesh escuchando en 127.0.0.1:19134"
+                            } else {
+                                ""
+                            }
                             withStepUpAuth("Conectar como Cliente Mesh") {
                                 scope.launch {
                                     val cfg = JSONObject().apply {
                                         put("role", "client")
-                                        put("local_bedrock_port", 19132)
+                                        put("local_bedrock_port", clientBedrockPort)
                                         put("local_java_port", 25565)
-                                        put("invite_b64", inv)
+                                        put("invite_b64", normalizedInv)
                                     }.toString()
                                     val res = withContext(Dispatchers.IO) {
                                         RustCoreBridge.setMeshRoleJsonSafe(cfg)
@@ -505,13 +527,52 @@ fun PanelScreen(
                         OutlinedButton(onClick = onClientClick) { Text("Cliente Mesh", fontSize = 12.sp) }
                     }
                 }
-                OutlinedTextField(
-                    value = meshInviteInput,
-                    onValueChange = { meshInviteInput = it },
-                    placeholder = { Text("Pega aquí MeshInvite Base64 para modo Cliente") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (meshError.isNotEmpty()) {
+                    Text(
+                        text = meshError,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                if (meshNotice.isNotEmpty()) {
+                    Text(
+                        text = meshNotice,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = meshInviteInput,
+                        onValueChange = {
+                            meshInviteInput = it
+                            if (meshError.isNotEmpty()) meshError = ""
+                        },
+                        placeholder = { Text("Pega aquí MeshInvite Base64 para modo Cliente") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            val entry = clipboard.getClipEntry()
+                            val raw = entry?.clipData?.getItemAt(0)?.text?.toString().orEmpty()
+                            if (raw.isNotBlank()) {
+                                meshInviteInput = MeshInviteValidator.normalizeBase64(raw)
+                                meshError = ""
+                            } else {
+                                meshError = "Portapapeles vacío."
+                            }
+                        }
+                    }) {
+                        Text("Pegar", fontSize = 12.sp, maxLines = 1)
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     var showQrDialog by remember { mutableStateOf(false) }
                     var qrUseWan by remember { mutableStateOf(false) }
@@ -613,17 +674,15 @@ fun PanelScreen(
                         withStepUpAuth("Mostrar y copiar MeshInvite (incluye PSK)") {
                             scope.launch {
                                 val net = ServerRuntimeState.networkReport.value
-                                val realIp = net?.publicIp?.takeIf { it.isNotBlank() }
-                                    ?: net?.igdWanIp?.takeIf { it.isNotBlank() }
-                                    ?: net?.lanIp?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
-                                    ?: "127.0.0.1"
-                                val inv = withContext(Dispatchers.IO) {
-                                    RustCoreBridge.createMeshInviteSafe("$realIp:19150")
-                                }
+                                val hasValidLan = !net?.lanIp.isNullOrBlank() && net?.lanIp != "0.0.0.0"
+                                val isUpnpOk = net?.networkState == NetworkStateKind.UPNP_OK
+                                val useWan = !hasValidLan || isUpnpOk
+                                val inv = generateInviteForNetwork(useWan)
                                 revealedInvite = inv
                                 clipboard.setClipEntry(
                                     ClipEntry(ClipData.newPlainText("MeshInvite", inv))
                                 )
+                                statusIsError = false
                                 statusMsg = "MeshInvite copiado al portapapeles."
                             }
                         }

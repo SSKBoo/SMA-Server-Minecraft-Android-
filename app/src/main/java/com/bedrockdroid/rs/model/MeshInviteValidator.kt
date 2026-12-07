@@ -1,6 +1,7 @@
 package com.bedrockdroid.rs.model
 
 import java.net.InetAddress
+import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
@@ -9,37 +10,75 @@ data class ParsedMeshInvite(
     val pskB64: String,
     val relayUrl: String,
     val directAddr: String,
-    val roomId: String
+    val roomId: String,
+    val normalizedInviteB64: String = ""
 )
 
 object MeshInviteValidator {
+    fun normalizeBase64(raw: String): String {
+        var working = raw.trim()
+        if (working.contains("bedrockdroid://") || working.contains("invite=")) {
+            val idx = working.indexOf("invite=")
+            if (idx >= 0) {
+                var part = working.substring(idx + "invite=".length)
+                val ampIdx = part.indexOf('&')
+                if (ampIdx >= 0) {
+                    part = part.substring(0, ampIdx)
+                }
+                part = runCatching { URLDecoder.decode(part, "UTF-8") }.getOrDefault(part)
+                if (part.contains("%2B", ignoreCase = true) ||
+                    part.contains("%2F", ignoreCase = true) ||
+                    part.contains("%3D", ignoreCase = true)
+                ) {
+                    part = runCatching { URLDecoder.decode(part, "UTF-8") }.getOrDefault(part)
+                }
+                working = part
+            }
+        }
+        working = working
+            .replace(Regex("\\s+"), "")
+            .replace('-', '+')
+            .replace('_', '/')
+        val pad = (4 - (working.length % 4)) % 4
+        if (pad != 0) {
+            working += "=".repeat(pad)
+        }
+        return working
+    }
+
     fun validateBase64(rawInvite: String): Result<ParsedMeshInvite> {
-        val trimmed = rawInvite.trim()
-        if (trimmed.isEmpty()) {
+        val norm = normalizeBase64(rawInvite)
+        if (norm.isEmpty()) {
             return Result.failure(IllegalArgumentException("Invitación vacía"))
         }
-        val decodedBytes = runCatching { Base64.getDecoder().decode(trimmed) }
-            .getOrElse { return Result.failure(IllegalArgumentException("Base64 inválido")) }
+        val decodedBytes = runCatching { Base64.getDecoder().decode(norm) }
+            .getOrElse { err ->
+                return Result.failure(
+                    IllegalArgumentException("Base64 inválido (len=${norm.length}): ${err.message}")
+                )
+            }
         val jsonText = String(decodedBytes, StandardCharsets.UTF_8).trim()
         if (!jsonText.startsWith("{") || !jsonText.endsWith("}")) {
             return Result.failure(IllegalArgumentException("JSON de invitación inválido"))
         }
 
-        val hostPubkey = extractJsonString(jsonText, "host_pubkey")
+        val hostPubkeyRaw = extractJsonString(jsonText, "host_pubkey")
             ?: return Result.failure(IllegalArgumentException("Falta host_pubkey"))
-        val psk = extractJsonString(jsonText, "psk")
+        val pskRaw = extractJsonString(jsonText, "psk")
             ?: return Result.failure(IllegalArgumentException("Falta psk"))
         val directAddr = extractJsonString(jsonText, "direct_addr")
             ?: return Result.failure(IllegalArgumentException("Falta direct_addr"))
         val relayUrl = extractJsonString(jsonText, "relay_url").orEmpty()
         val roomId = extractJsonString(jsonText, "room_id").orEmpty().ifBlank { "bedrockdroid-room" }
 
-        val pubBytes = runCatching { Base64.getDecoder().decode(hostPubkey.trim()) }.getOrNull()
+        val hostPubkeyNorm = normalizeBase64(hostPubkeyRaw)
+        val pubBytes = runCatching { Base64.getDecoder().decode(hostPubkeyNorm) }.getOrNull()
         if (pubBytes == null || pubBytes.size != 32) {
             return Result.failure(IllegalArgumentException("host_pubkey debe medir 32 bytes"))
         }
 
-        val pskBytes = runCatching { Base64.getDecoder().decode(psk.trim()) }.getOrNull()
+        val pskNorm = normalizeBase64(pskRaw)
+        val pskBytes = runCatching { Base64.getDecoder().decode(pskNorm) }.getOrNull()
         if (pskBytes == null || pskBytes.size != 32) {
             return Result.failure(IllegalArgumentException("psk debe medir 32 bytes"))
         }
@@ -50,11 +89,12 @@ object MeshInviteValidator {
 
         return Result.success(
             ParsedMeshInvite(
-                hostPubkeyB64 = hostPubkey.trim(),
-                pskB64 = psk.trim(),
+                hostPubkeyB64 = hostPubkeyNorm,
+                pskB64 = pskNorm,
                 relayUrl = relayUrl.trim(),
                 directAddr = directAddr.trim(),
-                roomId = roomId
+                roomId = roomId,
+                normalizedInviteB64 = norm
             )
         )
     }
