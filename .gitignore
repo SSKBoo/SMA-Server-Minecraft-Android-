@@ -21,6 +21,8 @@ app/src/main/jniLibs/
 *.log
 *_log.txt
 logs/
+BedrockDroid_Audit_Logs/
+*.gdoc
 
 # Datos de runtime del servidor de desarrollo (incluye clave privada)
 rust-core/dev_world/

@@ -4529,6 +4529,8 @@ pub fn build_v2225_set_health_bytes(health: i32) -> Bytes {
 mod tests {
     use super::*;
 
+    static GLOBAL_WORLD_TEST_MUTEX: Mutex<()> = Mutex::new(());
+
     #[test]
     fn creative_content_is_populated_with_starter_items() {
         let bytes = build_v2225_creative_content_bytes();
@@ -5340,6 +5342,9 @@ mod tests {
 
     #[test]
     fn auth_input_extras_parses_block_actions_and_applies_break() {
+        let _world_test_guard = GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut body = Vec::new();
         // 8 floats: pitch, yaw, x, y, z, move_x, move_y, head_yaw
         for _ in 0..8 {
@@ -5670,6 +5675,9 @@ mod tests {
 
     #[test]
     fn ola28_catalog_copper_sculk_and_containers_wire_cleanly() {
+        let _world_test_guard = GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         assert!(crate::block_catalog::build_canonical_block_pairs().len() > 500);
 
         let store = world_store().lock().expect("ws lock");
@@ -5710,6 +5718,9 @@ mod tests {
 
     #[test]
     fn ola29_scoreboard_maps_books_cmd_blocks_and_advancements_wire_cleanly() {
+        let _world_test_guard = GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut sb = scoreboard_state().lock().expect("sb lock");
         assert!(sb
             .execute_command("objectives add deaths deaths Muertes")
@@ -6041,6 +6052,9 @@ mod tests {
 
     #[test]
     fn reload_world_stores_switches_flat_and_overworld_and_console_commands_work() {
+        let _world_test_guard = GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "bdr_reload_world_{}",
             std::time::SystemTime::now()
@@ -6083,6 +6097,9 @@ mod tests {
 
     #[test]
     fn fase3_multidim_tick_guis_sculk_and_command_blocks_wire_cleanly() {
+        let _world_test_guard = GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use crate::dimensions::DimensionId;
 
         // 1) ClickBlock + ItemStackRequest en vivo para barrel, hopper, dispenser, dropper y crafter en Nether

@@ -2,6 +2,14 @@
 
 Todas las fases del plan siguen `docs/plan.md`. Cada fase termina con commit + tag.
 
+## v0.21.1 — Cierre Fases 1–6 (Producción Bedrock 26.60 / API 36 / 16 KB)
+
+- **Fase 1–2 (.bdpack v1, UI humana, Puertos y JNI Dinámicos)**: formato `.bdpack` v1 con activación automática, `getServerConfigJson` / `updateServerConfigJson`, protocolo `2225` en `mesh_tunnel.rs`, carril puro `BEDROCK` sin fugas mDNS `_minecraft._tcp`, OLED/barras/tooltips y rotación 2 MB de `logcat_pipe.log`.
+- **Fase 3 (Redstone 26.x + Contenedores + Crafteo)**: `Crafter` 9 slots + auto-crafteo 3×3 preservando `block_runtime_id`, `CopperBulb` T-Flip-Flop, tolvas/dispensadores multi-dimensión, empuje Slime/Honey + Movable Block Entities, Sculk y Command Blocks fuera de locks cruzados en tick 20 TPS Overworld/Nether/TheEnd.
+- **Fase 4 (Paridad Vanilla 26.60 + Consolidación LevelDB)**: biomas 3D end-to-end (`biome_at_3d` y `/biome`), `PartialAabbCache` completo y corrección de escalón en losas `0.5`, parser completo `PlayerAuthInput (0x90)` v2225 sin saltar `block_actions`, `LightEngine` incremental vivo + etiqueta `Java Native Beta 1.21.4 (proto 769)`, y LevelDB `0x31` para los 8 contenedores en 3 dimensiones + deduplicación de carga en arranque.
+- **Fase 5 (Refactor 5 Módulos + API 36 / 16 KB + LicenseGuard P0)**: `runtime.rs` dividido en `commands.rs`, `net_signaling.rs`, `session_dispatch.rs`, `tick_loop.rs` y `world_io.rs`; `cargo deny check licenses` en verde (`deny.toml`); `targetSdk = 36`, Predictive Back y verificación 16 KB ELF (`Align 0x4000`) + ZIP en Debug y Release R8 (`9.30 MB` / `8.91 MB`).
+- **Fase 6 (Auditoría Final y Purga Controlada)**: aislamiento de pruebas paralelas (`GLOBAL_WORLD_TEST_MUTEX`, 5/5 pasadas sin deadlocks ni flakes), verificación dual en emuladores reales (`targetSdk=36`), purga de `~11.49 GB` en `target/`, intermediates, cuarentena Ola 38 y duplicados `(1)`, manteniendo `BiometricAuthManager.kt` deshabilitado hasta nueva orden explícita.
+
 ## v0.19.0-p1j — Herramientas, salto por flanco y suelo bajo el jugador
 
 - **Herramientas**: el hotbar incluye pico de madera/piedra/hierro, pala, hacha, espada y manzanas (IDs reales del registry vanilla). 9 ranuras útiles.
