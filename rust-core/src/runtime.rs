@@ -3820,24 +3820,37 @@ pub fn build_bedrock_advertisement(motd_name: &str, ipv4_port: u16) -> String {
         .chars()
         .filter(|&c| c != ';' && c != '"' && c != '\0' && c != '\r' && c != '\n')
         .collect();
-    let name = if clean_name.trim().is_empty() {
+    let profile = active_engine_profile();
+    let be_pack = crate::packs::active_bedrock_pack();
+    let base_name = if clean_name.trim().is_empty() {
         "BedrockDroid RS"
     } else {
         clean_name.trim()
     };
+    let name = format!("{}{}", base_name, be_pack.motd_suffix);
     let effective_port = if ipv4_port == 0 { 19132 } else { ipv4_port };
     let ipv6_port = effective_port.saturating_add(1);
     let sid = format!("{}", server_id());
-    let profile_ver = active_engine_profile().bedrock_version;
-    let advertised_ver =
-        if profile_ver.trim().is_empty() || profile_ver.trim() == TARGET_BEDROCK_VERSION {
-            MOTD_ADVERTISED_VERSION.to_string()
+    let profile_ver = profile.bedrock_version;
+    let advertised_ver = if !be_pack.game_version.trim().is_empty()
+        && be_pack.game_version.trim() != MOTD_ADVERTISED_VERSION
+    {
+        be_pack.game_version.clone()
+    } else if profile_ver.trim().is_empty() || profile_ver.trim() == TARGET_BEDROCK_VERSION {
+        MOTD_ADVERTISED_VERSION.to_string()
+    } else {
+        profile_ver
+    };
+    let max_players = be_pack.max_players.max(1);
+    let proto =
+        if be_pack.protocol_version > 0 && be_pack.protocol_version != TARGET_BEDROCK_PROTOCOL {
+            be_pack.protocol_version
         } else {
-            profile_ver
+            TARGET_BEDROCK_PROTOCOL
         };
     format!(
-        "MCPE;{};{};{};0;10;{};Bedrock World;Survival;1;{};{};",
-        name, TARGET_BEDROCK_PROTOCOL, advertised_ver, sid, effective_port, ipv6_port
+        "MCPE;{};{};{};0;{};{};Bedrock World;Survival;1;{};{};",
+        name, proto, advertised_ver, max_players, sid, effective_port, ipv6_port
     )
 }
 
@@ -4019,11 +4032,14 @@ pub fn parse_join_query(query: &str) -> JoinQueryParams {
 /// Si `via_version_enabled` está activo en `engine-profile.json`, acepta también protocolos cercanos compatibles.
 pub fn is_protocol_compatible(client_protocol: Option<u32>, client_version: Option<&str>) -> bool {
     let via_enabled = active_engine_profile().via_version_enabled;
+    let be_pack = crate::packs::active_bedrock_pack();
     if let Some(proto) = client_protocol {
-        if proto == TARGET_BEDROCK_PROTOCOL {
+        if proto == TARGET_BEDROCK_PROTOCOL || proto == be_pack.protocol_version {
             return true;
         }
-        if via_enabled && (2100..=2400).contains(&proto) {
+        let min_p = be_pack.via_version_min_protocol.min(2100);
+        let max_p = be_pack.via_version_max_protocol.max(2400);
+        if via_enabled && (min_p..=max_p).contains(&proto) {
             log::info!(
                 "[ViaVersion] Cliente Bedrock proto {} aceptado en modo multi-versión (target {})",
                 proto,
@@ -9922,6 +9938,7 @@ pub fn start_async_engine(
     let cancel = CancellationToken::new();
     let task_cancel = cancel.clone();
     let dir_owned = data_dir.to_string();
+    let _ = crate::packs::reload_active_packs(&dir_owned);
     let server_name_owned = server_name.to_string();
     let profile = EngineProfile::load(&dir_owned, lane_name, bedrock_port);
     set_active_engine_profile(profile.clone());

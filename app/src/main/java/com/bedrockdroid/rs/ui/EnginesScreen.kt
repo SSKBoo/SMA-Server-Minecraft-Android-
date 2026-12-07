@@ -92,6 +92,13 @@ fun EnginesScreen(
                         )
                     }
                 }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                JsonPackSelectorSection(
+                    title = "Pack Bedrock (.bdbedrock.json)",
+                    area = "bedrock",
+                    defaultExportName = "bedrock_custom.bdbedrock.json",
+                    showApplyButton = true
+                )
             }
         }
 
@@ -160,6 +167,13 @@ fun EnginesScreen(
                 apiCheckStatus?.let {
                     Text(it, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
                 }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                JsonPackSelectorSection(
+                    title = "Pack Java (.bdjava.json)",
+                    area = "java",
+                    defaultExportName = "java_custom.bdjava.json",
+                    showApplyButton = true
+                )
             }
         }
 

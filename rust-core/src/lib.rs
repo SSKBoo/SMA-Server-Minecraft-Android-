@@ -29,6 +29,7 @@ pub mod fluids;
 pub mod inventory;
 pub mod item_catalog;
 pub mod java_proto;
+pub mod json_packs;
 pub mod leveldb_store;
 pub mod lighting;
 pub mod maps_books;
@@ -665,6 +666,9 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_list
 ) -> jstring {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let wb = get_jstring_safe(&mut env, &world_base).unwrap_or_default();
+        if !wb.trim().is_empty() {
+            packs::set_active_packs_engine_dir(&wb);
+        }
         runtime::list_worlds_json(&wb)
     }))
     .unwrap_or_else(|_| "[]".to_string());
@@ -887,6 +891,105 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getE
         mesh_tunnel::get_embedded_relay_status_json,
     ))
     .unwrap_or_else(|_| "{}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listJsonPacksJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    area: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let area_str = get_jstring_safe(&mut env, &area).unwrap_or_else(|| "worlds".to_string());
+        let dir = packs::current_packs_engine_dir();
+        if dir.is_empty() {
+            return "[]".to_string();
+        }
+        match packs::list_packs(&dir, &area_str) {
+            Ok(list) => serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string()),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    }))
+    .unwrap_or_else(|_| "[]".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_readJsonPack(
+    mut env: JNIEnv,
+    _class: JClass,
+    area: JString,
+    filename: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let area_str = get_jstring_safe(&mut env, &area).unwrap_or_default();
+        let file_str = get_jstring_safe(&mut env, &filename).unwrap_or_default();
+        let dir = packs::current_packs_engine_dir();
+        match packs::read_pack(&dir, &area_str, &file_str) {
+            Ok(txt) => txt,
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    }))
+    .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_saveJsonPack(
+    mut env: JNIEnv,
+    _class: JClass,
+    area: JString,
+    filename: JString,
+    content: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let area_str = get_jstring_safe(&mut env, &area).unwrap_or_default();
+        let file_str = get_jstring_safe(&mut env, &filename).unwrap_or_default();
+        let body_str = get_jstring_safe(&mut env, &content).unwrap_or_default();
+        let dir = packs::current_packs_engine_dir();
+        match packs::save_pack(&dir, &area_str, &file_str, &body_str) {
+            Ok(saved) => serde_json::json!({ "ok": true, "filename": saved }).to_string(),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    }))
+    .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_selectActiveJsonPack(
+    mut env: JNIEnv,
+    _class: JClass,
+    area: JString,
+    filename: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let area_str = get_jstring_safe(&mut env, &area).unwrap_or_default();
+        let file_str = get_jstring_safe(&mut env, &filename).unwrap_or_default();
+        let dir = packs::current_packs_engine_dir();
+        match packs::select_active_pack(&dir, &area_str, &file_str) {
+            Ok(sel) => serde_json::json!({ "ok": true, "active": sel }).to_string(),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    }))
+    .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_reloadJsonPacks(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let dir = packs::current_packs_engine_dir();
+        match packs::reload_active_packs(&dir) {
+            Ok(sel) => serde_json::json!({ "ok": true, "active": sel }).to_string(),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    }))
+    .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
     into_jstring_or_null(&env, res)
 }
 

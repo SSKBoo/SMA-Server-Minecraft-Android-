@@ -661,8 +661,8 @@ fun PanelScreen(
                         val net = ServerRuntimeState.networkReport.value
                         val vpnCandidate = com.bedrockdroid.rs.engine.EngineLaunchPlanner.findMeshVpnIpv4()
                         val lanCandidate = net?.lanIp?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
-                        val wanEndpoint = meshPublicWan.takeIf { it.isNotBlank() }
-                            ?: vpnCandidate?.let { "$it:19150" }
+                        val wanEndpoint = vpnCandidate?.let { "$it:19150" }
+                            ?: meshPublicWan.takeIf { it.isNotBlank() }
                             ?: net?.publicIp?.takeIf { it.isNotBlank() }?.let { "$it:19150" }
                             ?: net?.igdWanIp?.takeIf { it.isNotBlank() }?.let { "$it:19150" }
                         val directEndpoint = if (useWan) {

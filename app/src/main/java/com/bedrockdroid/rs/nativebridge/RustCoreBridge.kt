@@ -471,6 +471,51 @@ object RustCoreBridge {
         }
     }
 
+    fun listJsonPacksJsonSafe(area: String): String {
+        if (!nativeLoaded) return "[]"
+        return try {
+            listJsonPacksJson(area)
+        } catch (_: Throwable) {
+            "[]"
+        }
+    }
+
+    fun readJsonPackSafe(area: String, filename: String): String {
+        if (!nativeLoaded) return "{\"error\":\"JNI no disponible\"}"
+        return try {
+            readJsonPack(area, filename)
+        } catch (t: Throwable) {
+            "{\"error\":\"${t.message}\"}"
+        }
+    }
+
+    fun saveJsonPackSafe(area: String, filename: String, content: String): String {
+        if (!nativeLoaded) return "{\"error\":\"JNI no disponible\"}"
+        return try {
+            saveJsonPack(area, filename, content)
+        } catch (t: Throwable) {
+            "{\"error\":\"${t.message}\"}"
+        }
+    }
+
+    fun selectActiveJsonPackSafe(area: String, filename: String): String {
+        if (!nativeLoaded) return "{\"error\":\"JNI no disponible\"}"
+        return try {
+            selectActiveJsonPack(area, filename)
+        } catch (t: Throwable) {
+            "{\"error\":\"${t.message}\"}"
+        }
+    }
+
+    fun reloadJsonPacksSafe(): String {
+        if (!nativeLoaded) return "{\"error\":\"JNI no disponible\"}"
+        return try {
+            reloadJsonPacks()
+        } catch (t: Throwable) {
+            "{\"error\":\"${t.message}\"}"
+        }
+    }
+
     fun createMeshInviteSafe(directAddr: String, relayUrl: String = "", roomId: String = "bedrockdroid"): String {
         if (!nativeLoaded) return "ERR:JNI no disponible"
         return try {
@@ -586,6 +631,21 @@ object RustCoreBridge {
 
     @JvmStatic
     external fun getEmbeddedRelayStatusJson(): String
+
+    @JvmStatic
+    external fun listJsonPacksJson(area: String): String
+
+    @JvmStatic
+    external fun readJsonPack(area: String, filename: String): String
+
+    @JvmStatic
+    external fun saveJsonPack(area: String, filename: String, content: String): String
+
+    @JvmStatic
+    external fun selectActiveJsonPack(area: String, filename: String): String
+
+    @JvmStatic
+    external fun reloadJsonPacks(): String
 
     @JvmStatic
     external fun createMeshInvite(directAddr: String, relayUrl: String, roomId: String): String

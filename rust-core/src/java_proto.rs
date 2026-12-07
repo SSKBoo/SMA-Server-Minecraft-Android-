@@ -266,19 +266,40 @@ pub fn build_status_response_packet(
     online_players: usize,
 ) -> Vec<u8> {
     let profile = crate::runtime::active_engine_profile();
-    let version_label = format!("{} {}", profile.java_flavor_label(), profile.java_version);
+    let jpack = crate::packs::active_java_pack();
+    let brand = if !jpack.brand.trim().is_empty() {
+        jpack.brand.as_str()
+    } else {
+        profile.java_flavor_label()
+    };
+    let ver = if !jpack.game_version.trim().is_empty() {
+        jpack.game_version.as_str()
+    } else {
+        profile.java_version.as_str()
+    };
+    let version_label = format!("{} {}", brand, ver);
+    let effective_motd = if !jpack.motd_description.trim().is_empty() {
+        jpack.motd_description.as_str()
+    } else {
+        motd
+    };
+    let effective_max = if jpack.max_players > 0 {
+        jpack.max_players
+    } else {
+        max_players
+    };
     let status_json = json!({
         "version": {
             "name": version_label,
-            "protocol": JAVA_PROTOCOL_VERSION
+            "protocol": jpack.protocol_version.max(1)
         },
         "players": {
-            "max": max_players,
+            "max": effective_max,
             "online": online_players,
             "sample": []
         },
         "description": {
-            "text": motd
+            "text": effective_motd
         }
     })
     .to_string();
@@ -1133,11 +1154,18 @@ pub async fn handle_java_connection(
                     }
                     state = JavaConnState::Configuration;
                     let profile = crate::runtime::active_engine_profile();
-                    let brand = format!(
-                        "BedrockDroid-RS ({} {})",
-                        profile.java_flavor_label(),
-                        profile.java_version
-                    );
+                    let jpack = crate::packs::active_java_pack();
+                    let brand_lbl = if !jpack.brand.trim().is_empty() {
+                        jpack.brand.as_str()
+                    } else {
+                        profile.java_flavor_label()
+                    };
+                    let ver_lbl = if !jpack.game_version.trim().is_empty() {
+                        jpack.game_version.as_str()
+                    } else {
+                        profile.java_version.as_str()
+                    };
+                    let brand = format!("BedrockDroid-RS ({} {})", brand_lbl, ver_lbl);
                     if write_half
                         .write_all(&build_brand_custom_payload_packet(&brand))
                         .await
@@ -1715,10 +1743,18 @@ mod tests {
         };
         crate::runtime::set_active_engine_profile(prof);
 
+        let jpack = crate::packs::JavaEditionPack {
+            brand: "Purpur".to_string(),
+            game_version: "1.21.1".to_string(),
+            ..Default::default()
+        };
+        crate::packs::set_active_java_pack(jpack);
+
         let pkt = build_status_response_packet("Test MOTD", 20, 1);
         let text = String::from_utf8_lossy(&pkt);
         assert!(text.contains("Purpur 1.21.1"), "status={}", text);
 
+        crate::packs::set_active_java_pack(crate::packs::JavaEditionPack::default());
         crate::runtime::set_active_engine_profile(crate::runtime::EngineProfile::default());
     }
 }

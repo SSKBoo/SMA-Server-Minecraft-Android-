@@ -533,6 +533,22 @@ impl OverworldGenerator {
     }
 
     pub fn surface_y(&self, x: i32, z: i32) -> i32 {
+        if let Some(bp) = crate::packs::active_world_blueprint() {
+            if let Some(ref layers) = bp.terrain.flat_layers {
+                if !layers.is_empty() {
+                    return bp.terrain.bedrock_floor_y + (layers.len() as i32) - 1;
+                }
+            }
+            if bp.terrain.height_scale != 1.0 || bp.terrain.base_height != 61 {
+                if (-4..=4).contains(&x) && (-4..=4).contains(&z) {
+                    return 63;
+                }
+                let n = self.smooth_noise(x, z);
+                let delta = ((n as f64 * 12.0) * bp.terrain.height_scale).round() as i32;
+                return (bp.terrain.base_height + delta)
+                    .clamp(bp.terrain.bedrock_floor_y + 1, bp.terrain.build_limit_y - 4);
+            }
+        }
         // Mantener (0, 0) en y=63 para que el spawn inicial coincida con SPAWN_EYE_Y.
         if (-4..=4).contains(&x) && (-4..=4).contains(&z) {
             return 63;
@@ -753,6 +769,30 @@ impl WorldGenerator for OverworldGenerator {
     }
 
     fn base_block(&self, x: i32, y: i32, z: i32) -> u32 {
+        if let Some(bp) = crate::packs::active_world_blueprint() {
+            if let Some(ref layers) = bp.terrain.flat_layers {
+                if !layers.is_empty() {
+                    let floor = bp.terrain.bedrock_floor_y;
+                    if y < floor {
+                        return self.air_id;
+                    }
+                    let idx = (y - floor) as usize;
+                    if idx >= layers.len() {
+                        return self.air_id;
+                    }
+                    let name = layers[idx].as_str();
+                    return if name.contains("bedrock") {
+                        self.bedrock_id
+                    } else if name.contains("sandstone") && self.sandstone_id != 0 {
+                        self.sandstone_id
+                    } else if name.contains("grass") {
+                        self.surface_id
+                    } else {
+                        self.stone_id
+                    };
+                }
+            }
+        }
         if y < -64 {
             return self.air_id;
         }
@@ -1911,5 +1951,46 @@ mod tests {
         let store = ChunkStore::new(0, Box::new(gen));
         let payload = store.build_chunk_payload_for_dim(dcx, dcz, 1, 0);
         assert!(payload.len() > 200);
+    }
+
+    #[test]
+    fn world_blueprint_superflat_vs_amplified_produces_distinct_terrain() {
+        let gen = OverworldGenerator::new(12345, 0, 1, 2, 3).with_biome_blocks(4, 5, 6);
+
+        let flat = crate::packs::WorldBlueprint {
+            id: "superflat_redstone".to_string(),
+            terrain: crate::packs::TerrainBlueprint {
+                flat_layers: Some(vec![
+                    "minecraft:bedrock".to_string(),
+                    "minecraft:sandstone".to_string(),
+                    "minecraft:sandstone".to_string(),
+                    "minecraft:sandstone".to_string(),
+                ]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        crate::packs::set_active_world_blueprint(Some(flat));
+        assert_eq!(gen.surface_y(0, 0), -61);
+        assert_eq!(gen.surface_y(40, -35), -61);
+        assert_eq!(gen.base_block(40, -64, -35), 1); // bedrock
+        assert_eq!(gen.base_block(40, -61, -35), 5); // sandstone
+        assert_eq!(gen.base_block(40, -60, -35), 0); // air
+
+        let amp = crate::packs::WorldBlueprint {
+            id: "amplified".to_string(),
+            terrain: crate::packs::TerrainBlueprint {
+                base_height: 76,
+                height_scale: 2.35,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        crate::packs::set_active_world_blueprint(Some(amp));
+        let amp_h = gen.surface_y(40, -35);
+        assert!(amp_h >= 76, "amplified height={} should be >= 76", amp_h);
+        assert_ne!(amp_h, -61);
+
+        crate::packs::set_active_world_blueprint(None);
     }
 }

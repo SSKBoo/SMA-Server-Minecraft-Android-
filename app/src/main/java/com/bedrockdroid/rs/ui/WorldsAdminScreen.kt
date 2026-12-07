@@ -178,6 +178,18 @@ fun WorldsAdminScreen(
                     }
                 }
 
+                // Blueprints de Mundo (.bdworld.json)
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        JsonPackSelectorSection(
+                            title = "Blueprints de Mundo (.bdworld.json)",
+                            area = "worlds",
+                            defaultExportName = "custom_world.bdworld.json",
+                            showApplyButton = false
+                        )
+                    }
+                }
+
                 // Create + Import .mcworld (Terr PlanGate)
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
