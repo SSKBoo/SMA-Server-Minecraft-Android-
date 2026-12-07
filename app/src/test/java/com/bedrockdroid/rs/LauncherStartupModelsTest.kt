@@ -4,6 +4,7 @@ import com.bedrockdroid.rs.model.HardwareTierQuota
 import com.bedrockdroid.rs.model.LauncherStartupUiState
 import com.bedrockdroid.rs.model.ServerRuntimeState
 import com.bedrockdroid.rs.model.resolveMeshPlayPort
+import com.bedrockdroid.rs.security.BiometricAuthManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -74,5 +75,14 @@ class LauncherStartupModelsTest {
                 serverRunning = true
             )
         )
+    }
+
+    @Test
+    fun biometricAuthBypassesInDebugAndDefaultsOffInRelease() {
+        assertTrue(BiometricAuthManager.shouldBypassAuth(isDebugBuild = true, lockEnabled = false, forcePrompt = false))
+        assertTrue(BiometricAuthManager.shouldBypassAuth(isDebugBuild = true, lockEnabled = true, forcePrompt = true))
+        assertTrue(BiometricAuthManager.shouldBypassAuth(isDebugBuild = false, lockEnabled = false, forcePrompt = false))
+        assertFalse(BiometricAuthManager.shouldBypassAuth(isDebugBuild = false, lockEnabled = true, forcePrompt = false))
+        assertFalse(BiometricAuthManager.shouldBypassAuth(isDebugBuild = false, lockEnabled = false, forcePrompt = true))
     }
 }

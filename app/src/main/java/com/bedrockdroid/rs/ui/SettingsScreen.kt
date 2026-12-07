@@ -23,6 +23,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
+import com.bedrockdroid.rs.BuildConfig
 import com.bedrockdroid.rs.engine.EngineLaunchPlanner
 import com.bedrockdroid.rs.model.AndroidLauncherConfig
 import com.bedrockdroid.rs.model.HardwareTierOption
@@ -30,6 +32,7 @@ import com.bedrockdroid.rs.model.ServerRuntimeState
 import com.bedrockdroid.rs.model.mergeServerPropertiesIntoConfig
 import com.bedrockdroid.rs.model.parseConfiguredHardwareTier
 import com.bedrockdroid.rs.nativebridge.RustCoreBridge
+import com.bedrockdroid.rs.security.BiometricAuthManager
 import com.bedrockdroid.rs.ui.theme.MinecraftThemeKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -553,6 +556,60 @@ fun SettingsScreen(
                 }
                 SettingSwitch("Prioridad I/O de chunks (ioprio BE)", config.ioPriorityBe) {
                     onUpdateConfig(config.copy(ioPriorityBe = it))
+                }
+            }
+        }
+
+        // Bloque C2: Seguridad (opcional en Release, bypass automático en Debug)
+        ElevatedCard(
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            var biometricLockEnabled by remember { mutableStateOf(BiometricAuthManager.isLockEnabled(context)) }
+            var biometricStatusMsg by remember { mutableStateOf("") }
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Seguridad", fontWeight = FontWeight.Bold)
+                SettingSwitch(
+                    label = "Bloqueo con huella/PIN",
+                    checked = biometricLockEnabled,
+                    helpTitle = "Bloqueo biométrico / PIN (Opcional)",
+                    helpText = "Apagado por defecto para acceso directo. En Release protege el inicio y acciones críticas con huella, rostro o PIN del sistema. En Debug se omite automáticamente para pruebas y bots QA."
+                ) { next ->
+                    if (!next) {
+                        BiometricAuthManager.setLockEnabled(context, false)
+                        biometricLockEnabled = false
+                        biometricStatusMsg = "Bloqueo desactivado (acceso directo)."
+                    } else if (BuildConfig.DEBUG) {
+                        BiometricAuthManager.setLockEnabled(context, true)
+                        biometricLockEnabled = true
+                        biometricStatusMsg = "Guardado (en compilación Debug el bypass automático sigue activo para QA/bots)."
+                    } else {
+                        val act = context as? FragmentActivity
+                        if (act == null || !BiometricAuthManager.isDeviceSecured(context)) {
+                            biometricStatusMsg = "Configura primero un PIN, patrón o huella en Ajustes del teléfono."
+                        } else {
+                            BiometricAuthManager.requireAuth(
+                                activity = act,
+                                title = "Activar bloqueo con huella/PIN",
+                                subtitle = "Confirma tu identidad para activar la protección",
+                                forcePrompt = true,
+                                onSuccess = {
+                                    BiometricAuthManager.setLockEnabled(context, true)
+                                    biometricLockEnabled = true
+                                    biometricStatusMsg = "Bloqueo con huella/PIN activado."
+                                },
+                                onError = { err ->
+                                    biometricStatusMsg = "No se activó: $err"
+                                }
+                            )
+                        }
+                    }
+                }
+                if (biometricStatusMsg.isNotEmpty()) {
+                    Text(biometricStatusMsg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }

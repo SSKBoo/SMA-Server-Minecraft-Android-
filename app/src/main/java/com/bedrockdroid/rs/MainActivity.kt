@@ -98,7 +98,9 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         if (lastBackgroundAtMs > 0L && (System.currentTimeMillis() - lastBackgroundAtMs) > 60_000L) {
-            appUnlockedState.value = false
+            if (BiometricAuthManager.isAuthRequired(this)) {
+                appUnlockedState.value = false
+            }
         }
     }
 

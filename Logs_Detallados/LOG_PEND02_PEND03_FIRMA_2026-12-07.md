@@ -43,7 +43,18 @@
 
 ---
 
-## 3. Exclusiones Preservadas
+## 3. Política Biométrica Limpia (`BiometricAuthManager.kt` + `SettingsScreen.kt`)
 
-- `app/src/main/java/com/bedrockdroid/rs/security/BiometricAuthManager.kt`: **intacto y sin commitear**.
+5. **Bypass automático en Debug y bloqueo opcional en Release**:
+   - `app/build.gradle.kts`: habilitado `buildFeatures { buildConfig = true }` para exponer `BuildConfig.DEBUG`.
+   - `BiometricAuthManager.kt`: eliminado el bypass hardcoded temporal; `shouldBypassAuth(BuildConfig.DEBUG, isLockEnabled(activity), forcePrompt)` retorna `true` siempre en compilaciones `Debug` (bots/emuladores sin bloqueo) y `true` por defecto en `Release` mientras `"Bloqueo con huella/PIN"` (`biometricLockEnabled`) esté apagado (`false`).
+   - `MainActivity.kt`: `onStart` solo re-bloquea tras 60 s en segundo plano cuando `BiometricAuthManager.isAuthRequired(this)` es `true`.
+   - `SettingsScreen.kt`: tarjeta `"Seguridad"` con interruptor `"Bloqueo con huella/PIN"` apagado por defecto; en `Release` exige verificar la identidad (`forcePrompt = true`) antes de activarlo.
+   - `SecureKeyStore.kt`: preservado sin `setUserAuthenticationRequired(true)` (solo `setUnlockedDeviceRequired(true)` en API 28+), manteniendo carga inmediata de la llave X25519 del Túnel Mesh.
+   - Verificación post-cambio: `gradle :app:testServerDebugUnitTest :app:testClientDebugUnitTest assembleDebug assembleRelease --offline --no-daemon` -> **`BUILD SUCCESSFUL`** (`19` tests en `server` + `19` en `client`, `0 failures`, `0 errors`), `apksigner verify` `Verifies` (Scheme v2, SHA-256 `1e606e74...213c`) y `zipalign -c -P 16 4` `OK (16KB)` en los 4 APKs (`BedrockDroid-Server-v0.21.1.apk` `9.52 MB`, `BedrockDroid-MeshClient-v0.21.1.apk` `8.92 MB`, `BedrockDroid-Server-v0.21.1-debug.apk` `24.61 MB`, `BedrockDroid-MeshClient-v0.21.1-debug.apk` `24.67 MB`).
+
+---
+
+## 4. Exclusiones Preservadas
+
 - `AUDITORIA_BEDROCKDROID_RS_2026-12-07.txt`: **intacto y sin commitear**.
