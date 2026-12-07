@@ -3719,6 +3719,101 @@ pub fn server_id() -> u64 {
     })
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct EngineProfile {
+    pub active_lane: String,
+    pub bedrock_version: String,
+    pub bedrock_port: u16,
+    pub java_flavor: String,
+    pub java_version: String,
+    pub java_port: u16,
+    pub floodgate_enabled: bool,
+    pub via_version_enabled: bool,
+    pub dual_stack_ipv6: bool,
+}
+
+impl Default for EngineProfile {
+    fn default() -> Self {
+        Self {
+            active_lane: "BEDROCK".to_string(),
+            bedrock_version: TARGET_BEDROCK_VERSION.to_string(),
+            bedrock_port: 19132,
+            java_flavor: "PAPER".to_string(),
+            java_version: "1.21.4".to_string(),
+            java_port: 25565,
+            floodgate_enabled: true,
+            via_version_enabled: true,
+            dual_stack_ipv6: true,
+        }
+    }
+}
+
+impl EngineProfile {
+    pub fn java_flavor_label(&self) -> &'static str {
+        match self.java_flavor.trim().to_ascii_uppercase().as_str() {
+            "PURPUR" => "Purpur",
+            "FABRIC" => "Fabric",
+            _ => "Paper",
+        }
+    }
+
+    pub fn load(data_dir: &str, fallback_lane: &str, fallback_bedrock_port: u16) -> Self {
+        let mut prof = Self::default();
+        if !fallback_lane.trim().is_empty() {
+            prof.active_lane = fallback_lane.trim().to_ascii_uppercase();
+        }
+        if fallback_bedrock_port > 0 {
+            prof.bedrock_port = fallback_bedrock_port;
+        }
+        let path = std::path::Path::new(data_dir).join("engine-profile.json");
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Ok(parsed) = serde_json::from_str::<Self>(&raw) {
+                return parsed;
+            }
+        }
+        prof
+    }
+
+    pub fn enables_bedrock(&self) -> bool {
+        !self.active_lane.trim().eq_ignore_ascii_case("JAVA")
+    }
+
+    pub fn enables_java(&self) -> bool {
+        let l = self.active_lane.trim();
+        l.eq_ignore_ascii_case("JAVA") || l.eq_ignore_ascii_case("HYBRID")
+    }
+
+    pub fn floodgate_display_name(&self, name: &str) -> String {
+        if self.active_lane.trim().eq_ignore_ascii_case("HYBRID") && self.floodgate_enabled {
+            let trimmed = name.trim();
+            if trimmed.starts_with('.') {
+                trimmed.to_string()
+            } else {
+                format!(".{}", trimmed)
+            }
+        } else {
+            name.trim().to_string()
+        }
+    }
+}
+
+static ACTIVE_ENGINE_PROFILE: OnceLock<std::sync::RwLock<EngineProfile>> = OnceLock::new();
+
+pub fn active_engine_profile() -> EngineProfile {
+    let lock =
+        ACTIVE_ENGINE_PROFILE.get_or_init(|| std::sync::RwLock::new(EngineProfile::default()));
+    lock.read().map(|g| g.clone()).unwrap_or_default()
+}
+
+pub fn set_active_engine_profile(profile: EngineProfile) {
+    let lock =
+        ACTIVE_ENGINE_PROFILE.get_or_init(|| std::sync::RwLock::new(EngineProfile::default()));
+    if let Ok(mut g) = lock.write() {
+        *g = profile;
+    }
+}
+
 /// Construye el string MOTD estándar de Minecraft Bedrock, sin comillas extra ni caracteres nulos.
 pub fn build_bedrock_advertisement(motd_name: &str, ipv4_port: u16) -> String {
     let clean_name: String = motd_name
@@ -3733,9 +3828,16 @@ pub fn build_bedrock_advertisement(motd_name: &str, ipv4_port: u16) -> String {
     let effective_port = if ipv4_port == 0 { 19132 } else { ipv4_port };
     let ipv6_port = effective_port.saturating_add(1);
     let sid = format!("{}", server_id());
+    let profile_ver = active_engine_profile().bedrock_version;
+    let advertised_ver =
+        if profile_ver.trim().is_empty() || profile_ver.trim() == TARGET_BEDROCK_VERSION {
+            MOTD_ADVERTISED_VERSION.to_string()
+        } else {
+            profile_ver
+        };
     format!(
         "MCPE;{};{};{};0;10;{};Bedrock World;Survival;1;{};{};",
-        name, TARGET_BEDROCK_PROTOCOL, MOTD_ADVERTISED_VERSION, sid, effective_port, ipv6_port
+        name, TARGET_BEDROCK_PROTOCOL, advertised_ver, sid, effective_port, ipv6_port
     )
 }
 
@@ -3914,17 +4016,35 @@ pub fn parse_join_query(query: &str) -> JoinQueryParams {
 
 /// Política oficial Bedrock: si el protocolo numérico coincide (`protocol == 2225`),
 /// se acepta el cliente aunque su semver difiera (ej. cliente `1.26.62` vs servidor `1.26.60`).
+/// Si `via_version_enabled` está activo en `engine-profile.json`, acepta también protocolos cercanos compatibles.
 pub fn is_protocol_compatible(client_protocol: Option<u32>, client_version: Option<&str>) -> bool {
+    let via_enabled = active_engine_profile().via_version_enabled;
     if let Some(proto) = client_protocol {
-        return proto == TARGET_BEDROCK_PROTOCOL;
+        if proto == TARGET_BEDROCK_PROTOCOL {
+            return true;
+        }
+        if via_enabled && (2100..=2400).contains(&proto) {
+            log::info!(
+                "[ViaVersion] Cliente Bedrock proto {} aceptado en modo multi-versión (target {})",
+                proto,
+                TARGET_BEDROCK_PROTOCOL
+            );
+            return true;
+        }
+        return false;
     }
     match client_version {
         None => true,
         Some(ver) => {
             ver == MOTD_ADVERTISED_VERSION
                 || ver == TARGET_BEDROCK_VERSION
+                || ver == active_engine_profile().bedrock_version
                 || ver.starts_with("1.26.6")
                 || ver.starts_with("26.6")
+                || (via_enabled
+                    && (ver.starts_with("1.21.")
+                        || ver.starts_with("1.26.")
+                        || ver.starts_with("26.")))
         }
     }
 }
@@ -9803,44 +9923,73 @@ pub fn start_async_engine(
     let task_cancel = cancel.clone();
     let dir_owned = data_dir.to_string();
     let server_name_owned = server_name.to_string();
-    let lane_owned = lane_name.to_string();
-    let is_bedrock_profile = lane_name.trim().eq_ignore_ascii_case("bedrock");
-    let _ = is_bedrock_profile;
+    let profile = EngineProfile::load(&dir_owned, lane_name, bedrock_port);
+    set_active_engine_profile(profile.clone());
+    let lane_owned = profile.active_lane.clone();
+    let enable_bedrock = profile.enables_bedrock();
+    let enable_java = profile.enables_java();
+    if lane_owned.eq_ignore_ascii_case("HYBRID") && profile.floodgate_enabled {
+        log::info!(
+            "[Hybrid/Floodgate] Mapeo Bedrock->Java (prefijo '.') habilitado · ViaVersion={}",
+            profile.via_version_enabled
+        );
+    }
 
-    let bind_addr: SocketAddr = format!("0.0.0.0:{}", bedrock_port)
+    let effective_bedrock_port = if profile.bedrock_port > 0 {
+        profile.bedrock_port
+    } else {
+        bedrock_port
+    };
+    let bind_addr: SocketAddr = format!("0.0.0.0:{}", effective_bedrock_port)
         .parse()
         .map_err(|e| format!("invalid bind addr: {}", e))?;
 
-    // Bind coordinado de TCP (señalización HTTP /v1/join) y UDP (transporte WebRTC ICE/DTLS/SCTP) + acompañante IPv6 real
-    let (tcp_listener, udp_socket, actual_addr, v6_bound) = rt.block_on(async move {
-        let tcp = TcpListener::bind(bind_addr)
-            .await
-            .map_err(|e| format!("nethernet tcp bind {} error: {}", bind_addr, e))?;
-        let local_tcp_addr = tcp
-            .local_addr()
-            .map_err(|e| format!("nethernet tcp local_addr error: {}", e))?;
-        let udp_bind = SocketAddr::new(bind_addr.ip(), local_tcp_addr.port());
-        let udp = UdpSocket::bind(udp_bind)
-            .await
-            .map_err(|e| format!("nethernet udp bind {} error: {}", udp_bind, e))?;
-        let v6_opt = bind_optional_ipv6_sockets(local_tcp_addr.port());
-        Ok::<
-            (
-                TcpListener,
-                UdpSocket,
-                SocketAddr,
-                Option<(TcpListener, Arc<UdpSocket>, bool)>,
-            ),
-            String,
-        >((tcp, udp, local_tcp_addr, v6_opt))
-    })?;
+    // Bind coordinado de TCP/UDP Bedrock (solo si el carril incluye Bedrock o Híbrido)
+    let bedrock_bound = if enable_bedrock {
+        let (tcp, udp, local_addr, v6_opt) = rt.block_on(async move {
+            let tcp = TcpListener::bind(bind_addr)
+                .await
+                .map_err(|e| format!("nethernet tcp bind {} error: {}", bind_addr, e))?;
+            let local_tcp_addr = tcp
+                .local_addr()
+                .map_err(|e| format!("nethernet tcp local_addr error: {}", e))?;
+            let udp_bind = SocketAddr::new(bind_addr.ip(), local_tcp_addr.port());
+            let udp = UdpSocket::bind(udp_bind)
+                .await
+                .map_err(|e| format!("nethernet udp bind {} error: {}", udp_bind, e))?;
+            let v6_opt = if profile.dual_stack_ipv6 {
+                bind_optional_ipv6_sockets(local_tcp_addr.port())
+            } else {
+                None
+            };
+            Ok::<
+                (
+                    TcpListener,
+                    UdpSocket,
+                    SocketAddr,
+                    Option<(TcpListener, Arc<UdpSocket>, bool)>,
+                ),
+                String,
+            >((tcp, udp, local_tcp_addr, v6_opt))
+        })?;
+        Some((tcp, udp, local_addr, v6_opt))
+    } else {
+        None
+    };
 
-    let effective_port = actual_addr.port();
+    let effective_port = bedrock_bound
+        .as_ref()
+        .map(|(_, _, addr, _)| addr.port())
+        .unwrap_or(profile.java_port);
     let (java_port, java_motd, java_max_players, java_view_dist) = server_config()
         .lock()
         .map(|c| {
             (
-                c.java_port,
+                if profile.java_port > 0 {
+                    profile.java_port
+                } else {
+                    c.java_port
+                },
                 if server_name_owned.trim().is_empty() {
                     c.server_name.clone()
                 } else {
@@ -9850,49 +9999,63 @@ pub fn start_async_engine(
                 c.view_distance,
             )
         })
-        .unwrap_or((25565, server_name_owned.clone(), 10, 4));
-    let java_cancel = cancel.clone();
-    rt.spawn(async move {
-        let jaddr = format!("0.0.0.0:{}", java_port);
-        match tokio::net::TcpListener::bind(&jaddr).await {
-            Ok(jlistener) => {
-                log::info!("[JavaTCP] Listener Java 1.21.4 (769) activo en {}", jaddr);
-                loop {
-                    tokio::select! {
-                        _ = java_cancel.cancelled() => break,
-                        acc = jlistener.accept() => {
-                            if let Ok((stream, peer)) = acc {
-                                let motd_c = java_motd.clone();
-                                tokio::spawn(crate::java_proto::handle_java_connection(
-                                    stream,
-                                    peer,
-                                    motd_c,
-                                    java_max_players,
-                                    java_view_dist,
-                                ));
+        .unwrap_or((profile.java_port, server_name_owned.clone(), 10, 4));
+    if enable_java {
+        let java_cancel = cancel.clone();
+        let java_flavor_lbl = profile.java_flavor_label();
+        let java_ver = profile.java_version.clone();
+        rt.spawn(async move {
+            let jaddr = format!("0.0.0.0:{}", java_port);
+            match tokio::net::TcpListener::bind(&jaddr).await {
+                Ok(jlistener) => {
+                    log::info!(
+                        "[JavaTCP] Listener {} {} (proto 769) activo en {}",
+                        java_flavor_lbl,
+                        java_ver,
+                        jaddr
+                    );
+                    loop {
+                        tokio::select! {
+                            _ = java_cancel.cancelled() => break,
+                            acc = jlistener.accept() => {
+                                if let Ok((stream, peer)) = acc {
+                                    let motd_c = java_motd.clone();
+                                    tokio::spawn(crate::java_proto::handle_java_connection(
+                                        stream,
+                                        peer,
+                                        motd_c,
+                                        java_max_players,
+                                        java_view_dist,
+                                    ));
+                                }
                             }
                         }
                     }
                 }
+                Err(e) => {
+                    log::warn!("[JavaTCP] No se pudo enlazar {}: {}", jaddr, e);
+                }
             }
-            Err(e) => {
-                log::warn!(
-                    "[JavaTCP] No se pudo enlazar {}: {} (solo Bedrock activo)",
-                    jaddr,
-                    e
-                );
-            }
-        }
-    });
-    let bind_report = match &v6_bound {
-        Some((_, _, v6only)) => BindReport {
+        });
+    } else {
+        log::info!("[JavaTCP] Omitido en carril BEDROCK puro");
+    }
+
+    let bind_report = match bedrock_bound.as_ref() {
+        Some((_, _, actual_addr, Some((_, _, v6only)))) => BindReport {
             bind_v4: actual_addr.to_string(),
             bind_v6: format!("[::]:{}", effective_port),
             ipv6_v6only: *v6only,
             dual_stack_active: true,
         },
-        None => BindReport {
+        Some((_, _, actual_addr, None)) => BindReport {
             bind_v4: actual_addr.to_string(),
+            bind_v6: "none".to_string(),
+            ipv6_v6only: false,
+            dual_stack_active: false,
+        },
+        None => BindReport {
+            bind_v4: format!("java-tcp:{}", java_port),
             bind_v6: "none".to_string(),
             ipv6_v6only: false,
             dual_stack_active: false,
@@ -9914,7 +10077,6 @@ pub fn start_async_engine(
     let net_id = server_id();
     let host_key = load_or_create_host_key(&dir_owned);
     let peers: Arc<Mutex<HashMap<u64, PeerSession>>> = Arc::new(Mutex::new(HashMap::new()));
-    let udp_shared = Arc::new(udp_socket);
     let world_base = dir_owned.clone();
     let engine_ctx = Arc::new(EngineContext {
         world_base: world_base.clone(),
@@ -9935,7 +10097,9 @@ pub fn start_async_engine(
     }
     load_world_overrides(&world_base);
 
-    rt.spawn(CatchUnwindFuture::new("nethernet_main_loop", async move {
+    if let Some((tcp_listener, udp_socket, actual_addr, v6_bound)) = bedrock_bound {
+        let udp_shared = Arc::new(udp_socket);
+        rt.spawn(CatchUnwindFuture::new("nethernet_main_loop", async move {
         log::info!(
             "bind_v4 = {} | bind_v6 = {} | ipv6_v6only = {}",
             bind_report_for_log.bind_v4,
@@ -11709,7 +11873,8 @@ pub fn start_async_engine(
                 }
             }
         }
-    }));
+        }));
+    }
 
     *guard = Some(ServerHandle { rt, cancel, arena });
     Ok(format!("engine=running nethernet={}", bind_report_summary))
@@ -13525,5 +13690,70 @@ mod tests {
             |first, second| (first.dimension.as_i32(), second.dimension.as_i32()),
         );
         assert_eq!(order, (0, 2));
+    }
+
+    #[test]
+    fn engine_profile_loads_json_and_controls_lanes_via_and_floodgate() {
+        let dir = std::env::temp_dir().join(format!(
+            "bdr_engine_profile_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let json = r#"{
+            "active_lane": "HYBRID",
+            "bedrock_version": "26.63",
+            "bedrock_port": 19133,
+            "java_flavor": "FABRIC",
+            "java_version": "1.21.4",
+            "java_port": 25566,
+            "floodgate_enabled": true,
+            "via_version_enabled": true,
+            "dual_stack_ipv6": false
+        }"#;
+        std::fs::write(dir.join("engine-profile.json"), json).unwrap();
+
+        let prof = EngineProfile::load(dir.to_str().unwrap(), "BEDROCK", 19132);
+        assert_eq!(prof.active_lane, "HYBRID");
+        assert_eq!(prof.bedrock_version, "26.63");
+        assert_eq!(prof.bedrock_port, 19133);
+        assert_eq!(prof.java_flavor_label(), "Fabric");
+        assert_eq!(prof.java_port, 25566);
+        assert!(prof.enables_bedrock());
+        assert!(prof.enables_java());
+        assert_eq!(prof.floodgate_display_name("Steve"), ".Steve");
+
+        set_active_engine_profile(prof);
+        let motd = build_bedrock_advertisement("MiServer", 19133);
+        assert!(motd.contains(";26.63;"), "motd={}", motd);
+        assert!(
+            is_protocol_compatible(Some(2200), None),
+            "via_version should accept 2200"
+        );
+
+        let java_only = EngineProfile {
+            active_lane: "JAVA".to_string(),
+            ..Default::default()
+        };
+        assert!(!java_only.enables_bedrock());
+        assert!(java_only.enables_java());
+
+        let bedrock_only = EngineProfile {
+            active_lane: "BEDROCK".to_string(),
+            via_version_enabled: false,
+            ..Default::default()
+        };
+        assert!(bedrock_only.enables_bedrock());
+        assert!(!bedrock_only.enables_java());
+        set_active_engine_profile(bedrock_only);
+        assert!(
+            !is_protocol_compatible(Some(2200), None),
+            "strict mode must reject 2200"
+        );
+
+        set_active_engine_profile(EngineProfile::default());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

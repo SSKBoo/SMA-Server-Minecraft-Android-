@@ -97,7 +97,7 @@ class MeshClientActivity : ComponentActivity() {
 
     private fun extractInviteFromIntent(intent: Intent?): String {
         val dataInvite = intent?.data?.getQueryParameter("invite")
-        if (!dataInvite.isNullOrBlank()) return dataInvite.trim()
+        if (!dataInvite.isNullOrBlank()) return dataInvite.trim().replace(' ', '+')
         val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)
         if (!sharedText.isNullOrBlank()) return sharedText.trim()
         return ""
@@ -327,14 +327,12 @@ private fun MeshClientScreen(initialInvite: String = "") {
                                     putExtra("SCAN_MODE", "QR_CODE_MODE")
                                 }
                                 runCatching { qrScannerLauncher.launch(scanIntent) }.onFailure {
-                                    val camIntent = Intent("android.media.action.STILL_IMAGE_CAMERA")
-                                    runCatching { context.startActivity(camIntent) }.onFailure {
-                                        Toast.makeText(
-                                            context,
-                                            "Abre la cámara del sistema y apunta al QR o pega la invitación",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
+                                    localError = "Usa la cámara de tu teléfono para escanear el QR y tocar el enlace bedrockdroid://mesh"
+                                    Toast.makeText(
+                                        context,
+                                        "Usa la cámara de tu teléfono para escanear el QR y tocar el enlace bedrockdroid://mesh",
+                                        Toast.LENGTH_LONG
+                                    ).show()
                                 }
                             },
                             modifier = Modifier.weight(1f)
@@ -348,14 +346,15 @@ private fun MeshClientScreen(initialInvite: String = "") {
                                     val entry = clipboard.getClipEntry()
                                     val text = entry?.clipData?.getItemAt(0)?.text?.toString().orEmpty()
                                     if (text.isNotBlank()) {
-                                        inviteText = text.trim()
-                                        localError = ""
+                                        connectWithInvite(text)
+                                    } else {
+                                        localError = "Portapapeles vacío"
                                     }
                                 }
                             },
-                            modifier = Modifier.weight(0.9f)
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text("Pegar")
+                            Text("Pegar invitación")
                         }
                         Button(
                             onClick = {

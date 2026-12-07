@@ -16,7 +16,7 @@ import java.net.NetworkInterface
 class LanDiscoveryManager(context: Context) {
     private val appContext = context.applicationContext
     private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
-    private var listener: NsdManager.RegistrationListener? = null
+    private val listeners = mutableListOf<NsdManager.RegistrationListener>()
 
     private fun resolveLanIpAddress(): String {
         val interfaceCandidates = runCatching {
@@ -93,9 +93,16 @@ class LanDiscoveryManager(context: Context) {
         }.getOrNull()
     }
 
-    fun registerLanService(serverName: String, bedrockPort: Int) {
-        unregister()
-        val effectivePort = if (bedrockPort in 1..65535) bedrockPort else 19132
+    fun registerLanService(
+        serverName: String,
+        portNumber: Int,
+        serviceType: String = "_minecraft._udp",
+        clearExisting: Boolean = true
+    ) {
+        if (clearExisting) {
+            unregister()
+        }
+        val effectivePort = if (portNumber in 1..65535) portNumber else 19132
         val lanIpAddress = resolveLanIpAddress()
         val lanInetAddress = runCatching { InetAddress.getByName(lanIpAddress) }
             .getOrElse { InetAddress.getLoopbackAddress() }
@@ -103,9 +110,9 @@ class LanDiscoveryManager(context: Context) {
         val lanIpv6Address = lanIpv6Raw?.let { runCatching { InetAddress.getByName(it) }.getOrNull() }
 
         val serviceInfo = NsdServiceInfo().apply {
-            serviceName = serverName
-            serviceType = "_minecraft._udp"
-            port = effectivePort
+            this.serviceName = serverName
+            this.serviceType = serviceType
+            this.port = effectivePort
             // Convertir la IP string a InetAddress y asignarla explícitamente antes de registerService
             @Suppress("DEPRECATION")
             host = lanInetAddress
@@ -118,7 +125,7 @@ class LanDiscoveryManager(context: Context) {
         }
 
         val aaaaDesc = lanIpv6Address?.hostAddress ?: "none"
-        val startMsg = "[mDNS] Registrando _minecraft._udp: $serverName en ${lanInetAddress.hostAddress}:$effectivePort (AAAA=$aaaaDesc)"
+        val startMsg = "[mDNS] Registrando $serviceType: $serverName en ${lanInetAddress.hostAddress}:$effectivePort (AAAA=$aaaaDesc)"
         Log.i("BedrockDroidUI", startMsg)
         ServerRuntimeState.appendLog(LogStream.NET, startMsg, "BedrockDroidUI")
 
@@ -127,13 +134,13 @@ class LanDiscoveryManager(context: Context) {
                 @Suppress("DEPRECATION")
                 val boundHost = registeredInfo.host ?: lanInetAddress
                 val boundPort = if (registeredInfo.port > 0) registeredInfo.port else effectivePort
-                val msg = "[mDNS] Servicio registrado: ${registeredInfo.serviceName} en ${boundHost.hostAddress}:$boundPort (AAAA=$aaaaDesc)"
+                val msg = "[mDNS] Servicio registrado ($serviceType): ${registeredInfo.serviceName} en ${boundHost.hostAddress}:$boundPort (AAAA=$aaaaDesc)"
                 Log.i("BedrockDroidUI", msg)
                 ServerRuntimeState.appendLog(LogStream.NET, msg, "BedrockDroidUI")
             }
 
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                val msg = "[mDNS] Error al registrar ${serviceInfo.serviceName} (_minecraft._udp, errorCode=$errorCode)"
+                val msg = "[mDNS] Error al registrar ${serviceInfo.serviceName} ($serviceType, errorCode=$errorCode)"
                 Log.w("BedrockDroidUI", msg)
                 ServerRuntimeState.appendLog(LogStream.WARN, msg, "BedrockDroidUI")
             }
@@ -148,12 +155,12 @@ class LanDiscoveryManager(context: Context) {
                 Log.w("BedrockDroidUI", msg)
             }
         }
-        listener = regListener
+        listeners.add(regListener)
         nsdManager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, regListener)
     }
 
     fun unregister() {
-        listener?.let { runCatching { nsdManager.unregisterService(it) } }
-        listener = null
+        listeners.forEach { l -> runCatching { nsdManager.unregisterService(l) } }
+        listeners.clear()
     }
 }

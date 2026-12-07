@@ -142,6 +142,59 @@ fun SettingsScreen(
                         )
                     }
                 }
+                var javaPortInput by remember(config.javaPort) { mutableStateOf(config.javaPort.toString()) }
+                LaunchedEffect(config.javaPort) {
+                    if (javaPortInput != config.javaPort.toString()) {
+                        javaPortInput = config.javaPort.toString()
+                    }
+                }
+                OutlinedTextField(
+                    value = javaPortInput,
+                    enabled = !isRunning,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }.take(5)
+                        javaPortInput = digits
+                        val parsed = digits.toIntOrNull()
+                        if (parsed != null && parsed in 1024..65535) {
+                            onUpdateConfig(config.copy(javaPort = parsed))
+                        }
+                    },
+                    label = { Text("Puerto TCP Java (25565)") },
+                    supportingText = {
+                        Text(
+                            if (isRunning) {
+                                "Servidor activo: detén el servidor para modificar el puerto TCP Java."
+                            } else {
+                                "Usado por el carril Java Edition y la base del carril Híbrido."
+                            }
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(25565, 25566, 25575).forEach { presetJavaPort ->
+                        FilterChip(
+                            selected = config.javaPort == presetJavaPort,
+                            enabled = !isRunning,
+                            onClick = {
+                                javaPortInput = presetJavaPort.toString()
+                                onUpdateConfig(config.copy(javaPort = presetJavaPort))
+                            },
+                            label = {
+                                Text(
+                                    text = if (presetJavaPort == 25565) "25565 (Std)" else presetJavaPort.toString(),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        )
+                    }
+                }
                 SettingSwitch("Fast-Path Local (<1 ms en 127.0.0.1/LAN)", config.localFastPath) {
                     onUpdateConfig(config.copy(localFastPath = it))
                 }
@@ -194,6 +247,7 @@ fun SettingsScreen(
                     onValueChange = {
                         val nextXmx = ((it.toInt() / 64) * 64).coerceIn(jvmSliderMinMb, jvmSliderMaxMb)
                         val nextXms = config.jvmXmsMb.coerceAtMost(nextXmx)
+                        com.bedrockdroid.rs.model.LogBuffer.applyJvmMemoryBudget(nextXmx)
                         onUpdateConfig(config.copy(jvmXmxMb = nextXmx, jvmXmsMb = nextXms))
                     },
                     valueRange = jvmSliderMinMb.toFloat()..jvmSliderMaxMb.toFloat()

@@ -66,6 +66,25 @@ object EngineLaunchPlanner {
         return hybridDir
     }
 
+    fun writeEngineProfile(laneDir: File, cfg: AndroidLauncherConfig): File {
+        if (!laneDir.exists()) laneDir.mkdirs()
+        val profile = JSONObject()
+            .put("active_lane", cfg.activeLane.name)
+            .put("bedrock_version", cfg.bedrockVersion)
+            .put("bedrock_port", cfg.bedrockPort)
+            .put("java_flavor", cfg.javaFlavor.name)
+            .put("java_version", cfg.javaVersion)
+            .put("java_port", cfg.javaPort)
+            .put("floodgate_enabled", cfg.floodgateEnabled)
+            .put("via_version_enabled", cfg.viaVersionEnabled)
+            .put("dual_stack_ipv6", cfg.dualStackIpv6)
+            .put("jvm_xms_mb", cfg.jvmXmsMb)
+            .put("jvm_xmx_mb", cfg.jvmXmxMb)
+        val outFile = File(laneDir, "engine-profile.json")
+        outFile.writeText(profile.toString(2))
+        return outFile
+    }
+
     fun buildJvmArgs(cfg: AndroidLauncherConfig): List<String> {
         val gcFlags = listOf("-XX:+UseG1GC", "-XX:+UseStringDeduplication", "-XX:MaxGCPauseMillis=50")
         return listOf(

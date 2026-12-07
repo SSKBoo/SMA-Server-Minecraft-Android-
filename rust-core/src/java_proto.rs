@@ -265,9 +265,11 @@ pub fn build_status_response_packet(
     max_players: usize,
     online_players: usize,
 ) -> Vec<u8> {
+    let profile = crate::runtime::active_engine_profile();
+    let version_label = format!("{} {}", profile.java_flavor_label(), profile.java_version);
     let status_json = json!({
         "version": {
-            "name": JAVA_VERSION_NAME,
+            "name": version_label,
             "protocol": JAVA_PROTOCOL_VERSION
         },
         "players": {
@@ -980,7 +982,7 @@ pub async fn handle_java_connection(
                 if pkt_id != 0x00 {
                     break;
                 }
-                let Ok(_proto) = read_varint(&payload, &mut pos) else {
+                let Ok(proto) = read_varint(&payload, &mut pos) else {
                     break;
                 };
                 let Ok(_addr) = read_string(&payload, &mut pos, 255) else {
@@ -992,6 +994,24 @@ pub async fn handle_java_connection(
                 let Ok(next_state) = read_varint(&payload, &mut pos) else {
                     break;
                 };
+                if next_state == 2 && proto != JAVA_PROTOCOL_VERSION {
+                    let profile = crate::runtime::active_engine_profile();
+                    if profile.via_version_enabled {
+                        log::info!(
+                            "[ViaVersion] Cliente Java proto {} aceptado (servidor {} {})",
+                            proto,
+                            profile.java_flavor_label(),
+                            profile.java_version
+                        );
+                    } else {
+                        log::warn!(
+                            "[JavaLogin] Cliente proto {} rechazado (esperado {}, ViaVersion desactivado)",
+                            proto,
+                            JAVA_PROTOCOL_VERSION
+                        );
+                        break;
+                    }
+                }
                 match next_state {
                     1 => state = JavaConnState::Status,
                     2 => state = JavaConnState::Login,
@@ -1112,8 +1132,14 @@ pub async fn handle_java_connection(
                         break 'conn;
                     }
                     state = JavaConnState::Configuration;
+                    let profile = crate::runtime::active_engine_profile();
+                    let brand = format!(
+                        "BedrockDroid-RS ({} {})",
+                        profile.java_flavor_label(),
+                        profile.java_version
+                    );
                     if write_half
-                        .write_all(&build_brand_custom_payload_packet("BedrockDroid-RS"))
+                        .write_all(&build_brand_custom_payload_packet(&brand))
                         .await
                         .is_err()
                     {
@@ -1678,5 +1704,21 @@ mod tests {
         assert_eq!(pkt_id, 0x07);
         assert_eq!(payload, b"hi");
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn java_status_response_reflects_engine_profile_flavor_and_version() {
+        let prof = crate::runtime::EngineProfile {
+            java_flavor: "PURPUR".to_string(),
+            java_version: "1.21.1".to_string(),
+            ..Default::default()
+        };
+        crate::runtime::set_active_engine_profile(prof);
+
+        let pkt = build_status_response_packet("Test MOTD", 20, 1);
+        let text = String::from_utf8_lossy(&pkt);
+        assert!(text.contains("Purpur 1.21.1"), "status={}", text);
+
+        crate::runtime::set_active_engine_profile(crate::runtime::EngineProfile::default());
     }
 }

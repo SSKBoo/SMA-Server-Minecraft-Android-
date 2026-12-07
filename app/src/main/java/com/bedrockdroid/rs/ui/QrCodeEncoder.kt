@@ -376,19 +376,19 @@ object QrCodeEncoder {
 
         for (i in 0..5) {
             val dark = ((bits ushr i) and 1) == 1
-            modules[8][i] = dark
-            modules[size - 1 - i][8] = dark
+            modules[i][8] = dark
+            modules[8][size - 1 - i] = dark
         }
-        modules[8][7] = ((bits ushr 6) and 1) == 1
-        modules[size - 7][8] = ((bits ushr 6) and 1) == 1
+        modules[7][8] = ((bits ushr 6) and 1) == 1
+        modules[8][size - 7] = ((bits ushr 6) and 1) == 1
         modules[8][8] = ((bits ushr 7) and 1) == 1
         modules[8][size - 8] = ((bits ushr 7) and 1) == 1
-        modules[7][8] = ((bits ushr 8) and 1) == 1
-        modules[8][size - 7] = ((bits ushr 8) and 1) == 1
+        modules[8][7] = ((bits ushr 8) and 1) == 1
+        modules[size - 7][8] = ((bits ushr 8) and 1) == 1
         for (i in 9..14) {
             val dark = ((bits ushr i) and 1) == 1
-            modules[14 - i][8] = dark
-            modules[8][size - 15 + i] = dark
+            modules[8][14 - i] = dark
+            modules[size - 15 + i][8] = dark
         }
     }
 

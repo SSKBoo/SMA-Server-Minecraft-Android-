@@ -514,23 +514,36 @@ fun PanelScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     var showQrDialog by remember { mutableStateOf(false) }
+                    var qrUseWan by remember { mutableStateOf(false) }
+                    suspend fun generateInviteForNetwork(useWan: Boolean): String {
+                        val net = ServerRuntimeState.networkReport.value
+                        val lanCandidate = net?.lanIp?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
+                        val wanCandidate = net?.publicIp?.takeIf { it.isNotBlank() }
+                            ?: net?.igdWanIp?.takeIf { it.isNotBlank() }
+                        val realIp = if (useWan) {
+                            wanCandidate ?: lanCandidate ?: "127.0.0.1"
+                        } else {
+                            lanCandidate ?: wanCandidate ?: "127.0.0.1"
+                        }
+                        return withContext(Dispatchers.IO) {
+                            RustCoreBridge.createMeshInviteSafe("$realIp:19150")
+                        }
+                    }
                     OutlinedButton(onClick = {
                         withStepUpAuth("Generar QR de MeshInvite (incluye PSK)") {
                             scope.launch {
                                 val net = ServerRuntimeState.networkReport.value
-                                val realIp = net?.publicIp?.takeIf { it.isNotBlank() }
-                                    ?: net?.igdWanIp?.takeIf { it.isNotBlank() }
-                                    ?: net?.lanIp?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
-                                    ?: "127.0.0.1"
-                                val inv = withContext(Dispatchers.IO) {
-                                    RustCoreBridge.createMeshInviteSafe("$realIp:19150")
-                                }
-                                revealedInvite = inv
+                                val hasValidLan = !net?.lanIp.isNullOrBlank() && net?.lanIp != "0.0.0.0"
+                                val isUpnpOk = net?.networkState == com.bedrockdroid.rs.model.NetworkStateKind.UPNP_OK
+                                val defaultWan = !hasValidLan || isUpnpOk
+                                qrUseWan = defaultWan
+                                revealedInvite = generateInviteForNetwork(defaultWan)
                                 showQrDialog = true
                             }
                         }
                     }) { Text("Ver QR", fontSize = 12.sp) }
                     if (showQrDialog && revealedInvite.isNotEmpty()) {
+                        val qrPayload = "bedrockdroid://mesh?invite=${Uri.encode(revealedInvite)}"
                         AlertDialog(
                             onDismissRequest = { showQrDialog = false },
                             title = { Text("Invitación Mesh (QR)", fontWeight = FontWeight.Bold) },
@@ -539,15 +552,41 @@ fun PanelScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        val selectNetwork = { wan: Boolean ->
+                                            qrUseWan = wan
+                                            scope.launch {
+                                                revealedInvite = generateInviteForNetwork(wan)
+                                            }
+                                        }
+                                        if (!qrUseWan) {
+                                            Button(onClick = { selectNetwork(false) }, modifier = Modifier.weight(1f)) {
+                                                Text("LAN Wi-Fi", fontSize = 11.sp)
+                                            }
+                                            OutlinedButton(onClick = { selectNetwork(true) }, modifier = Modifier.weight(1f)) {
+                                                Text("WAN Pública", fontSize = 11.sp)
+                                            }
+                                        } else {
+                                            OutlinedButton(onClick = { selectNetwork(false) }, modifier = Modifier.weight(1f)) {
+                                                Text("LAN Wi-Fi", fontSize = 11.sp)
+                                            }
+                                            Button(onClick = { selectNetwork(true) }, modifier = Modifier.weight(1f)) {
+                                                Text("WAN Pública", fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
                                     MeshInviteQrCanvas(
-                                        payload = "bedrockdroid://mesh?invite=$revealedInvite",
+                                        payload = qrPayload,
                                         modifier = Modifier
-                                            .size(210.dp)
+                                            .size(268.dp)
                                             .background(Color.White, RoundedCornerShape(10.dp))
-                                            .padding(10.dp)
+                                            .padding(16.dp)
                                     )
                                     Text(
-                                        text = "Escanea o copia el código Base64 para unirte al túnel Mesh.",
+                                        text = "Escanea con la cámara del teléfono o copia el código Base64 para unirte al túnel Mesh.",
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -560,6 +599,7 @@ fun PanelScreen(
                                             ClipEntry(ClipData.newPlainText("MeshInvite", revealedInvite))
                                         )
                                     }
+                                    statusIsError = false
                                     statusMsg = "MeshInvite copiado al portapapeles."
                                     showQrDialog = false
                                 }) { Text("Copiar") }

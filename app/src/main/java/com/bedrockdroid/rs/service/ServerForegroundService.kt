@@ -111,6 +111,9 @@ class ServerForegroundService : Service() {
         runCatching { networkMonitor?.stopObserving() }
         networkMonitor = null
 
+        LogBuffer.applyJvmMemoryBudget(cfg.jvmXmxMb)
+        EngineLaunchPlanner.writeEngineProfile(laneDir, cfg)
+
         when (cfg.activeLane) {
             EngineLane.BEDROCK -> {
                 // Carril Bedrock: SOLO motor nativo Rust + NetherNet/mDNS en Dispatchers.IO para no bloquear UI (<16ms)
@@ -122,11 +125,14 @@ class ServerForegroundService : Service() {
                     }
                     if (cfg.enableMdns) {
                         lanDiscovery = LanDiscoveryManager(this@ServerForegroundService).apply {
-                            runCatching { registerLanService(cfg.serverName, cfg.bedrockPort) }
+                            runCatching {
+                                registerLanService(cfg.serverName, cfg.bedrockPort, "_minecraft._udp", clearExisting = true)
+                                registerLanService("${cfg.serverName}-Java", cfg.javaPort, "_minecraft._tcp", clearExisting = false)
+                            }
                                 .onSuccess {
                                     ServerRuntimeState.appendLog(
                                         LogStream.NET,
-                                        "[mDNS] Anunciando _minecraft._udp en puerto ${cfg.bedrockPort}"
+                                        "[mDNS] Anunciando _minecraft._udp (${cfg.bedrockPort}) y _minecraft._tcp (${cfg.javaPort})"
                                     )
                                 }
                                 .onFailure { err ->
@@ -215,28 +221,107 @@ class ServerForegroundService : Service() {
             }
 
             EngineLane.JAVA -> {
-                // Carril Java: verificar si existe un servidor JVM ARM64 real en el directorio del carril antes de marcar ACTIVO.
+                // Carril Java: escribe engine-profile.json, registra mDNS _minecraft._tcp e inicia el listener Java nativo en Rust.
                 val javaServerJar = java.io.File(laneDir, "server.jar")
-                if (!javaServerJar.exists()) {
+                if (javaServerJar.exists()) {
                     ServerRuntimeState.appendLog(
-                        LogStream.ERR,
-                        "[JVM ARM64] No se encontró server.jar en ${laneDir.absolutePath}; el servidor Java no arrancó."
+                        LogStream.STDOUT,
+                        "[JVM ARM64] Perfil externo server.jar detectado (${javaServerJar.name}); usando también listener nativo Rust Java ${cfg.javaVersion}"
                     )
-                    ServerRuntimeState.setRunning(false)
-                    ServerRuntimeState.setLocksAcquired(false)
-                    releaseSurvivalLocks()
-                    stopSelf()
-                    return START_NOT_STICKY
                 }
                 val jvmArgs = EngineLaunchPlanner.buildJvmArgs(cfg).joinToString(" ")
                 ServerRuntimeState.appendLog(
                     LogStream.STDOUT,
-                    "[JVM ARM64] Iniciando perfil Java (${cfg.javaFlavor.label} ${cfg.javaVersion}) en TCP ${cfg.javaPort}"
+                    "[Java Nativo] Iniciando perfil ${cfg.javaFlavor.label} ${cfg.javaVersion} en TCP ${cfg.javaPort}"
                 )
                 ServerRuntimeState.appendLog(
                     LogStream.STDOUT,
                     "[JVM ARM64] $jvmArgs"
                 )
+
+                runtimeJob = serviceScope.launch(Dispatchers.IO) {
+                    EngineLaunchPlanner.ensureEula(laneDir, cfg.eulaAccepted)
+                    if (rustRuntimeStarted) {
+                        RustCoreBridge.shutdownRuntimeSafe()
+                        rustRuntimeStarted = false
+                    }
+                    if (cfg.enableMdns) {
+                        lanDiscovery = LanDiscoveryManager(this@ServerForegroundService).apply {
+                            runCatching { registerLanService(cfg.serverName, cfg.javaPort, "_minecraft._tcp") }
+                                .onSuccess {
+                                    ServerRuntimeState.appendLog(
+                                        LogStream.NET,
+                                        "[mDNS] Anunciando _minecraft._tcp en puerto ${cfg.javaPort}"
+                                    )
+                                }
+                                .onFailure { err ->
+                                    ServerRuntimeState.appendLog(
+                                        LogStream.WARN,
+                                        "[mDNS] No se pudo iniciar anuncio NsdManager TCP: ${err.message}"
+                                    )
+                                }
+                        }
+                    }
+
+                    if (cfg.networkCallbackEnabled) {
+                        networkMonitor = NetworkMonitor(this@ServerForegroundService).apply {
+                            startObserving {
+                                serviceScope.launch(Dispatchers.IO) {
+                                    val nowMs = System.currentTimeMillis()
+                                    val allowSsdp = (nowMs - lastNetworkCallbackProbeMs) >= 30_000L
+                                    if (allowSsdp) {
+                                        lastNetworkCallbackProbeMs = nowMs
+                                    }
+                                    val probe = EngineLaunchPlanner.probeNetwork(cfg, allowSsdp = allowSsdp)
+                                    ServerRuntimeState.updateNetworkReport(probe)
+                                }
+                            }
+                        }
+                    }
+
+                    RustCoreBridge.registerCrashCallbackSafe(
+                        com.bedrockdroid.rs.crash.CrashLogFileManager.getCrashLogFile(applicationContext).absolutePath,
+                        com.bedrockdroid.rs.crash.CrashHandler.isProtectionEnabled(applicationContext)
+                    ) { error ->
+                        com.bedrockdroid.rs.crash.CrashHandler.logCrash(error)
+                    }
+
+                    RustCoreBridge.registerPlayerCallbackSafe { playerName, count, connected ->
+                        ServerRuntimeState.setPlayerConnected(connected, count, playerName)
+                        if (connected) {
+                            ServerRuntimeState.appendLog(
+                                LogStream.NET,
+                                "[Jugador Java conectado] $playerName (activos=$count)",
+                                "JavaLogin"
+                            )
+                        }
+                    }
+
+                    Trace.beginSection("nethernet.join")
+                    val rustStatus = try {
+                        RustCoreBridge.initRuntimeSafe(
+                            laneDir.absolutePath,
+                            cfg.serverName,
+                            "JAVA",
+                            cfg.javaPort,
+                            cfg.rustMaxRamMb,
+                            cfg.rustBlockingThreads,
+                            cfg.localFastPath,
+                            cfg.tcpNoDelay,
+                            cfg.ipTosLowDelay,
+                            cfg.localJitterMs,
+                            cfg.wanMtuBytes,
+                            cfg.snapdragonPinning,
+                            cfg.ioPriorityBe,
+                            cfg.thermalGuardC
+                        )
+                    } finally {
+                        Trace.endSection()
+                    }
+                    rustRuntimeStarted = rustStatus.startsWith("OK")
+                    val rustStream = if (rustRuntimeStarted) LogStream.STDOUT else LogStream.ERR
+                    ServerRuntimeState.appendLog(rustStream, "[Rust JNI] $rustStatus", "RustJNI")
+                }
             }
 
             EngineLane.HYBRID -> {
@@ -255,11 +340,14 @@ class ServerForegroundService : Service() {
                 runtimeJob = serviceScope.launch(Dispatchers.IO) {
                     if (cfg.enableMdns) {
                         lanDiscovery = LanDiscoveryManager(this@ServerForegroundService).apply {
-                            runCatching { registerLanService(cfg.serverName, cfg.bedrockPort) }
+                            runCatching {
+                                registerLanService(cfg.serverName, cfg.bedrockPort, "_minecraft._udp", clearExisting = true)
+                                registerLanService("${cfg.serverName}-Java", cfg.javaPort, "_minecraft._tcp", clearExisting = false)
+                            }
                                 .onSuccess {
                                     ServerRuntimeState.appendLog(
                                         LogStream.NET,
-                                        "[mDNS] Anunciando _minecraft._udp en puerto ${cfg.bedrockPort}"
+                                        "[mDNS] Anunciando _minecraft._udp (${cfg.bedrockPort}) y _minecraft._tcp (${cfg.javaPort})"
                                     )
                                 }
                                 .onFailure { err ->

@@ -73,6 +73,11 @@ object LogBuffer {
         }
     }
 
+    fun applyJvmMemoryBudget(jvmXmxMb: Int) {
+        val dynamicLimit = (jvmXmxMb / 2).coerceIn(150, 1000)
+        configureMaxLines(dynamicLimit)
+    }
+
     fun append(stream: LogStream, text: String, tag: String = "BedrockDroidRS") {
         try {
             val line = ConsoleLogLine(
