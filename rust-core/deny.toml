@@ -70,3 +70,6 @@ license-files = [{ path = "../../LICENSE", hash = 0x2b21f020 }]
 name = "bedrock_shared"
 expression = "Apache-2.0"
 license-files = [{ path = "../../LICENSE", hash = 0x2b21f020 }]
+
+[advisories]
+yanked = "warn"

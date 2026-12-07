@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Top face of isometric block -->
+    <path
+        android:fillColor="#81C784"
+        android:pathData="M54,28L78,41L54,54L30,41Z" />
+    <!-- Left face of isometric block -->
+    <path
+        android:fillColor="#4CAF50"
+        android:pathData="M30,41L54,54L54,80L30,67Z" />
+    <!-- Right face of isometric block -->
+    <path
+        android:fillColor="#2E7D32"
+        android:pathData="M78,41L78,67L54,80L54,54Z" />
+    <!-- Subtle inner core highlight -->
+    <path
+        android:fillColor="#C8E6C9"
+        android:pathData="M54,35L66,41.5L54,48L42,41.5Z" />
+</vector>

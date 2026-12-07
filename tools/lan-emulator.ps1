@@ -1,5 +1,17 @@
-﻿# Configura el AVD como servidor LAN: UDP/TCP 19132 en el host -> emulador.
-# Requiere PowerShell elevado (administrador) y un AVD con la app corriendo.
+﻿<#
+AVISO — SOLO PARA DESARROLLO LOCAL EN EMULADOR (NO PRODUCCIÓN)
+Configura el AVD como servidor LAN: UDP/TCP 19132 en el host -> emulador.
+Requiere PowerShell elevado (administrador) y un AVD con la app corriendo.
+
+Efectos en el host Windows:
+  1. Crea reglas de firewall entrantes ("BedrockDroid LAN TCP/UDP 19132", perfil Private).
+  2. Registra/ejecuta la tarea programada "BedrockDroidLanRelay" al iniciar sesión.
+
+Para revertir estos cambios cuando termines de probar:
+  Remove-NetFirewallRule -DisplayName "BedrockDroid LAN TCP 19132","BedrockDroid LAN UDP 19132" -ErrorAction SilentlyContinue
+  schtasks /end /tn BedrockDroidLanRelay 2>$null
+  schtasks /delete /tn BedrockDroidLanRelay /f
+#>
 param(
     [string]$Device = "emulator-5554",
     [string]$UdpBridge = "$env:TEMP\opencode\udpbridge\target\x86_64-linux-android\release\udpbridge",
@@ -7,6 +19,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+Write-Warning "SOLO DESARROLLO: este script abre TCP/UDP 19132 (perfil Private) y registra la tarea programada BedrockDroidLanRelay."
 $repo = Split-Path -Parent $PSScriptRoot
 $relay = Join-Path $PSScriptRoot "bedrock_lan_relay.py"
 $sdk = "$env:LOCALAPPDATA\Android\Sdk"

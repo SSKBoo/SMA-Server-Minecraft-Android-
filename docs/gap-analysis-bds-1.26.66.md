@@ -1,34 +1,32 @@
 # Análisis de brechas: BedrockDroid RS vs BDS oficial
 
-**Fecha:** 2026-11-22 · **Referencia:** API oficial `net-secondary.web.minecraft-services.net/api/v1.0/download/links`
+**Fecha original:** 2026-11-22 · **Última actualización:** 2026-12-07 (Fases 1–6 cerradas) · **Referencia:** API oficial `net-secondary.web.minecraft-services.net/api/v1.0/download/links`
 
 | Canal | Versión | Protocolo |
 |---|---|---|
-| BDS estable (Windows/Linux) | **1.26.66.1** (ya lo tenemos en `C:\IA\bedrock-server-1.26.66.1`) | 2225 |
+| BDS estable (Windows/Linux) | **1.26.66.1** | 2225 |
 | BDS preview | 1.26.70.26 | 2259 |
-| Nuestro servidor | protocolo 2225 (anuncia 1.26.60) | 2225 |
+| Nuestro servidor (`bedrock_android_core`) | protocolo 2225 (anuncia 1.26.60, `protocol-match`) | 2225 |
 
-Conclusión: estamos en la **versión de protocolo correcta**. La brecha es funcional, no de versión.
-1.26.70 (2259) solo afecta a la rama preview; no se persigue todavía.
+Conclusión: protocolo `2225` activo y brechas núcleo (`P0`–`P2`) implementadas en Rust a lo largo de las Fases 1–6; únicamente quedan fuera de alcance las integraciones propietarias de nube/scripting de Mojang.
 
-## Matriz de funcionalidades
+## Matriz de funcionalidades (estado al cierre de Fase 6)
 
-| Área | BDS 1.26.66 | Nosotros | Prioridad |
+| Área | BDS 1.26.66 | BedrockDroid RS | Estado / Notas |
 |---|---|---|---|
-| Transporte NetherNet + señalización `/v1/join` | ✅ | ✅ | — |
-| Login / spawn / chunks | ✅ | ✅ (chunks planos sintéticos) | — |
-| Movimiento (cliente autoritativo, sin eco al emisor) | ✅ | ❌ **eco de `MovePlayer` al propio emisor con `on_ground=true`** → causa el "salto sin bajar" | **P0** |
-| Abrir inventario (`Interact` OpenInventory → `ContainerOpen`) | ✅ | ❌ `Interact 0x21` ignorado → el menú no abre | **P0** |
-| Rotura de bloques server-auth (`PlayerAuthInput.block_actions`) | ✅ | ❌ anunciamos `server_authoritative_block_breaking=true` pero solo escuchamos `PlayerAction 0x24` (por eso dejó de llegar) | **P0** |
-| Ver a otros jugadores (`PlayerList` + `AddPlayer`, IDs únicos) | ✅ | ❌ todos usan runtime id 1 | P1 |
-| Colocar bloques (`InventoryTransaction` UseItem ClickBlock) | ✅ | ❌ solo log | P1 |
-| ItemStackRequest/Response (inventario server-auth, creativo) | ✅ | ❌ `CreativeContent` vacío | P1 |
-| Mundo real (LevelDB, generador, chunks reales, subchunks) | ✅ | ❌ overrides en `overrides.txt` | P2 |
-| Entidades/mobs, IA, daño, hambre, física servidor | ✅ | ❌ | P2 |
-| Crafteo, recetas, contenedores (cofres, hornos) | ✅ | ❌ | P2 |
-| Comandos vanilla, permisos, `allowlist`, `server.properties` | ✅ | parcial (`/tp /gamemode /time /setblock /save`) | P2 |
-| Autenticación Xbox Live, `serveridentity` | ✅ | ❌ (`auth-xbl` feature sin usar) | P2 |
-| Add-ons / behavior packs / Script API | ✅ | ❌ | P3 |
+| Transporte NetherNet + señalización `/v1/join` + Mesh Noise `IKpsk2` | ✅ | ✅ | Dual-stack IPv4/IPv6 + flavors `server` y `client` |
+| Login / spawn / chunks | ✅ | ✅ | Multichunk 3D con biomas 3D e iluminación incremental (`LightEngine`) |
+| Movimiento (cliente autoritativo, sin eco al emisor) | ✅ | ✅ | Broadcast sin eco + física multi-dimensión con `PartialAabbCache` y step-up |
+| Abrir inventario (`Interact` OpenInventory → `ContainerOpen`) | ✅ | ✅ | Guardia anti-duplicado y ciclo `ContainerOpen`/`ContainerClose` |
+| Rotura y colocación de bloques (`PlayerAuthInput 0x90` v2225) | ✅ | ✅ | Parser completo v2225, `PredictDestroyBlock` y `UseItem` |
+| Ver a otros jugadores (`PlayerList` + `AddPlayer`, IDs únicos) | ✅ | ✅ | Runtime ID único por sesión y difusión multijugador |
+| ItemStackRequest/Response (inventario server-auth, creativo) | ✅ | ✅ | Implementado con registros embebidos |
+| Mundo real (LevelDB, biomas 3D, subchunks, Redstone 26.x) | ✅ | ✅ | Persistencia LevelDB consolidada (`0x31` contenedores, deduplicación en arranque) |
+| Entidades/mobs, IA básica, física servidor | ✅ | 🟡 Parcial | Motor base de entidades y colisiones operativo; paridad completa de IA vanilla sigue en evolución |
+| Crafteo, recetas, contenedores (cofres, hornos) | ✅ | ✅ | Redstone 26.x, contenedores y crafteo validados en Fase 3–4 |
+| Comandos vanilla / consola admin | ✅ | 🟡 Parcial | `/tp`, `/gamemode`, `/time`, `/setblock`, `/save` y consola JNI |
+| Autenticación Xbox Live (`serveridentity`) | ✅ | ❌ Fuera de alcance P0/P2 | Feature `auth-xbl` opcional; LAN y Mesh usan identidad local / Noise PSK |
+| `.bdpack` / Add-ons / WASM experimental | ✅ (Script API Mojang) | 🟡 Experimental | Carga `.bdpack` y runtime WASM propio (`plugins_wasm.rs`); sin Script API propietario |
 
 ## Fuentes reutilizables (licencia y commits concretos)
 
@@ -49,11 +47,6 @@ Conclusión: estamos en la **versión de protocolo correcta**. La brecha es func
 > Regla aplicada: se reimplementa en Rust a partir de la especificación y de la lógica observada en proyectos
 > con licencia permisiva (MIT/Apache/CC0); no se copia código ni datos propietarios de Mojang.
 
-## Prototipo de esta iteración (P0)
+## Resumen de cierre P0–P2
 
-1. **Movimiento:** broadcast con origen; el emisor no recibe su propio `MovePlayer`; los demás lo reciben con un runtime id único por peer.
-2. **Inventario:** manejar `Interact (0x21)` acción `OpenInventory (6)` → `ContainerOpen (0x2e)`; `ContainerClose (0x2f)` → eco de cierre y reset de la guardia.
-3. **Rotura de bloques:** parser propio de `PlayerAuthInput` 2225 hasta `block_actions`; `PredictDestroyBlock (26)`/`CreativePlayerDestroyBlock (13)` → override a aire + `UpdateBlock` broadcast.
-4. **Pruebas unitarias** para los tres flujos (fixtures sintéticas con el wire format de gophertunnel).
-
-P1/P2 quedan como siguiente iteración.
+Las iteraciones P0 (`MovePlayer` sin eco, `ContainerOpen`/`ContainerClose`, parser propio de `PlayerAuthInput 0x90`), P1 (`ItemStackRequest`, inventario, colocación de bloques, jugadores múltiples) y P2 (LevelDB, biomas 3D, `LightEngine`, Redstone, contenedores/crafteo) quedaron implementadas y verificadas en el núcleo Rust antes del cierre de la Fase 6. Ver [CHANGELOG.md](../CHANGELOG.md) y `Logs_Detallados/`.

@@ -1,0 +1,19 @@
+BedrockDroid RS
+Copyright 2026 SSKBoo / BedrockDroid RS Contributors
+
+This product includes clean-room Rust and Android/Kotlin implementations
+licensed under the Apache License, Version 2.0. It does not distribute
+proprietary binaries, game assets, or Mojang AB source code.
+
+Minecraft is a trademark of Mojang Synergies AB. This project is independent
+and is not affiliated with or endorsed by Mojang AB or Microsoft Corporation.
+
+Third-Party & Fork Components (Permissive Licenses):
+- bedrock-crustaceans/bedrock-rs (Apache-2.0) — Bedrock protocol & codecs
+- acacia-nethernet / acacia-session (MIT / Apache-2.0) — NetherNet WebRTC & session transport
+- SSKBoo/nbtx-SD (MIT / Apache-2.0) — Unified NBT fork pinned via [patch.crates-io]
+- SSKBoo/facet-SD (MIT / Apache-2.0) — Unified Facet reflection/macros fork pinned via [patch.crates-io]
+- snow, x25519-dalek, tokio, jni, flate2, serde (MIT / Apache-2.0 / BSD-3-Clause)
+- AndroidX / Jetpack Compose / Kotlin (Apache-2.0)
+
+Full license audit rules and crate clarifications are enforced in rust-core/deny.toml.

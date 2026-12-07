@@ -1,76 +1,87 @@
 # BedrockDroid RS
 
-Servidor de Minecraft Bedrock nativo para Android (Rust + Kotlin), con transporte NetherNet (protocolo 2225, cliente 1.26.60/1.26.62+).
+Servidor y cliente Mesh de Minecraft Bedrock nativo para Android `arm64-v8a` (Rust + Kotlin/Compose), con transporte NetherNet (protocolo `2225`, cliente `1.26.60` / `26.60+`) y puente cifrado Noise `IKpsk2`.
 
-## Estado
+## Estado actual (Fases 1–6 completas)
 
-- Spawn estable: 25 chunks → `PlayStatus(PlayerSpawn)` → `SetLocalPlayerAsInitialized (0x71)`.
-- Movimiento con broadcast (`MovePlayer 0x13`) y chat (`Text 0x09` / `CommandRequest 0x4d`).
-- Persistencia de bloques por overrides (`/setblock`, `/save`, autosave).
-- ABIs: `arm64-v8a`, `armeabi-v7a`, `x86_64` (este último para pruebas en emulador).
+- **Android API 36 & 16 KB**: `targetSdk = 36`, Predictive Back (`enableOnBackInvokedCallback`), binarios ELF `arm64-v8a` alineados a `0x4000` (16 KB) y `useLegacyPackaging = false`.
+- **Dos flavors (`server` y `client`)**:
+  - `server` (`com.bedrockdroid.rs`): servidor Bedrock nativo con foreground service `specialUse`, exportación/respaldo de mundo y consola admin.
+  - `client` (`com.bedrockdroid.rs.client`): cliente Mesh (`MeshClientActivity` / `MeshClientService`) con validación de deep-links `bedrockdroid://mesh?invite=...` y QR.
+- **Motor y mundo (Rust)**:
+  - Transporte NetherNet + señalización HTTP `/v1/join` dual-stack IPv4/IPv6.
+  - Spawn multichunk estable, física multi-dimensión con `PartialAabbCache`, colisiones/step-up y parser completo `PlayerAuthInput (0x90)` v2225.
+  - Persistencia real en LevelDB (`0x31` contenedores, biomas 3D, `LightEngine` incremental, Redstone 26.x, inventario y crafteo).
+  - Paquetes `.bdpack` y runtime WASM experimental; comandos de servidor (`/save`, `/setblock`, `/tp`, `/gamemode`, `/time`, consola).
+- **ABI**: `arm64-v8a` (`splits.abi.include("arm64-v8a")` en `app/build.gradle.kts`).
 
 ## Compilar
 
 ### Requisitos
-- JDK 17, Android SDK (plataforma 35, build-tools 35.0.0), NDK 27.2.12479018
-- Rust estable con targets `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`
-- Gradle 8.10.2 (o el wrapper del repo), `cargo-ndk`
+- JDK 17 (Temurin recomendado)
+- Android SDK (`platforms;android-36`, `build-tools;36.0.0`; `app/build.gradle.kts` admite fallback local a API 35 si no está instalada la plataforma 36) y NDK `27.2.12479018`
+- Rust MSRV `1.98` (CI fijado en `1.100.0`) con target `aarch64-linux-android`
+- Gradle `8.10.2` y `cargo-ndk` (`cargo-deny` recomendado para validar licencias/advisories)
 
-### Librería nativa
+### Librería nativa (`arm64-v8a`)
 ```bash
 cd rust-core
-cargo check --locked
 cargo fmt --check
 cargo clippy --locked --lib -- -D warnings
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release
+cargo test --locked --lib
+cargo deny check licenses advisories
+cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release --locked
 ```
-En Windows/x86_64 añadir `RUSTFLAGS="-C target-feature=+sse2 -C link-arg=-Wl,-z,max-page-size=16384"`.
 
-### APK
+### Tests Kotlin y APKs (flavors `server` y `client`)
 ```bash
-gradle assembleDebug --no-daemon
-# APK: app/build/outputs/apk/debug/app-debug.apk
+gradle :app:testServerDebugUnitTest :app:testClientDebugUnitTest --no-daemon
+gradle assembleDebug assembleRelease --no-daemon
 ```
 
-## Probar en emulador (AVD x86_64)
+Rutas de salida generadas:
+- `app/build/outputs/apk/server/debug/app-server-arm64-v8a-debug.apk`
+- `app/build/outputs/apk/server/release/app-server-arm64-v8a-release-unsigned.apk`
+- `app/build/outputs/apk/client/debug/app-client-arm64-v8a-debug.apk`
+- `app/build/outputs/apk/client/release/app-client-arm64-v8a-release-unsigned.apk`
 
-El AVD usa NAT: el cliente de PC no puede entrar por UDP directamente. Se necesita un puente:
+## Probar en emulador (`arm64-v8a`)
+
+El AVD usa NAT: el cliente de PC no puede entrar por UDP directamente. Para pruebas locales en emulador:
 
 1. `adb -s emulator-5554 forward tcp:19132 tcp:19132` (señalización TCP NetherNet).
-2. Puente UDP↔TCP: binario `udpbridge` dentro del AVD + relay Python en el host (ver `C:\Users\5697r\AppData\Local\Temp\opencode\` en el entorno de desarrollo).
-3. Instalar la APK: `adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk`.
-4. Arrancar la app y pulsar **Iniciar servidor**.
+2. Instalar la APK `arm64-v8a`:
+   `adb -s emulator-5554 install -r app/build/outputs/apk/server/debug/app-server-arm64-v8a-debug.apk`
+3. Arrancar la app y pulsar **Iniciar servidor**.
 
 En el PC: Minecraft Bedrock → Servidores → Agregar servidor → `127.0.0.1:19132`.
 
-Para servir en LAN desde el emulador (NAT) hace falta un puente en el host:
+Para servir en LAN desde un emulador en Windows existe el helper **exclusivamente de desarrollo** `tools/lan-emulator.ps1` (abre reglas de firewall en perfil `Private` y crea una tarea programada de relay):
 
 ```powershell
-# PowerShell como administrador, con el emulador y la app ya corriendo
+# PowerShell como administrador, solo para entorno de desarrollo local
 powershell -ExecutionPolicy Bypass -File tools\lan-emulator.ps1
 ```
-
-El script instala el `udpbridge` en el AVD, configura `adb forward` 19132/19133, abre
-UDP/TCP 19132 en el firewall y arranca `tools/bedrock_lan_relay.py` como tarea programada
-`BedrockDroidLanRelay` (se inicia sola al entrar). Imprime la IP LAN a usar, por ejemplo
-`192.168.3.55:19132`. requiere que el emulador siga encendido y la app con el servidor ACTIVO.
 
 ## Comandos del servidor
 
 | Comando | Efecto |
 |---|---|
-| `/save` | Guarda los bloques modificados en `files/engines/bedrock/world/overrides.txt`. |
-| `/setblock <x> <y> <z> <id>` | Inyecta un override (0 = aire) y guarda. |
+| `/save` | Guarda los cambios del mundo en almacenamiento persistente. |
+| `/setblock <x> <y> <z> <id>` | Coloca/modifica un bloque (`0` = aire) y sincroniza chunk/iluminación. |
 
 > Los comandos que empiezan con `/` llegan como `CommandRequest (0x4d)`, no como `Text (0x09)`.
 
 ## CI
 
-GitHub Actions ejecuta 3 jobs: `checks` (fmt/clippy/test), `build-rust` (3 ABIs) y `build-apk` (artefacto `bedrockdroid-rs-apk`).
+GitHub Actions (`.github/workflows/android-rust-ci.yml`) ejecuta 3 jobs:
+1. `checks`: `rustfmt`, `clippy --locked`, `cargo test --locked --lib` y `cargo deny check licenses advisories`.
+2. `build-rust`: compilación `cargo ndk -t arm64-v8a --locked` y verificación ELF de alineación 16 KB (`LOAD ... 0x4000`).
+3. `build-apk`: `:app:testServerDebugUnitTest`, `:app:testClientDebugUnitTest`, `assembleDebug`, `assembleRelease` y publicación del artefacto `bedrockdroid-rs-apk`.
 
-## Documentación
+## Documentación y licencias
 
-- `docs/plan.md`: plan de trabajo por fases.
-- `docs/testing/`: resultados de cada fase.
-- `docs/protocol/`: formatos de paquetes observados.
-- `docs/world/persistence.md`: formato de persistencia.
+- `LICENSE` / `NOTICE`: Apache-2.0 y atribuciones de dependencias permisivas.
+- `docs/PATCHES_FORKS.md`: justificación y trazabilidad de pins git y forks `SSKBoo/nbtx-SD` y `SSKBoo/facet-SD`.
+- `docs/gap-analysis-bds-1.26.66.md`: comparativa actualizada frente a BDS `1.26.66.1`.
+- `docs/plan.md`, `docs/testing/`, `docs/protocol/`, `docs/world/persistence.md`.

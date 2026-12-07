@@ -16,10 +16,11 @@
 
 ## Correcciones integradas contra fallos comunes
 - **Rust NDK puro sin warnings**: Sin `openssl-sys`, `zlib-ng-sys`, `rustls` ni `webpki-roots`; usa `flate2` (`rust_backend` / `miniz_oxide`).
-- **Generación automática de `Cargo.lock` en CI**: `.gitignore` excluye `Cargo.lock` y el workflow ejecuta `cargo test --lib` y `cargo ndk ... build --release` sin `--locked` para regenerar dependencias desde cero en cada ejecución (si ya existía en un repo previo, ejecuta `git rm --cached rust-core/Cargo.lock`).
-- **Página de memoria 16 KB (Android 15+)**: `-Wl,-z,max-page-size=16384` en `.cargo/config.toml`.
+- **Reproducibilidad con `Cargo.lock` en CI**: `rust-core/Cargo.lock` está versionado y el workflow ejecuta `cargo test --locked --lib`, `cargo deny check licenses advisories` y `cargo ndk -t arm64-v8a ... build --release --locked`.
+- **Página de memoria 16 KB (Android 15/16)**: `-Wl,-z,max-page-size=16384` en `.cargo/config.toml` más verificación `llvm-readelf` (`0x4000`) y `useLegacyPackaging = false`.
 - **JNI + R8/ProGuard**: Reglas `-keep` explícitas para `RustCoreBridge`.
-- **Android 14/15 24/7**: `foregroundServiceType="dataSync"` + `PARTIAL_WAKE_LOCK` + `WIFI_MODE_FULL_LOW_LATENCY` + `MulticastLock`.
+- **Android 14–16 (`targetSdk = 36`) 24/7**: `foregroundServiceType="specialUse"` + `PARTIAL_WAKE_LOCK` + `WIFI_MODE_FULL_LOW_LATENCY` + `MulticastLock`.
+- **Dos flavors (`server` y `client`)**: El artefacto `bedrockdroid-rs-apk` incluye las APK `arm64-v8a` de `server` y `client` en variantes `debug` y `release`.
 - **Red Local + WAN**: Dual-stack IPv4/IPv6 (`[::]:19132`), anuncio mDNS con registro `A + AAAA`, `NetworkCallback`, SSDP/UPnP con cooldown y detector CGNAT vía `api.ipify.org`.
 - **Diagnóstico Fase 1.5**: `LogBuffer` circular (2000 líneas), filtro anti-spam `INT32_MAX` (con modo `--verbose`), exportación `.log` con `FileProvider`.
 
