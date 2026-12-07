@@ -124,7 +124,10 @@ fun SurvivalNetworkScreen(
     ) {
         // 1. Escaneo consentido del celular
         ElevatedCard(
-            colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -132,7 +135,7 @@ fun SurvivalNetworkScreen(
                 Text(
                     "Analiza frecuencia máxima de núcleos, RAM física total (ActivityManager.MemoryInfo) y almacenamiento para calcular parámetros óptimos.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF475569)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
@@ -153,13 +156,13 @@ fun SurvivalNetworkScreen(
                 hardwareReport?.let { hw ->
                     val freeGbText = String.format(Locale.US, "%.1f", hw.storageFreeGb)
                     val totalGb = ((hw.ramTotalMb + 512) / 1024).coerceAtLeast(1)
-                    HorizontalDivider(color = Color(0xFFE2E8F0))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Text(hw.socLabel, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Text(
                         "CPU: ${hw.detectedCores} núcleos (Prime ${hw.primeMaxMhz} MHz)\nRAM Física: $totalGb GB totales (${hw.ramTotalMb} MB) · Libre: ${hw.ramAvailMb} MB\nDalvik largeHeap App: ${hw.largeHeapClassMb} MB · Disco libre: $freeGbText GB\nÓptimo aplicado: JVM Xmx ${hw.recommendedXmxMb}M · Rust Nativo ${hw.recommendedRustRamMb}M · MTU ${hw.recommendedMtu}",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
-                        color = Color(0xFF047857)
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
@@ -167,7 +170,10 @@ fun SurvivalNetworkScreen(
 
         // 2. Checklist Supervivencia 24/7
         ElevatedCard(
-            colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -182,7 +188,7 @@ fun SurvivalNetworkScreen(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (passCount == 5) Color(0xFF047857) else Color(0xFFD97706)
+                        color = if (passCount == 5) MaterialTheme.colorScheme.primary else Color(0xFFF59E0B)
                     )
                 }
 
@@ -254,7 +260,7 @@ fun SurvivalNetworkScreen(
                         text = if (isServerRunning) "Estado en vivo verificado (servidor activo)" else "Servidor detenido: locks 24/7 en espera (PENDIENTE)",
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
-                        color = Color(0xFF64748B)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -262,7 +268,10 @@ fun SurvivalNetworkScreen(
 
         // 3. Red Local (<1 ms) + Internet WAN
         ElevatedCard(
-            colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -286,9 +295,9 @@ fun SurvivalNetworkScreen(
                 }
                 networkReport?.let { net ->
                     val (stateBg, stateColor, stateIcon, stateTitle) = when (net.networkState) {
-                        NetworkStateKind.UPNP_OK -> Quad(Color(0xFFECFDF5), Color(0xFF047857), Icons.Default.CheckCircle, "Estado: upnp_ok · Puerto público listo")
-                        NetworkStateKind.CGNAT -> Quad(Color(0xFFFFFBEB), Color(0xFFB45309), Icons.Default.Warning, "Estado: cgnat · Usa túnel (playit.gg / Tailscale)")
-                        NetworkStateKind.LOCAL_ONLY -> Quad(Color(0xFFF1F5F9), Color(0xFF334155), Icons.Default.Info, "Estado: local_only · Sin UPnP IGD en router")
+                        NetworkStateKind.UPNP_OK -> Quad(Color(0xFF064E3B), Color(0xFF6EE7B7), Icons.Default.CheckCircle, "Estado: upnp_ok · Puerto público listo")
+                        NetworkStateKind.CGNAT -> Quad(Color(0xFF451A03), Color(0xFFFCD34D), Icons.Default.Warning, "Estado: cgnat · Usa túnel (playit.gg / Tailscale)")
+                        NetworkStateKind.LOCAL_ONLY -> Quad(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.onSurfaceVariant, Icons.Default.Info, "Estado: local_only · Sin UPnP IGD en router")
                     }
                     Row(
                         modifier = Modifier
@@ -318,7 +327,7 @@ fun SurvivalNetworkScreen(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp
                     )
-                    Text(net.guidance, fontSize = 12.sp, color = Color(0xFF475569))
+                    Text(net.guidance, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -341,7 +350,7 @@ private fun ChecklistRow(title: String, passed: Boolean, onAction: () -> Unit) {
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = if (passed) FontWeight.Bold else FontWeight.Medium,
-                color = if (passed) Color(0xFF047857) else Color(0xFF64748B)
+                color = if (passed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         if (!passed) {

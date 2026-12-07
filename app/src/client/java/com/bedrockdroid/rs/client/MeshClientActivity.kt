@@ -68,9 +68,11 @@ import com.bedrockdroid.rs.model.MeshInviteValidator
 import kotlinx.coroutines.launch
 
 class MeshClientActivity : ComponentActivity() {
+    private var incomingInvite by mutableStateOf("")
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val initialInvite = extractInviteFromIntent(intent)
+        incomingInvite = extractInviteFromIntent(intent)
         setContent {
             MaterialTheme(
                 colorScheme = lightColorScheme(
@@ -79,8 +81,17 @@ class MeshClientActivity : ComponentActivity() {
                     surface = Color.White
                 )
             ) {
-                MeshClientScreen(initialInvite = initialInvite)
+                MeshClientScreen(initialInvite = incomingInvite)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val nextInvite = extractInviteFromIntent(intent)
+        if (nextInvite.isNotBlank()) {
+            incomingInvite = nextInvite
         }
     }
 
@@ -119,6 +130,8 @@ private fun MeshClientScreen(initialInvite: String = "") {
             } else {
                 context.startService(startIntent)
             }
+        }.onFailure { err ->
+            localError = err.message ?: "Código de invitación inválido"
         }
     }
 

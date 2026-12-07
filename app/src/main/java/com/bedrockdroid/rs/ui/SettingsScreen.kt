@@ -74,7 +74,10 @@ fun SettingsScreen(
         )
 
         ElevatedCard(
-            colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -158,7 +161,10 @@ fun SettingsScreen(
         }
 
         ElevatedCard(
-            colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -167,15 +173,15 @@ fun SettingsScreen(
                     "RAM Física: $totalRamGb GB totales ($totalRamMb MB) · Límite Dalvik (getLargeMemoryClass): $jvmSliderMaxMb MB",
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,
-                    color = Color(0xFF047857)
+                    color = MaterialTheme.colorScheme.primary
                 )
                 Text(
                     "La JVM (Java) tiene un límite estricto impuesto por Android (Dalvik/ART) y no puede superar getLargeMemoryClass() ($jvmSliderMaxMb MB) sin riesgo de cierre. El motor Rust (Bedrock Nativo) corre fuera de Dalvik y puede usar hasta el 85% de tu RAM física ($rustSliderMaxMb MB).",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF475569)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                HorizontalDivider(color = Color(0xFFE2E8F0))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 Text(
                     "JVM Java / Híbrido — Xms $effectiveJvmXms MB · Xmx $effectiveJvmXmx MB (máx. estricto $jvmSliderMaxMb MB)",

@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.bedrockdroid.rs.model.ServerRuntimeState
+import com.bedrockdroid.rs.model.AndroidLauncherConfig
+import com.bedrockdroid.rs.model.EngineLane
+import com.bedrockdroid.rs.model.LauncherPrefs
 import com.bedrockdroid.rs.nativebridge.RustCoreBridge
 import com.bedrockdroid.rs.security.BiometricAuthManager
 import com.bedrockdroid.rs.security.SecureKeyStore
@@ -109,6 +112,9 @@ private fun parseTasks(raw: String): List<ScheduledTaskUi> = runCatching {
 fun PanelScreen(
     selectedTheme: MinecraftThemeKind = MinecraftThemeKind.OVERWORLD,
     onSelectTheme: (MinecraftThemeKind) -> Unit = {},
+    config: AndroidLauncherConfig = LauncherPrefs.defaultConfig(),
+    isRunning: Boolean = false,
+    onUpdateConfig: (AndroidLauncherConfig) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -121,6 +127,7 @@ fun PanelScreen(
     var cmdInput by remember { mutableStateOf("") }
     var cmdOutput by remember { mutableStateOf("") }
     var statusMsg by remember { mutableStateOf("") }
+    var statusIsError by remember { mutableStateOf(false) }
     var meshStatusRaw by remember { mutableStateOf("{}") }
     var meshInviteInput by remember { mutableStateOf("") }
     var revealedInvite by remember { mutableStateOf("") }
@@ -167,6 +174,42 @@ fun PanelScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Panel del Servidor", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+
+        // Selector de Carril / Modo del Servidor
+        Card(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Modo del Servidor (${config.activeLane.label})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EngineLane.entries.forEach { lane ->
+                        val active = config.activeLane == lane
+                        val label = when (lane) {
+                            EngineLane.BEDROCK -> "Bedrock"
+                            EngineLane.JAVA -> "Java"
+                            EngineLane.HYBRID -> "Híbrido"
+                        }
+                        val onClickLane = {
+                            if (isRunning && !active) {
+                                statusIsError = true
+                                statusMsg = "Detén el servidor primero para cambiar de modo."
+                            } else {
+                                statusIsError = false
+                                onUpdateConfig(config.copy(activeLane = lane))
+                                statusMsg = "Modo cambiado a $label"
+                            }
+                        }
+                        if (active) {
+                            Button(onClick = onClickLane, modifier = Modifier.weight(1f)) {
+                                Text(label, fontSize = 12.sp, maxLines = 1)
+                            }
+                        } else {
+                            OutlinedButton(onClick = onClickLane, modifier = Modifier.weight(1f)) {
+                                Text(label, fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Selector compacto de 5 temas Minecraft
         Card(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
@@ -391,28 +434,53 @@ fun PanelScreen(
                 if (meshPub.isNotEmpty()) {
                     Text("PubKey: ${meshPub.take(20)}...", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Color.Gray)
                 }
+                fun applyMeshResult(raw: String) {
+                    meshStatusRaw = raw
+                    val err = runCatching { JSONObject(raw).optString("error", "") }.getOrDefault("")
+                    if (err.isNotBlank()) {
+                        statusIsError = true
+                        statusMsg = "Mesh error: $err"
+                    } else {
+                        statusIsError = false
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
+                    val onOffClick = {
                         withStepUpAuth("Cambiar túnel Mesh a Local (Off)") {
                             scope.launch {
-                                meshStatusRaw = withContext(Dispatchers.IO) {
+                                val res = withContext(Dispatchers.IO) {
                                     RustCoreBridge.setMeshRoleJsonSafe("{\"role\":\"off\"}")
                                 }
+                                applyMeshResult(res)
                             }
                         }
-                    }) { Text("Local", fontSize = 12.sp) }
-                    Button(onClick = {
+                    }
+                    if (meshRole == "off") {
+                        Button(onClick = onOffClick) { Text("Local", fontSize = 12.sp) }
+                    } else {
+                        OutlinedButton(onClick = onOffClick) { Text("Local", fontSize = 12.sp) }
+                    }
+
+                    val onHostClick = {
                         withStepUpAuth("Activar Host Mesh cifrado") {
                             scope.launch {
-                                meshStatusRaw = withContext(Dispatchers.IO) {
+                                val res = withContext(Dispatchers.IO) {
                                     RustCoreBridge.setMeshRoleJsonSafe("{\"role\":\"host\",\"mesh_port\":19150,\"local_bedrock_port\":19132,\"local_java_port\":25565}")
                                 }
+                                applyMeshResult(res)
                             }
                         }
-                    }) { Text("Host Mesh", fontSize = 12.sp) }
-                    OutlinedButton(onClick = {
+                    }
+                    if (meshRole == "host") {
+                        Button(onClick = onHostClick) { Text("Host Mesh", fontSize = 12.sp) }
+                    } else {
+                        OutlinedButton(onClick = onHostClick) { Text("Host Mesh", fontSize = 12.sp) }
+                    }
+
+                    val onClientClick = {
                         val inv = meshInviteInput.trim()
                         if (inv.isEmpty()) {
+                            statusIsError = true
                             statusMsg = "Pega un MeshInvite Base64 primero."
                         } else {
                             withStepUpAuth("Conectar como Cliente Mesh") {
@@ -423,13 +491,19 @@ fun PanelScreen(
                                         put("local_java_port", 25565)
                                         put("invite_b64", inv)
                                     }.toString()
-                                    meshStatusRaw = withContext(Dispatchers.IO) {
+                                    val res = withContext(Dispatchers.IO) {
                                         RustCoreBridge.setMeshRoleJsonSafe(cfg)
                                     }
+                                    applyMeshResult(res)
                                 }
                             }
                         }
-                    }) { Text("Cliente Mesh", fontSize = 12.sp) }
+                    }
+                    if (meshRole == "client") {
+                        Button(onClick = onClientClick) { Text("Cliente Mesh", fontSize = 12.sp) }
+                    } else {
+                        OutlinedButton(onClick = onClientClick) { Text("Cliente Mesh", fontSize = 12.sp) }
+                    }
                 }
                 OutlinedTextField(
                     value = meshInviteInput,
@@ -544,43 +618,22 @@ fun PanelScreen(
         }
 
         if (statusMsg.isNotEmpty()) {
-            Text(statusMsg, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+            Text(
+                statusMsg,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = if (statusIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+            )
         }
     }
 }
 
 @Composable
 private fun MeshInviteQrCanvas(payload: String, modifier: Modifier = Modifier) {
-    val size = 29
-    val matrix = remember(payload) {
-        val grid = Array(size) { BooleanArray(size) }
-        fun drawFinder(ox: Int, oy: Int) {
-            for (y in 0 until 7) {
-                for (x in 0 until 7) {
-                    val border = x == 0 || x == 6 || y == 0 || y == 6
-                    val inner = x in 2..4 && y in 2..4
-                    grid[oy + y][ox + x] = border || inner
-                }
-            }
-        }
-        drawFinder(0, 0)
-        drawFinder(size - 7, 0)
-        drawFinder(0, size - 7)
-        val bytes = payload.toByteArray(Charsets.UTF_8)
-        var bitIdx = 0
-        for (y in 0 until size) {
-            for (x in 0 until size) {
-                val inFinder = (x < 8 && y < 8) || (x >= size - 8 && y < 8) || (x < 8 && y >= size - 8)
-                if (!inFinder && bytes.isNotEmpty()) {
-                    val b = bytes[(bitIdx / 8) % bytes.size].toInt() and 0xFF
-                    grid[y][x] = ((b shr (bitIdx % 8)) and 1) == 1
-                    bitIdx++
-                }
-            }
-        }
-        grid
-    }
+    val matrix = remember(payload) { QrCodeEncoder.encode(payload) }
+    val size = matrix.size
     androidx.compose.foundation.Canvas(modifier = modifier) {
+        drawRect(color = Color.White)
         val cell = this.size.minDimension / size.toFloat()
         for (y in 0 until size) {
             for (x in 0 until size) {

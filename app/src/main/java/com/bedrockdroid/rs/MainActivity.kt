@@ -12,8 +12,13 @@ import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
@@ -38,6 +43,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.bedrockdroid.rs.crash.CrashHandler
 import com.bedrockdroid.rs.engine.EngineLaunchPlanner
+import com.bedrockdroid.rs.model.EngineLane
 import com.bedrockdroid.rs.model.HardwareScanReport
 import com.bedrockdroid.rs.model.HardwareTierQuota
 import com.bedrockdroid.rs.model.LauncherPrefs
@@ -287,12 +293,32 @@ class MainActivity : FragmentActivity() {
                     Scaffold(
                         containerColor = MaterialTheme.colorScheme.background,
                         topBar = {
+                            val subScreenTitle = when (currentTab) {
+                                AppTab.LAB -> "Lab Experimental"
+                                AppTab.ENGINES -> "Motores (3 Carriles)"
+                                AppTab.SURVIVAL -> "24/7 y Red"
+                                AppTab.CRASH -> "Registro de Crash"
+                                else -> "BedrockDroid RS · ARM64"
+                            }
+                            val isSubScreen = currentTab in listOf(
+                                AppTab.LAB, AppTab.ENGINES, AppTab.SURVIVAL, AppTab.CRASH
+                            )
                             TopAppBar(
                                 title = {
                                     Text(
-                                        "BedrockDroid RS · ARM64",
+                                        subScreenTitle,
                                         fontWeight = FontWeight.Bold
                                     )
+                                },
+                                navigationIcon = {
+                                    if (isSubScreen) {
+                                        IconButton(onClick = { currentTab = AppTab.PANEL }) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = "Volver al Panel"
+                                            )
+                                        }
+                                    }
                                 },
                                 actions = {
                                     IconButton(onClick = { showUserHubSheet = true }) {
@@ -356,6 +382,9 @@ class MainActivity : FragmentActivity() {
                                     selectedTheme = k
                                     MinecraftThemePrefs.save(this@MainActivity, k)
                                 },
+                                config = config,
+                                isRunning = isRunning,
+                                onUpdateConfig = updateConfig,
                                 modifier = contentModifier
                             )
                             AppTab.WORLDS -> WorldsAdminScreen(
@@ -518,8 +547,16 @@ class MainActivity : FragmentActivity() {
                     }
 
                     if (showUserHubSheet) {
+                        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                        fun navigateFromSheet(tab: AppTab) {
+                            scope.launch { sheetState.hide() }.invokeOnCompletion {
+                                showUserHubSheet = false
+                                currentTab = tab
+                            }
+                        }
                         ModalBottomSheet(
-                            onDismissRequest = { showUserHubSheet = false }
+                            onDismissRequest = { showUserHubSheet = false },
+                            sheetState = sheetState
                         ) {
                             Column(
                                 modifier = Modifier
@@ -532,7 +569,7 @@ class MainActivity : FragmentActivity() {
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Surface(
-                                        modifier = Modifier.size(52.dp).clip(androidx.compose.foundation.shape.CircleShape),
+                                        modifier = Modifier.size(52.dp).clip(CircleShape),
                                         color = MaterialTheme.colorScheme.primaryContainer
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -557,6 +594,91 @@ class MainActivity : FragmentActivity() {
                                         )
                                     }
                                 }
+
+                                // Botón rápido Iniciar / Detener servidor
+                                Button(
+                                    onClick = {
+                                        runCatching {
+                                            if (isRunning) {
+                                                stopService(Intent(this@MainActivity, ServerForegroundService::class.java))
+                                            } else {
+                                                ContextCompat.startForegroundService(
+                                                    this@MainActivity,
+                                                    Intent(this@MainActivity, ServerForegroundService::class.java)
+                                                )
+                                            }
+                                        }.onFailure { t ->
+                                            CrashHandler.logCriticalThrowable(this@MainActivity, "UserHub.startOrStop", t)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isRunning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(if (isRunning) "Detener Servidor" else "Iniciar Servidor")
+                                }
+
+                                // Selector rápido de Modo / Carril
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    EngineLane.entries.forEach { lane ->
+                                        val active = config.activeLane == lane
+                                        val label = when (lane) {
+                                            EngineLane.BEDROCK -> "Bedrock"
+                                            EngineLane.JAVA -> "Java"
+                                            EngineLane.HYBRID -> "Híbrido"
+                                        }
+                                        if (active) {
+                                            Button(
+                                                onClick = { updateConfig(config.copy(activeLane = lane)) },
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text(label, fontSize = 12.sp, maxLines = 1) }
+                                        } else {
+                                            OutlinedButton(
+                                                enabled = !isRunning,
+                                                onClick = { updateConfig(config.copy(activeLane = lane)) },
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text(label, fontSize = 12.sp, maxLines = 1) }
+                                        }
+                                    }
+                                }
+
+                                // Selector rápido de Tema (5 círculos)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Tema: ${selectedTheme.label}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        MinecraftThemeKind.entries.forEach { kind ->
+                                            val isSel = kind == selectedTheme
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(24.dp)
+                                                    .clip(CircleShape)
+                                                    .background(kind.accent)
+                                                    .border(
+                                                        width = if (isSel) 2.dp else 1.dp,
+                                                        color = if (isSel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                                                        shape = CircleShape
+                                                    )
+                                                    .clickable {
+                                                        selectedTheme = kind
+                                                        MinecraftThemePrefs.save(this@MainActivity, kind)
+                                                    }
+                                            )
+                                        }
+                                    }
+                                }
+
                                 HorizontalDivider()
                                 Text(
                                     text = "Herramientas y Diagnóstico",
@@ -569,10 +691,7 @@ class MainActivity : FragmentActivity() {
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     OutlinedButton(
-                                        onClick = {
-                                            currentTab = AppTab.LAB
-                                            showUserHubSheet = false
-                                        },
+                                        onClick = { navigateFromSheet(AppTab.LAB) },
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(Icons.Default.Science, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -580,10 +699,7 @@ class MainActivity : FragmentActivity() {
                                         Text("Lab")
                                     }
                                     OutlinedButton(
-                                        onClick = {
-                                            currentTab = AppTab.ENGINES
-                                            showUserHubSheet = false
-                                        },
+                                        onClick = { navigateFromSheet(AppTab.ENGINES) },
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -596,10 +712,7 @@ class MainActivity : FragmentActivity() {
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     OutlinedButton(
-                                        onClick = {
-                                            currentTab = AppTab.SURVIVAL
-                                            showUserHubSheet = false
-                                        },
+                                        onClick = { navigateFromSheet(AppTab.SURVIVAL) },
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -609,8 +722,7 @@ class MainActivity : FragmentActivity() {
                                     OutlinedButton(
                                         onClick = {
                                             runCatching { CrashHandler.refreshState(this@MainActivity) }
-                                            currentTab = AppTab.CRASH
-                                            showUserHubSheet = false
+                                            navigateFromSheet(AppTab.CRASH)
                                         },
                                         modifier = Modifier.weight(1f)
                                     ) {

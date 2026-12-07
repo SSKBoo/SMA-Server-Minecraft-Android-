@@ -103,11 +103,12 @@ fun CrashScreen(
     ) {
         Card(
             colors = CardDefaults.cardColors(
-                containerColor = if (hasPendingCrash) Color(0xFFFEF2F2) else if (protectionEnabled) Color(0xFFFFFBEB) else Color.White
+                containerColor = if (hasPendingCrash) Color(0xFF3B1219) else if (protectionEnabled) Color(0xFF3B2A09) else MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
             ),
             border = androidx.compose.foundation.BorderStroke(
                 1.dp,
-                if (hasPendingCrash) Color(0xFFFCA5A5) else if (protectionEnabled) Color(0xFFFCD34D) else Color(0xFFE2E8F0)
+                if (hasPendingCrash) Color(0xFFEF4444) else if (protectionEnabled) Color(0xFFF59E0B) else MaterialTheme.colorScheme.outline
             )
         ) {
             Column(
@@ -123,7 +124,7 @@ fun CrashScreen(
                     Icon(
                         imageVector = Icons.Default.Warning,
                         contentDescription = null,
-                        tint = if (hasPendingCrash) Color(0xFFDC2626) else if (protectionEnabled) Color(0xFFD97706) else Color(0xFF64748B)
+                        tint = if (hasPendingCrash) Color(0xFFF87171) else if (protectionEnabled) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
                         text = when {
@@ -133,7 +134,7 @@ fun CrashScreen(
                         },
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        color = if (hasPendingCrash) Color(0xFF991B1B) else Color(0xFF0F172A)
+                        color = if (hasPendingCrash) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurface
                     )
                 }
                 Text(
@@ -143,7 +144,7 @@ fun CrashScreen(
                         "Desactivada para no guardar todo siempre en disco. Pulsa el botón solo cuando quieras hacer pruebas."
                     },
                     fontSize = 11.sp,
-                    color = Color(0xFF475569)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 Button(

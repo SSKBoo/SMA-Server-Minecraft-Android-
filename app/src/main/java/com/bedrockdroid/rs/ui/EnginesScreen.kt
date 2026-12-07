@@ -50,12 +50,15 @@ fun EnginesScreen(
         Text(
             text = "Bedrock y Java se almacenan por separado. El perfil Híbrido se crea aparte sin alterar las bases.",
             style = MaterialTheme.typography.bodySmall,
-            color = Color(0xFF475569)
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         // Carril 1: Bedrock Nativo
         ElevatedCard(
-            colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -65,8 +68,14 @@ fun EnginesScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("1. Bedrock Nativo (RakNet)", fontWeight = FontWeight.Bold)
-                    TextButton(onClick = { onUpdateConfig(config.copy(activeLane = EngineLane.BEDROCK)) }) {
-                        Text(if (config.activeLane == EngineLane.BEDROCK) "Activo" else "Seleccionar")
+                    if (config.activeLane == EngineLane.BEDROCK) {
+                        Button(onClick = { onUpdateConfig(config.copy(activeLane = EngineLane.BEDROCK)) }) {
+                            Text("Activo")
+                        }
+                    } else {
+                        OutlinedButton(onClick = { onUpdateConfig(config.copy(activeLane = EngineLane.BEDROCK)) }) {
+                            Text("Seleccionar")
+                        }
                     }
                 }
                 Text(
@@ -88,7 +97,10 @@ fun EnginesScreen(
 
         // Carril 2: Java Edition
         ElevatedCard(
-            colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -98,8 +110,14 @@ fun EnginesScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("2. Java Edition ARM64", fontWeight = FontWeight.Bold)
-                    TextButton(onClick = { onUpdateConfig(config.copy(activeLane = EngineLane.JAVA)) }) {
-                        Text(if (config.activeLane == EngineLane.JAVA) "Activo" else "Seleccionar")
+                    if (config.activeLane == EngineLane.JAVA) {
+                        Button(onClick = { onUpdateConfig(config.copy(activeLane = EngineLane.JAVA)) }) {
+                            Text("Activo")
+                        }
+                    } else {
+                        OutlinedButton(onClick = { onUpdateConfig(config.copy(activeLane = EngineLane.JAVA)) }) {
+                            Text("Seleccionar")
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -140,14 +158,17 @@ fun EnginesScreen(
                     Text("Verificar endpoint HTTPS oficial")
                 }
                 apiCheckStatus?.let {
-                    Text(it, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF047857))
+                    Text(it, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
 
         // Carril 3: Híbrido (Copia aparte)
         ElevatedCard(
-            colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ),
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -161,8 +182,14 @@ fun EnginesScreen(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { onUpdateConfig(config.copy(activeLane = EngineLane.HYBRID)) }) {
-                        Text(if (config.activeLane == EngineLane.HYBRID) "Activo" else "Seleccionar")
+                    if (config.activeLane == EngineLane.HYBRID) {
+                        Button(onClick = { onUpdateConfig(config.copy(activeLane = EngineLane.HYBRID)) }) {
+                            Text("Activo")
+                        }
+                    } else {
+                        OutlinedButton(onClick = { onUpdateConfig(config.copy(activeLane = EngineLane.HYBRID)) }) {
+                            Text("Seleccionar")
+                        }
                     }
                 }
                 Text(
@@ -204,7 +231,7 @@ fun EnginesScreen(
                     Text("Generar / Actualizar Carril Híbrido Aparte")
                 }
                 hybridNotice?.let {
-                    Text(it, fontSize = 12.sp, color = Color(0xFF047857), fontWeight = FontWeight.Medium)
+                    Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
                 }
             }
         }

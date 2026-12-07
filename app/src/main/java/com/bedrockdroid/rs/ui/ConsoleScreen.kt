@@ -120,7 +120,10 @@ fun StatusCard(
 
     ElevatedCard(
         modifier = modifier,
-        colors = CardDefaults.elevatedCardColors(containerColor = Color.White),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
         shape = RoundedCornerShape(14.dp)
     ) {
         Column(
@@ -147,7 +150,7 @@ fun StatusCard(
                             "DETENIDO · ${config.activeLane.label}"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isServerRunning) Color(0xFF047857) else Color(0xFF64748B),
+                        color = if (isServerRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -353,7 +356,7 @@ fun StatusCard(
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF0F172A)
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Icon(
                         imageVector = Icons.Default.Info,
@@ -391,7 +394,7 @@ fun StatusCard(
                             text = "Escaneando SoC...",
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = Color(0xFF475569)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -409,9 +412,9 @@ fun StatusCard(
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
                         color = when (netSnapshot.networkState) {
-                            NetworkStateKind.UPNP_OK -> Color(0xFF047857)
-                            NetworkStateKind.CGNAT -> Color(0xFFD97706)
-                            NetworkStateKind.LOCAL_ONLY -> if (netSnapshot.lanIp != "127.0.0.1") Color(0xFF047857) else Color(0xFF0F172A)
+                            NetworkStateKind.UPNP_OK -> MaterialTheme.colorScheme.primary
+                            NetworkStateKind.CGNAT -> Color(0xFFF59E0B)
+                            NetworkStateKind.LOCAL_ONLY -> if (netSnapshot.lanIp != "127.0.0.1") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -432,7 +435,7 @@ fun StatusCard(
                             text = "Escaneando red...",
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = Color(0xFF475569)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
