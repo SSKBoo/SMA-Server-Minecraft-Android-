@@ -2,9 +2,10 @@
 
 Servidor y cliente Mesh de Minecraft Bedrock nativo para Android `arm64-v8a` (Rust + Kotlin/Compose), con transporte NetherNet (protocolo `2225`, cliente `1.26.60` / `26.60+`) y puente cifrado Noise `IKpsk2`.
 
-## Estado actual (Fases 1–6 completas)
+## Estado actual (Fases 1–9 + Ola 49)
 
 - **Android API 36 & 16 KB**: `targetSdk = 36`, Predictive Back (`enableOnBackInvokedCallback`), binarios ELF `arm64-v8a` alineados a `0x4000` (16 KB) y `useLegacyPackaging = false`.
+- **Dos flavors con `.so` propio**: `server` (server-full, ~9.5 MB de APK) y `client` Mesh slim (`mesh-client-only`, ~2.6 MB de APK, `.so` ~1.2 MB).
 - **Dos flavors (`server` y `client`)**:
   - `server` (`com.bedrockdroid.rs`): servidor Bedrock nativo con foreground service `specialUse`, exportación/respaldo de mundo y consola admin.
   - `client` (`com.bedrockdroid.rs.client`): cliente Mesh (`MeshClientActivity` / `MeshClientService`) con validación de deep-links `bedrockdroid://mesh?invite=...` y QR.

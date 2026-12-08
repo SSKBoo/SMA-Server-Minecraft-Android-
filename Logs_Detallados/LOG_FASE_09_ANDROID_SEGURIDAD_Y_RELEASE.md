@@ -374,3 +374,7 @@ Drive (supersede los hashes de 8.5):
 |---|---|
 | `BedrockDroid-Server-v0.21.1.apk` | `ED49F7B4986420207346E137C868C1B71D6DE66B7F28F10C6D2D258466019717` |
 | `BedrockDroid-MeshClient-v0.21.1.apk` | `814D317D92B8FA43853D50DD5010EAB43A21150FE5AC6E7D93AE7AF0B6C00F34` |
+
+> **Ola 49 (posterior)**: estos tamanos/hashes son historicos. Los vigentes
+> (server 9.60 MiB / client 2.54 MiB, `.so` por flavor) estan en
+> `Logs_Detallados/LOG_OLA49_SLIM_CLIENT.md`.

@@ -100,6 +100,7 @@ jobs:
       - name: Compilar .so servidor (server-full)
         working-directory: rust-core
         run: |
+          rm -rf ../app/src/server/jniLibs ../app/src/client/jniLibs
           mkdir -p ../app/src/server/jniLibs ../app/src/client/jniLibs
           cargo ndk -t arm64-v8a -o ../app/src/server/jniLibs build --release --locked
           ls -lh ../app/src/server/jniLibs/arm64-v8a/*.so

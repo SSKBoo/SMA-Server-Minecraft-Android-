@@ -205,8 +205,12 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_regi
     _crash_log_path: JString,
     _listener: JObject,
 ) {
-    init_client_logging();
-    log::info!("[RustJNI] registerCrashCallback (mesh-client-only): sin captura nativa de panics");
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        init_client_logging();
+        log::info!(
+            "[RustJNI] registerCrashCallback (mesh-client-only): sin captura nativa de panics"
+        );
+    }));
 }
 
 #[cfg(feature = "server-full")]
@@ -283,7 +287,9 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setC
     _class: JClass,
     _enabled: jboolean,
 ) {
-    init_client_logging();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        init_client_logging();
+    }));
 }
 
 #[cfg(feature = "server-full")]
@@ -676,8 +682,10 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_unre
     _env: JNIEnv,
     _class: JClass,
 ) {
-    init_client_logging();
-    log::info!("[RustJNI] unregisterCallbacks (mesh-client-only): no-op");
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        init_client_logging();
+        log::info!("[RustJNI] unregisterCallbacks (mesh-client-only): no-op");
+    }));
 }
 
 #[cfg(feature = "server-full")]
@@ -1058,7 +1066,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setM
         let cfg = get_jstring_safe(&mut env, &config_json).unwrap_or_default();
         match mesh_tunnel::set_mesh_role_json(&cfg) {
             Ok(snap) => serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string()),
-            Err(e) => format!("{{\"error\":{:?}}}", e),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
         }
     }))
     .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());

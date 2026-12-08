@@ -24,6 +24,16 @@ name = "dev_server"
 path = "src/bin/dev_server.rs"
 required-features = ["server-full"]
 
+[[example]]
+name = "bedrock_ref"
+path = "examples/bedrock_ref.rs"
+required-features = ["server-full"]
+
+[[test]]
+name = "multi_bot_village_house_e2e"
+path = "tests/multi_bot_village_house_e2e.rs"
+required-features = ["server-full"]
+
 [features]
 # Por defecto: servidor completo (comportamiento historico).
 default = ["server-full"]
@@ -43,8 +53,6 @@ transport-nethernet = []
 # Todo el servidor (modulos runtime/world/storage y crates pesados).
 server-full = [
     "protocol-core",
-    "auth-xbl",
-    "world-level",
     "transport-nethernet",
     "embedded-registries",
     "dep:acacia-nethernet",
@@ -60,7 +68,9 @@ server-full = [
     "dep:flate2",
     "dep:backtrace",
 ]
-full-server = ["server-full"]
+# Perfil historico completo (incluye auth XBL/LevelDB de bedrock-rs; el servidor
+# propio no los usa: auth_online.rs y leveldb_store.rs son implementaciones nativas).
+full-server = ["server-full", "auth-xbl", "world-level"]
 
 [dependencies]
 # Protocolo y tipos core de Minecraft Bedrock (rev fijado para reproducibilidad CI)
