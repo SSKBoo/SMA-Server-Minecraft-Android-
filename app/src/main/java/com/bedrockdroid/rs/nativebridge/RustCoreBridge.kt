@@ -78,6 +78,15 @@ object RustCoreBridge {
         }
     }
 
+    fun getLastBlueprintParseWarningSafe(): String {
+        if (!nativeLoaded) return ""
+        return try {
+            getLastBlueprintParseWarning()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
     fun initRuntimeSafe(
         engineDir: String,
         serverName: String,
@@ -610,6 +619,9 @@ object RustCoreBridge {
 
     @JvmStatic
     external fun pollConnectedPlayerStatus(): String
+
+    @JvmStatic
+    external fun getLastBlueprintParseWarning(): String
 
     @JvmStatic
     external fun initRuntime(

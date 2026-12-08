@@ -145,6 +145,10 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            // B-07: arrancar ya desbloqueado si no hay bloqueo configurado (evita el parpadeo
+            // de "BedrockDroid protegido" durante un frame).
+            appUnlockedState.value = !BiometricAuthManager.isAuthRequired(this)
+
             setContent {
                 var selectedTheme by remember {
                     mutableStateOf(MinecraftThemePrefs.load(this@MainActivity))
@@ -159,19 +163,32 @@ class MainActivity : FragmentActivity() {
                 BedrockDroidTheme(themeKind = selectedTheme, oledMode = oledMode) {
                     var unlocked by appUnlockedState
                     var lockMessage by remember { mutableStateOf("") }
+                    var meshKeyLoaded by remember { mutableStateOf(false) }
+                    var keyLoadFailed by remember { mutableStateOf(false) }
                     val onAuthSuccess: () -> Unit = {
-                        try {
-                            val meshSecret = SecureKeyStore.loadOrCreateSecretKey(this@MainActivity)
-                            RustCoreBridge.setMeshSecretKeySafe(meshSecret)
-                            unlocked = true
-                            lockMessage = ""
-                        } catch (t: Throwable) {
-                            unlocked = false
-                            lockMessage = "Error cargando llave segura: ${t.message ?: t.javaClass.simpleName}"
+                        unlocked = true
+                        lockMessage = ""
+                        keyLoadFailed = false
+                    }
+                    // B-07: con unlocked inicial en true (sin bloqueo o Debug) el exito de auth
+                    // ya no se dispara; la llave Mesh se carga una sola vez aqui.
+                    LaunchedEffect(unlocked) {
+                        if (unlocked && !meshKeyLoaded) {
+                            try {
+                                val meshSecret = SecureKeyStore.loadOrCreateSecretKey(this@MainActivity)
+                                RustCoreBridge.setMeshSecretKeySafe(meshSecret)
+                                meshKeyLoaded = true
+                                lockMessage = ""
+                            } catch (t: Throwable) {
+                                keyLoadFailed = true
+                                unlocked = false
+                                lockMessage =
+                                    "Error cargando llave segura: ${t.message ?: t.javaClass.simpleName}"
+                            }
                         }
                     }
-                    LaunchedEffect(unlocked) {
-                        if (!unlocked) {
+                    LaunchedEffect(unlocked, keyLoadFailed) {
+                        if (!unlocked && !keyLoadFailed) {
                             BiometricAuthManager.requireAuth(
                                 activity = this@MainActivity,
                                 title = "BedrockDroid bloqueado",
@@ -809,14 +826,18 @@ class MainActivity : FragmentActivity() {
                     if (showChangelogDialog) {
                         AlertDialog(
                             onDismissRequest = { showChangelogDialog = false },
-                            title = { Text("Novedades (Fase 2 · v0.21.1)", fontWeight = FontWeight.Bold) },
+                            title = { Text("Novedades (Fases 7-9 · v0.21.1)", fontWeight = FontWeight.Bold) },
                             text = {
                                 Text(
-                                    text = "• Paquetes .bdpack v1 con verificación SHA-256 e importación en 1 toque.\n" +
-                                        "• Control Iniciar/Detener directo en el Panel + puerto real en Jugar (incl. 19134 Cliente Mesh).\n" +
-                                        "• Consola optimizada con LazyColumn y nuevos comandos (/gamemode, /weather, /op, /kick, /reload, /seed, /tp).\n" +
-                                        "• Editor real de server.properties, Redstone 26.60 y Modo OLED Negro Puro + barra de navegación configurable.\n" +
-                                        "• Recarga de mundos en RAM sin reiniciar el proceso (GAP-04).",
+                                    text = "• .bdworld.json v2: presets reales (overworld, superflat, amplified, single_biome, void_skyblock), capas NBTX y congelamiento por mundo.\n" +
+                                        "• Validación de bloques en blueprints: un typo cae a stone con aviso, nunca a un bloque inválido.\n" +
+                                        "• Aviso visible si el JSON de un mundo está corrupto, con recarga al corregirlo.\n" +
+                                        "• Endurecimiento anti-DoS: topes de capas, menas, biomas y límites de altura en Overworld/Nether/End.\n" +
+                                        "• Spawn seguro dinámico: Superflat aparece a la altura real del terreno (sin caída mortal).\n" +
+                                        "• Océanos y ríos reales bajo sea_level también en Amplified.\n" +
+                                        "• Seguridad: bloqueo biométrico opcional (bypass solo en Debug) y confirmación explícita en acciones destructivas.\n" +
+                                        "• .bdpack: extracción atómica de blueprints y rollback si el paquete falla.\n" +
+                                        "• Cliente Mesh: puerto seguro cerca del límite 65535 y notificaciones en Android 13+.",
                                     fontSize = 13.sp
                                 )
                             },

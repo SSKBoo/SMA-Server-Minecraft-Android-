@@ -276,6 +276,27 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_poll
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getLastBlueprintParseWarning(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let warning = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        storage::last_blueprint_parse_warning,
+    )) {
+        Ok(res) => res.unwrap_or_default(),
+        Err(payload) => {
+            let msg = format!(
+                "[Rust Panic] JNI getLastBlueprintParseWarning: {}",
+                runtime::panic_payload_to_string(payload)
+            );
+            runtime::report_rust_crash(&msg);
+            String::new()
+        }
+    };
+    into_jstring_or_null(&env, warning)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_initRuntime(
     mut env: JNIEnv,
     _class: JClass,

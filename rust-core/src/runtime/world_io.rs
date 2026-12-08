@@ -320,8 +320,102 @@ pub fn end_store() -> &'static Mutex<crate::world::ChunkStore> {
     END_STORE.get_or_init(|| Mutex::new(build_end_store()))
 }
 
+/// D-01: superficie real de `(0,0)` para un blueprint dado (sin generar chunks).
+pub(crate) fn surface_y_for_blueprint(
+    bp: Option<&crate::packs::WorldBlueprint>,
+    seed: Option<i64>,
+) -> i32 {
+    build_overworld_store_with_blueprint(bp, seed).spawn_surface_y(0, 0)
+}
+
+/// D-01: altura de pies del spawn del mundo activo (`LevelDat.spawn_y`).
+pub(crate) fn current_world_spawn_y() -> i32 {
+    let world_base = current_world_base();
+    if world_base.trim().is_empty() {
+        return 64;
+    }
+    let wid = active_world_id_for_runtime();
+    let wdir = crate::storage::world_dir(&world_base, &wid);
+    if let Some(dat) = crate::storage::load_level_dat(&wdir) {
+        return dat.spawn_y;
+    }
+    let bp = frozen_blueprint_for_world(&wdir);
+    build_overworld_store_with_blueprint(bp.as_ref(), None).spawn_surface_y(0, 0) + 1
+}
+
+/// D-03: blueprint equivalente al generador plano historico (stone -64..62, dirt en 63).
+fn legacy_flat_blueprint() -> crate::packs::WorldBlueprint {
+    let mut layers = vec!["minecraft:stone".to_string(); 127];
+    layers.push("minecraft:dirt".to_string());
+    crate::packs::WorldBlueprint {
+        id: "legacy_flat".to_string(),
+        name: "Legacy Flat (auto)".to_string(),
+        terrain: crate::packs::TerrainBlueprint {
+            preset: crate::packs::WorldPreset::Superflat,
+            sea_level: 0,
+            base_height: 4,
+            height_scale: 0.0,
+            caves_enabled: false,
+            aquifers_enabled: false,
+            tree_chance: 0.0,
+            bedrock_floor_y: -64,
+            flat_layers: Some(layers),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// D-03: congela el blueprint por defecto de un mundo creado antes del freeze.
+/// Si el archivo existe (aunque sea inválido) no se sobrescribe: solo se reporta.
+pub(crate) fn frozen_blueprint_for_world(
+    world_dir: &std::path::Path,
+) -> Option<crate::packs::WorldBlueprint> {
+    let path = world_dir.join(crate::storage::WORLD_BLUEPRINT_FILENAME);
+    if path.exists() {
+        return crate::storage::load_world_blueprint(world_dir);
+    }
+    if !world_dir.is_dir() {
+        return None;
+    }
+    // Los mundos legacy no guardaban su generador; se usa el global como aproximacion.
+    let generator = server_config()
+        .lock()
+        .map(|c| c.generator.clone())
+        .unwrap_or_default();
+    let mut bp = if generator == "flat" {
+        legacy_flat_blueprint()
+    } else {
+        crate::packs::WorldBlueprint::default()
+    };
+    if let Some(dat) = crate::storage::load_level_dat(world_dir) {
+        bp.seed = Some(dat.random_seed);
+    }
+    match crate::storage::save_world_blueprint(world_dir, &bp) {
+        Ok(()) => {
+            log::info!(
+                "[WorldBlueprint] Mundo previo sin freeze: congelado blueprint por defecto '{}' (preset={:?}) en {}",
+                bp.id,
+                bp.terrain.preset,
+                path.display()
+            );
+            Some(bp)
+        }
+        Err(err) => {
+            log::warn!(
+                "[WorldBlueprint] No se pudo congelar blueprint por defecto en {}: {}",
+                path.display(),
+                err
+            );
+            None
+        }
+    }
+}
+
 /// Reconstruye los stores de Overworld/Nether/End en RAM sin reiniciar el proceso (GAP-04).
 pub fn reload_world_stores(world_base: &str) {
+    // B-02: un warning viejo no debe sobrevivir a una recarga del mundo.
+    crate::storage::clear_blueprint_parse_warning();
     let (frozen_bp, world_seed, active_id) = if !world_base.trim().is_empty() {
         let fallback = server_config()
             .lock()
@@ -329,7 +423,7 @@ pub fn reload_world_stores(world_base: &str) {
             .unwrap_or_else(|_| "BedrockDroid".to_string());
         let wid = crate::storage::active_world_id(world_base, &fallback);
         let wdir = crate::storage::world_dir(world_base, &wid);
-        let bp = crate::storage::load_world_blueprint(&wdir);
+        let bp = frozen_blueprint_for_world(&wdir);
         let seed = crate::storage::load_level_dat(&wdir).map(|d| d.random_seed);
         (bp, seed, Some(wid))
     } else {
@@ -1299,4 +1393,93 @@ pub fn purge_voice_consent(player_id: &str) -> bool {
         return false;
     };
     lab.consent.revoke_and_purge(&dir, player_id.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_base(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bdr_world_io_{}_{}",
+            label,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(1)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    #[test]
+    fn previous_world_without_blueprint_freezes_default_and_ignores_global() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let base = temp_base("freeze_prev");
+        let wdir = base.join("MundoViejo");
+        std::fs::create_dir_all(&wdir).expect("world dir");
+        let dat = crate::storage::LevelDat {
+            random_seed: 4242,
+            ..Default::default()
+        };
+        crate::storage::save_level_dat(&wdir, &dat).expect("level.dat");
+        assert!(!wdir.join(crate::storage::WORLD_BLUEPRINT_FILENAME).exists());
+
+        let first = frozen_blueprint_for_world(&wdir).expect("debe congelar default");
+        assert!(wdir
+            .join(crate::storage::WORLD_BLUEPRINT_FILENAME)
+            .is_file());
+        assert_eq!(first.seed, Some(4242));
+        assert_eq!(first.terrain.preset, crate::packs::WorldPreset::Overworld);
+
+        // El blueprint global cambia: el mundo ya congelado no debe cambiar.
+        let mut global = crate::packs::WorldBlueprint::default();
+        global.terrain.preset = crate::packs::WorldPreset::Amplified;
+        crate::packs::set_active_world_blueprint(Some(global));
+
+        let second = frozen_blueprint_for_world(&wdir).expect("congelado");
+        assert_eq!(second.terrain.preset, crate::packs::WorldPreset::Overworld);
+        assert_eq!(second.seed, Some(4242));
+
+        crate::packs::set_active_world_blueprint(None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn legacy_flat_world_freezes_flat_blueprint_instead_of_overworld() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let base = temp_base("legacy_flat");
+        let wdir = base.join("ViejoPlano");
+        std::fs::create_dir_all(&wdir).expect("world dir");
+
+        let previous_generator = server_config()
+            .lock()
+            .map(|c| c.generator.clone())
+            .unwrap_or_default();
+        if let Ok(mut cfg) = server_config().lock() {
+            cfg.generator = "flat".to_string();
+        }
+
+        let bp = frozen_blueprint_for_world(&wdir).expect("debe congelar flat");
+        assert_eq!(bp.terrain.preset, crate::packs::WorldPreset::Superflat);
+        assert_eq!(bp.id, "legacy_flat");
+        let store = build_overworld_store_with_blueprint(Some(&bp), None);
+        assert_eq!(
+            store.spawn_surface_y(0, 0),
+            63,
+            "el flat legacy debe conservar superficie y=63"
+        );
+
+        if let Ok(mut cfg) = server_config().lock() {
+            cfg.generator = previous_generator;
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

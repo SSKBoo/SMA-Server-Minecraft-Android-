@@ -439,11 +439,21 @@ pub fn pump_pending_chunks_batch(
 ) -> usize {
     #[cfg(feature = "protocol-core")]
     {
+        let (has_overrides, spawn_surface_y, uses_blueprint) = world_store()
+            .lock()
+            .map(|s| {
+                (
+                    !s.overrides_map().is_empty(),
+                    s.spawn_surface_y(0, 0),
+                    s.uses_blueprint(),
+                )
+            })
+            .unwrap_or((false, 63, false));
+        let custom_spawn_surface = spawn_surface_y != 63;
         let (use_dynamic_chunks, template) = (
-            world_store()
-                .lock()
-                .map(|s| !s.overrides_map().is_empty())
-                .unwrap_or(false)
+            has_overrides
+                || uses_blueprint
+                || custom_spawn_surface
                 || server_config()
                     .lock()
                     .map(|c| c.generator == "overworld")
@@ -502,12 +512,14 @@ pub fn pump_pending_chunks_batch(
                 progress.chunks_sent_count = progress.chunks_sent_count.saturating_add(1);
                 if progress.chunks_sent_count == 1 {
                     log::info!(
-                        "[Bedrock World] Chunk spawn ({},{}) enviado primero a {}: payload={} bytes, packet={} bytes, subchunks=9, suelo stone/grass y=63, aire y>=64, biome_id={} Plains, crc32=0x{:08x}, fnv1a=0x{:08x}, is_client_biome_update=false (restantes={})",
+                        "[Bedrock World] Chunk spawn ({},{}) enviado primero a {}: payload={} bytes, packet={} bytes, subchunks=9, superficie y={} (dinamico={}), biome_id={} Plains, crc32=0x{:08x}, fnv1a=0x{:08x}, is_client_biome_update=false (restantes={})",
                         cx,
                         cz,
                         peer_addr,
                         payload_size,
                         first_packet_size,
+                        spawn_surface_y,
+                        use_dynamic_chunks,
                         DEFAULT_SPAWN_BIOME_ID,
                         payload_crc32,
                         payload_fnv1a,
@@ -561,8 +573,30 @@ pub fn send_spawn_chunks(
 
     let clamped_radius = send_chunk_radius_updated(conn, session, progress, peer_addr, now, radius);
 
+    let (has_overrides, spawn_surface_y, uses_blueprint) = world_store()
+        .lock()
+        .map(|s| {
+            (
+                !s.overrides_map().is_empty(),
+                s.spawn_surface_y(0, 0),
+                s.uses_blueprint(),
+            )
+        })
+        .unwrap_or((false, 63, false));
+    let use_dynamic_chunks = has_overrides
+        || uses_blueprint
+        || spawn_surface_y != 63
+        || server_config()
+            .lock()
+            .map(|c| c.generator == "overworld")
+            .unwrap_or(false);
+
     if let Ok(pub_pkt) = encode_bedrock_v2225_packet(&NetworkChunkPublisherUpdatePacket::<V2225> {
-        new_view_position: BlockPos { x: 0, y: 64, z: 0 },
+        new_view_position: BlockPos {
+            x: 0,
+            y: spawn_surface_y + 1,
+            z: 0,
+        },
         new_view_radius: (clamped_radius as u32) * 16,
         server_built_chunks: Vec::new(),
     }) {
@@ -572,7 +606,33 @@ pub fn send_spawn_chunks(
     let template = cached_spawn_chunk_payload();
     let mut sent_count = 0usize;
     for (cx, cz) in build_spawn_chunk_ring_coords() {
-        if let Ok(chunk_bytes) = build_v2225_level_chunk_packet_bytes(cx, cz, template.clone()) {
+        let payload = if use_dynamic_chunks {
+            ensure_chunk_structures_generated(progress.dimension, cx, cz);
+            let built = store_for_dimension(progress.dimension)
+                .lock()
+                .ok()
+                .map(|s| s.snapshot_chunk_build(cx, cz))
+                .map(|s| {
+                    s.build_chunk_payload_for_dim(
+                        DEFAULT_SPAWN_BIOME_ID,
+                        progress.dimension.as_i32(),
+                    )
+                })
+                .unwrap_or_else(|| template.clone());
+            if let Ok(mut cache) = chunk_payload_cache().lock() {
+                cache.insert(
+                    progress.dimension.as_i32(),
+                    cx,
+                    cz,
+                    crate::world::ChunkCacheFormat::Bedrock,
+                    built.clone(),
+                );
+            }
+            built
+        } else {
+            template.clone()
+        };
+        if let Ok(chunk_bytes) = build_v2225_level_chunk_packet_bytes(cx, cz, payload) {
             send_session_batch(conn, session, progress, &[chunk_bytes], now);
             sent_count += 1;
         }
@@ -778,6 +838,8 @@ pub fn send_world_start_and_spawn(
     // Los LevelChunk y PlayStatus::PlayerSpawn NO se envían en ráfaga aquí; esperan RequestChunkRadius (0x45) y se dosifican en rtc_tick.
     send_resource_packs_sequence(conn, session, progress, peer_addr, now);
 
+    let world_spawn_y = crate::runtime::world_io::current_world_spawn_y();
+
     #[cfg(feature = "protocol-core")]
     {
         use bedrock::protocol::v662::packets::SetTimePacket;
@@ -795,8 +857,9 @@ pub fn send_world_start_and_spawn(
                     send_session_batch(conn, session, progress, &[start_bytes], now);
                     progress.has_sent_start_game = true;
                     log::info!(
-                        "[Bedrock Session] StartGamePacket enviado a {} (spawn=0,65.62,0, dim=0 Overworld)",
-                        peer_addr
+                        "[Bedrock Session] StartGamePacket enviado a {} (spawn=0,{:.2},0, dim=0 Overworld)",
+                        peer_addr,
+                        world_spawn_y as f32 + crate::physics::PLAYER_EYE_HEIGHT
                     );
                     // Nota de protocolo Bedrock: NO enviar ChangeDimensionPacket(dim=0) en el spawn inicial,
                     // ya que StartGamePacket sitúa al jugador en dim=0 y re-enviar dim=0 deja la pantalla de carga infinita.
@@ -811,7 +874,12 @@ pub fn send_world_start_and_spawn(
 
             if !progress.has_sent_world_registries {
                 let item_bytes = build_v2225_item_component_registry_bytes();
-                let spawn_pos_bytes = build_v2225_set_spawn_position_packet_bytes(0, 64, 0, 0);
+                let spawn_pos_bytes = build_v2225_set_spawn_position_packet_bytes(
+                    0,
+                    (world_spawn_y - 1) as u32,
+                    0,
+                    0,
+                );
                 let difficulty_bytes = build_v2225_set_difficulty_packet_bytes(2);
                 let commands_bytes = build_v2225_set_commands_enabled_bytes(true);
                 let adventure_bytes = build_v2225_update_adventure_settings_bytes();
@@ -2816,10 +2884,11 @@ pub fn handle_bedrock_session_data(
                     progress.last_packet_name = "Respawn".to_string();
                     if let Some((_pos, state, _rid)) = parse_respawn_packet(&pkt.body) {
                         if state == crate::survival::RESPAWN_STATE_SEARCHING {
+                            let feet = crate::runtime::world_io::current_world_spawn_y();
                             publish_to(
                                 BroadcastTarget::Only(peer_addr),
                                 build_v2225_respawn_bytes(
-                                    (0.0, SPAWN_EYE_Y, 0.0),
+                                    (0.0, feet as f32 + crate::physics::PLAYER_EYE_HEIGHT, 0.0),
                                     crate::survival::RESPAWN_STATE_SERVER_READY,
                                     1,
                                 ),

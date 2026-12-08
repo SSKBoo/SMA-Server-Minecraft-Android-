@@ -656,7 +656,7 @@ pub fn read_pack(engine_dir: &str, area: &str, filename: &str) -> Result<String,
     fs::read_to_string(&path).map_err(|e| format!("read_pack {:?}: {}", path, e))
 }
 
-fn validate_pack_schema(area: &str, content: &str) -> Result<(), String> {
+pub(crate) fn validate_pack_schema(area: &str, content: &str) -> Result<(), String> {
     match area {
         "worlds" => {
             let p: WorldBlueprint = serde_json::from_str(content)
@@ -731,19 +731,57 @@ pub fn select_active_pack(
 }
 
 pub fn load_selected_world_blueprint(engine_dir: &str) -> Option<WorldBlueprint> {
-    let sel = load_active_packs(engine_dir).ok()?;
-    let raw = read_pack(engine_dir, "worlds", &sel.worlds).ok()?;
-    serde_json::from_str::<WorldBlueprint>(&raw).ok()
+    let sel = match load_active_packs(engine_dir) {
+        Ok(sel) => sel,
+        Err(err) => {
+            crate::storage::note_blueprint_parse_warning(format!(
+                "active_packs en {}: {}",
+                engine_dir, err
+            ));
+            return None;
+        }
+    };
+    let raw = match read_pack(engine_dir, "worlds", &sel.worlds) {
+        Ok(raw) => raw,
+        Err(err) => {
+            crate::storage::note_blueprint_parse_warning(format!(
+                "no se pudo leer packs/worlds/{} en {}: {}",
+                sel.worlds, engine_dir, err
+            ));
+            return None;
+        }
+    };
+    match serde_json::from_str::<WorldBlueprint>(&raw) {
+        Ok(bp) => Some(bp),
+        Err(err) => {
+            crate::storage::note_blueprint_parse_warning(format!(
+                "JSON inválido en packs/worlds/{} en {}: {}",
+                sel.worlds, engine_dir, err
+            ));
+            None
+        }
+    }
 }
 
 pub fn reload_active_packs(engine_dir: &str) -> Result<ActivePacksSelection, String> {
+    // B-02: limpiar el aviso anterior antes de releer; si el JSON ya esta corregido,
+    // no debe quedar pegado en la UI.
+    crate::storage::clear_blueprint_parse_warning();
     set_active_packs_engine_dir(engine_dir);
     let sel = load_active_packs(engine_dir)?;
 
-    if let Ok(raw_world) = read_pack(engine_dir, "worlds", &sel.worlds) {
-        if let Ok(bp) = serde_json::from_str::<WorldBlueprint>(&raw_world) {
-            set_active_world_blueprint(Some(bp));
-        }
+    match read_pack(engine_dir, "worlds", &sel.worlds) {
+        Ok(raw_world) => match serde_json::from_str::<WorldBlueprint>(&raw_world) {
+            Ok(bp) => set_active_world_blueprint(Some(bp)),
+            Err(err) => crate::storage::note_blueprint_parse_warning(format!(
+                "JSON inválido en packs/worlds/{} en {}: {}",
+                sel.worlds, engine_dir, err
+            )),
+        },
+        Err(err) => crate::storage::note_blueprint_parse_warning(format!(
+            "no se pudo leer packs/worlds/{} en {}: {}",
+            sel.worlds, engine_dir, err
+        )),
     }
     if let Ok(raw_be) = read_pack(engine_dir, "bedrock", &sel.bedrock) {
         if let Ok(be) = serde_json::from_str::<BedrockEditionPack>(&raw_be) {
@@ -889,6 +927,38 @@ mod tests {
         // Restaurar defaults globales
         set_active_bedrock_pack(BedrockEditionPack::default());
         set_active_java_pack(JavaEditionPack::default());
+        set_active_world_blueprint(None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reload_active_packs_clears_warning_after_fixing_blueprint_json() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = temp_engine_dir("warnclear");
+        let dir_str = dir.to_str().unwrap();
+        ensure_default_packs(dir_str).unwrap();
+
+        let sel = load_active_packs(dir_str).unwrap();
+        let path = area_dir(dir_str, "worlds").unwrap().join(&sel.worlds);
+        let valid_json = fs::read_to_string(&path).unwrap();
+
+        fs::write(&path, "{ json roto").unwrap();
+        crate::storage::clear_blueprint_parse_warning();
+        reload_active_packs(dir_str).unwrap();
+        assert!(
+            crate::storage::last_blueprint_parse_warning().is_some(),
+            "el JSON corrupto debe registrar warning"
+        );
+
+        fs::write(&path, valid_json).unwrap();
+        reload_active_packs(dir_str).unwrap();
+        assert!(
+            crate::storage::last_blueprint_parse_warning().is_none(),
+            "recargar un JSON valido debe limpiar el aviso previo"
+        );
+
         set_active_world_blueprint(None);
         let _ = fs::remove_dir_all(&dir);
     }

@@ -39,11 +39,19 @@ gradle :app:testServerDebugUnitTest :app:testClientDebugUnitTest --no-daemon
 gradle assembleDebug assembleRelease --no-daemon
 ```
 
-Rutas de salida generadas:
+Rutas de salida generadas (firma Release via variables `BDROID_*`):
 - `app/build/outputs/apk/server/debug/app-server-arm64-v8a-debug.apk`
-- `app/build/outputs/apk/server/release/app-server-arm64-v8a-release-unsigned.apk`
+- `app/build/outputs/apk/server/release/app-server-arm64-v8a-release.apk`
 - `app/build/outputs/apk/client/debug/app-client-arm64-v8a-debug.apk`
-- `app/build/outputs/apk/client/release/app-client-arm64-v8a-release-unsigned.apk`
+- `app/build/outputs/apk/client/release/app-client-arm64-v8a-release.apk`
+
+> En CI (sin keystore) el artefacto Release se publica como `*-release-unsigned.apk`.
+
+### Distribución a la comunidad
+
+- A la comunidad **solo se distribuyen los APKs Release firmados** (`app-server-arm64-v8a-release.apk` y `app-client-arm64-v8a-release.apk`).
+- **Nunca** se distribuye la APK Debug: mantiene el bypass automático de biometría para pruebas QA/bots (`BuildConfig.DEBUG`) y no debe salir del laboratorio.
+- Antes de publicar: `apksigner verify --verbose --print-certs` y `zipalign -c -P 16 4` sobre ambos Release.
 
 ## Probar en emulador (`arm64-v8a`)
 

@@ -2175,6 +2175,7 @@ pub fn build_v2225_start_game_packet_bytes() -> Result<Bytes, String> {
         Packet, PacketHeader as BedrockPacketHeader, ProtoCodec as BedrockProtoCodec, V2225,
     };
 
+    let spawn_feet_y = crate::runtime::world_io::current_world_spawn_y();
     let settings = LevelSettings::<V2225> {
         seed: 1,
         spawn_settings: SpawnSettings::<V2225> {
@@ -2186,7 +2187,11 @@ pub fn build_v2225_start_game_packet_bytes() -> Result<Bytes, String> {
         game_type: GameType::Survival,
         is_hardcore_enabled: false,
         game_difficulty: Difficulty::Normal,
-        default_spawn_block_position: NetworkBlockPosition { x: 0, y: 64, z: 0 },
+        default_spawn_block_position: NetworkBlockPosition {
+            x: 0,
+            y: spawn_feet_y - 1,
+            z: 0,
+        },
         achievements_disabled: true,
         editor_world_type: EditorWorldType::NonEditor,
         is_created_in_editor: false,
@@ -2275,8 +2280,9 @@ pub fn build_v2225_start_game_packet_bytes() -> Result<Bytes, String> {
         .serialize(&mut raw)
         .map_err(|e| format!("actor_game_type encode err: {}", e))?;
 
-    // position: (0.0, 65.62, 0.0) [altura de ojos sobre suelo y=63/64] & rotation: (0.0, 0.0) en f32 little-endian
-    for f in [0.0f32, SPAWN_EYE_Y, 0.0f32, 0.0f32, 0.0f32] {
+    // position: (0.0, spawn_y + ojos, 0.0) con la altura real del mundo activo
+    let spawn_eye_y = spawn_feet_y as f32 + crate::physics::PLAYER_EYE_HEIGHT;
+    for f in [0.0f32, spawn_eye_y, 0.0f32, 0.0f32, 0.0f32] {
         raw.extend_from_slice(&f.to_le_bytes());
     }
 
@@ -4427,7 +4433,10 @@ pub(crate) fn handle_player_respawn(progress: &mut SessionProgress, peer_addr: S
                 sz as f32 + 0.5,
             )
         })
-        .unwrap_or((0.0, SPAWN_EYE_Y, 0.0));
+        .unwrap_or_else(|| {
+            let feet = crate::runtime::world_io::current_world_spawn_y();
+            (0.0, feet as f32 + crate::physics::PLAYER_EYE_HEIGHT, 0.0)
+        });
     progress.last_position = spawn_xyz;
 
     publish_to(

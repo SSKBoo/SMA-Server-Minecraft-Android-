@@ -746,6 +746,32 @@ pub fn set_active_world_id(world_base: &str, world_id: &str) -> std::io::Result<
 
 pub const WORLD_BLUEPRINT_FILENAME: &str = "world_blueprint.json";
 
+/// B-02: ultimo error de lectura/parseo de blueprint, consultable por la UI (Fase 9).
+static LAST_BLUEPRINT_PARSE_WARNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn last_blueprint_parse_warning() -> Option<String> {
+    LAST_BLUEPRINT_PARSE_WARNING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+pub fn clear_blueprint_parse_warning() {
+    let mut guard = LAST_BLUEPRINT_PARSE_WARNING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = None;
+}
+
+pub(crate) fn note_blueprint_parse_warning(message: impl Into<String>) {
+    let message = message.into();
+    log::warn!("[WorldBlueprint] {}", message);
+    let mut guard = LAST_BLUEPRINT_PARSE_WARNING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some(message);
+}
+
 pub fn save_world_blueprint(
     world_dir: &Path,
     bp: &crate::packs::WorldBlueprint,
@@ -756,8 +782,23 @@ pub fn save_world_blueprint(
 }
 
 pub fn load_world_blueprint(world_dir: &Path) -> Option<crate::packs::WorldBlueprint> {
-    let raw = std::fs::read_to_string(world_dir.join(WORLD_BLUEPRINT_FILENAME)).ok()?;
-    serde_json::from_str::<crate::packs::WorldBlueprint>(&raw).ok()
+    let path = world_dir.join(WORLD_BLUEPRINT_FILENAME);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        // Archivo inexistente: silencioso (mundo nuevo o sin freeze todavia).
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            note_blueprint_parse_warning(format!("no se pudo leer {}: {}", path.display(), err));
+            return None;
+        }
+    };
+    match serde_json::from_str::<crate::packs::WorldBlueprint>(&raw) {
+        Ok(bp) => Some(bp),
+        Err(err) => {
+            note_blueprint_parse_warning(format!("JSON inválido en {}: {}", path.display(), err));
+            None
+        }
+    }
 }
 
 pub fn create_world_bundle(
@@ -768,19 +809,23 @@ pub fn create_world_bundle(
 ) -> std::io::Result<WorldMeta> {
     let id = sanitize_key(name);
     let wdir = ensure_hermetic_world_bundle(world_base, &id)?;
-    let dat = LevelDat {
-        level_name: name.trim().to_string(),
-        random_seed: seed,
-        game_type,
-        ..Default::default()
-    };
-    save_level_dat(&wdir, &dat)?;
 
-    // Congela el blueprint activo al momento de crear el mundo para evitar cortes en chunks futuros.
+    // D-01: congelar primero el blueprint y calcular la superficie real para el spawn.
     let mut bp = crate::packs::load_selected_world_blueprint(world_base)
         .or_else(crate::packs::active_world_blueprint)
         .unwrap_or_default();
     bp.seed = Some(seed);
+    let surface_y = crate::runtime::world_io::surface_y_for_blueprint(Some(&bp), Some(seed));
+    let dat = LevelDat {
+        level_name: name.trim().to_string(),
+        random_seed: seed,
+        game_type,
+        spawn_x: 0,
+        spawn_y: surface_y + 1,
+        spawn_z: 0,
+        ..Default::default()
+    };
+    save_level_dat(&wdir, &dat)?;
     save_world_blueprint(&wdir, &bp)?;
 
     let meta_json = serde_json::json!({
@@ -1187,5 +1232,71 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn corrupt_world_blueprint_records_warning_instead_of_silent_none() {
+        let dir = std::env::temp_dir().join(format!(
+            "bdr_storage_bp_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(1)
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join(WORLD_BLUEPRINT_FILENAME), b"{ corrupto").expect("write");
+
+        clear_blueprint_parse_warning();
+        assert!(load_world_blueprint(&dir).is_none());
+        let warning = last_blueprint_parse_warning().expect("debe registrar warning");
+        assert!(
+            warning.contains("world_blueprint.json"),
+            "warning inesperado: {}",
+            warning
+        );
+        clear_blueprint_parse_warning();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn superflat_world_freezes_spawn_y_and_overworld_keeps_64() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let base = std::env::temp_dir().join(format!(
+            "bdr_spawn_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(1)
+        ));
+        let base_str = base.to_string_lossy().to_string();
+        crate::packs::ensure_default_packs(&base_str).expect("default packs");
+
+        // Superflat de 4 capas desde -64: superficie -61, spawn de pies -60.
+        crate::packs::select_active_pack(&base_str, "worlds", "superflat_redstone.bdworld.json")
+            .expect("select superflat");
+        let flat = create_world_bundle(&base_str, "MundoPlano", 101, 1).expect("flat world");
+        let flat_dir = world_dir(&base_str, &flat.id);
+        let flat_dat = load_level_dat(&flat_dir).expect("flat level.dat");
+        assert_eq!(flat_dat.spawn_y, -60);
+        let flat_bp = load_world_blueprint(&flat_dir).expect("frozen flat blueprint");
+        let flat_store = crate::runtime::world_io::build_overworld_store_with_blueprint(
+            Some(&flat_bp),
+            Some(101),
+        );
+        assert_eq!(flat_store.spawn_surface_y(0, 0), -61);
+
+        // Overworld normal conserva el spawn historico (64).
+        crate::packs::select_active_pack(&base_str, "worlds", "vanilla_26_60.bdworld.json")
+            .expect("select vanilla");
+        let over = create_world_bundle(&base_str, "MundoNormal", 202, 0).expect("over world");
+        let over_dir = world_dir(&base_str, &over.id);
+        let over_dat = load_level_dat(&over_dir).expect("over level.dat");
+        assert_eq!(over_dat.spawn_y, 64);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

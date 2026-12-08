@@ -217,13 +217,21 @@ fun PanelScreen(
         }
     }
 
+    var pendingDestructive by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+
     fun withStepUpAuth(reason: String, action: () -> Unit) {
-        if (activity == null) {
+        if (!BiometricAuthManager.isAuthRequired(context)) {
+            // Release sin bloqueo (o Debug con bypass): confirmacion explicita en pantalla.
+            pendingDestructive = reason to action
+            return
+        }
+        val act = activity
+        if (act == null) {
             statusMsg = "Error: FragmentActivity requerida para autenticación."
             return
         }
         BiometricAuthManager.requireAuth(
-            activity = activity,
+            activity = act,
             title = "Confirmar acción crítica",
             subtitle = reason,
             onSuccess = action,
@@ -265,6 +273,23 @@ fun PanelScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Panel del Servidor", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+
+        pendingDestructive?.let { (reason, action) ->
+            AlertDialog(
+                onDismissRequest = { pendingDestructive = null },
+                title = { Text("Confirmar acción destructiva") },
+                text = { Text(reason) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingDestructive = null
+                        action()
+                    }) { Text("Confirmar") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDestructive = null }) { Text("Cancelar") }
+                }
+            )
+        }
 
         // Control Principal + Chips de Estado Real
         val activeDisplayPort = if (config.activeLane == EngineLane.JAVA) config.javaPort else config.bedrockPort
@@ -767,7 +792,13 @@ fun PanelScreen(
                                 MeshInviteValidator.normalizeBase64(meshInviteInput)
                             }
                             meshInviteInput = normalizedInv
-                            val clientBedrockPort = if (isRunning) config.bedrockPort + 2 else config.bedrockPort
+                            val clientBedrockPort = if (!isRunning) {
+                                config.bedrockPort
+                            } else if (config.bedrockPort + 2 <= 65535) {
+                                config.bedrockPort + 2
+                            } else {
+                                config.bedrockPort - 2
+                            }
                             ServerRuntimeState.setActiveClientMeshPort(clientBedrockPort)
                             meshNotice = if (isRunning) {
                                 "Servidor local activo en ${config.bedrockPort} -> Cliente Mesh escuchando en 127.0.0.1:$clientBedrockPort"

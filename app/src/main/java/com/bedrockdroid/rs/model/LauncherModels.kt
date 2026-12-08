@@ -491,5 +491,11 @@ fun resolveMeshPlayPort(
     if (meshRole != "client") return bedrockPort
     if (meshStatusPort != null && meshStatusPort in 1024..65535) return meshStatusPort
     if (storedClientMeshPort != null && storedClientMeshPort in 1024..65535) return storedClientMeshPort
-    return if (serverRunning) bedrockPort + 2 else bedrockPort
+    return if (!serverRunning) {
+        bedrockPort
+    } else if (bedrockPort + 2 <= 65535) {
+        bedrockPort + 2
+    } else {
+        bedrockPort - 2
+    }
 }

@@ -85,4 +85,37 @@ class LauncherStartupModelsTest {
         assertFalse(BiometricAuthManager.shouldBypassAuth(isDebugBuild = false, lockEnabled = true, forcePrompt = false))
         assertFalse(BiometricAuthManager.shouldBypassAuth(isDebugBuild = false, lockEnabled = false, forcePrompt = true))
     }
+
+    @Test
+    fun meshPlayPortFallsBackBelowWhenPlusTwoOverflows() {
+        val nearTop = resolveMeshPlayPort(
+            meshRole = "client",
+            meshStatusPort = null,
+            storedClientMeshPort = null,
+            bedrockPort = 65534,
+            serverRunning = true
+        )
+        assertEquals(65532, nearTop)
+        assertTrue(nearTop in 1024..65535)
+
+        val top = resolveMeshPlayPort(
+            meshRole = "client",
+            meshStatusPort = null,
+            storedClientMeshPort = null,
+            bedrockPort = 65535,
+            serverRunning = true
+        )
+        assertEquals(65533, top)
+        assertTrue(top in 1024..65535)
+    }
+
+    @Test
+    fun destructiveConfirmationNeverForcesPromptWithoutLock() {
+        // Release sin bloqueo: sin prompt biometrico; la UI pide confirmacion explicita.
+        assertTrue(BiometricAuthManager.shouldBypassAuth(isDebugBuild = false, lockEnabled = false, forcePrompt = false))
+        // Release con bloqueo: se mantiene el prompt.
+        assertFalse(BiometricAuthManager.shouldBypassAuth(isDebugBuild = false, lockEnabled = true, forcePrompt = false))
+        // Debug: bypass automatico incluso con bloqueo (bots/agy).
+        assertTrue(BiometricAuthManager.shouldBypassAuth(isDebugBuild = true, lockEnabled = true, forcePrompt = false))
+    }
 }

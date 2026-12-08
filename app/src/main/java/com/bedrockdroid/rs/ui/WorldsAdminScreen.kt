@@ -19,6 +19,8 @@ import androidx.compose.ui.unit.sp
 import com.bedrockdroid.rs.engine.EngineLaunchPlanner
 import com.bedrockdroid.rs.model.*
 import com.bedrockdroid.rs.nativebridge.RustCoreBridge
+import com.bedrockdroid.rs.security.BiometricAuthManager
+import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,6 +63,7 @@ fun WorldsAdminScreen(
     var installedBdpacks by remember { mutableStateOf<List<org.json.JSONObject>>(emptyList()) }
     var pendingBdpackPath by remember { mutableStateOf<String?>(null) }
     var pendingBdpackPlan by remember { mutableStateOf<org.json.JSONObject?>(null) }
+    var blueprintWarning by remember { mutableStateOf("") }
 
     var opPlayerInput by remember { mutableStateOf("") }
     var opLevelInput by remember { mutableIntStateOf(2) }
@@ -73,6 +76,7 @@ fun WorldsAdminScreen(
             val p = parseWorldPacksJson(RustCoreBridge.listWorldPacksJsonSafe(laneDir))
             val o = parseOpsListJson(RustCoreBridge.getOpsJsonSafe(laneDir))
             val pl = parseOnlinePlayersJson(RustCoreBridge.listOnlinePlayersJsonSafe())
+            val warn = RustCoreBridge.getLastBlueprintParseWarningSafe()
             val bpArr = runCatching {
                 val a = org.json.JSONArray(RustCoreBridge.listInstalledBdpacksJsonSafe(laneDir))
                 List(a.length()) { a.getJSONObject(it) }
@@ -83,7 +87,23 @@ fun WorldsAdminScreen(
                 ops = o
                 onlinePlayers = pl
                 installedBdpacks = bpArr
+                blueprintWarning = warn
             }
+        }
+    }
+
+    fun runDestructive(reason: String, action: () -> Unit) {
+        val act = context as? FragmentActivity
+        if (BiometricAuthManager.isAuthRequired(context) && act != null) {
+            BiometricAuthManager.requireAuth(
+                activity = act,
+                title = "Confirmar acción crítica",
+                subtitle = reason,
+                onSuccess = action,
+                onError = { statusBanner = "Auth cancelada/fallida: $it" }
+            )
+        } else {
+            action()
         }
     }
 
@@ -182,6 +202,34 @@ fun WorldsAdminScreen(
             }
         }
 
+        if (blueprintWarning.isNotBlank()) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        "Blueprint JSON inválido",
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Text(
+                        blueprintWarning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    TextButton(onClick = {
+                        scope.launch(Dispatchers.IO) {
+                            // /reload relee packs + world stores y limpia el warning en Rust;
+                            // si el JSON sigue roto, el banner reaparece con el error actual.
+                            RustCoreBridge.executeServerConsoleCommandSafe("/reload")
+                            refreshAll()
+                        }
+                    }) { Text("Reintentar") }
+                }
+            }
+        }
+
         when (subTab) {
             WorldsAdminSubTab.WORLDS -> {
                 // Hardware Fallback Selector
@@ -262,14 +310,16 @@ fun WorldsAdminScreen(
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Button(onClick = {
                                                 val p = pendingBdpackPath ?: return@Button
-                                                scope.launch(Dispatchers.IO) {
-                                                    val res = RustCoreBridge.importAndActivateBdpackSafe(p, laneDir, true)
-                                                    withContext(Dispatchers.Main) {
-                                                        pendingBdpackPath = null
-                                                        pendingBdpackPlan = null
-                                                        statusBanner = "Importación .bdpack: $res"
+                                                runDestructive("Instalar ${plan.optString("pack_id")} (.bdpack)") {
+                                                    scope.launch(Dispatchers.IO) {
+                                                        val res = RustCoreBridge.importAndActivateBdpackSafe(p, laneDir, true)
+                                                        withContext(Dispatchers.Main) {
+                                                            pendingBdpackPath = null
+                                                            pendingBdpackPlan = null
+                                                            statusBanner = "Importación .bdpack: $res"
+                                                        }
+                                                        refreshAll()
                                                     }
-                                                    refreshAll()
                                                 }
                                             }) { Text("Confirmar e Instalar") }
                                             OutlinedButton(onClick = {
@@ -665,12 +715,14 @@ fun WorldsAdminScreen(
                     onClick = {
                         pendingPlan = null
                         pendingMcworldPath = null
-                        scope.launch(Dispatchers.IO) {
-                            val res = RustCoreBridge.applyMcworldImportSafe(srcPath, laneDir, "", true)
-                            withContext(Dispatchers.Main) {
-                                statusBanner = "Importación .mcworld completada: $res"
+                        runDestructive("Importar y sobrescribir el mundo ${plan.targetWorldId}") {
+                            scope.launch(Dispatchers.IO) {
+                                val res = RustCoreBridge.applyMcworldImportSafe(srcPath, laneDir, "", true)
+                                withContext(Dispatchers.Main) {
+                                    statusBanner = "Importación .mcworld completada: $res"
+                                }
+                                refreshAll()
                             }
-                            refreshAll()
                         }
                     }
                 ) { Text("Confirmar e Importar") }

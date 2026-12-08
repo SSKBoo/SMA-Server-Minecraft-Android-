@@ -1,4 +1,129 @@
 use crate::redstone::{block_state_hash_nbtx_props, NbtProp};
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
+/// Nombres que el motor usa (redstone/fisica/alias legacy) pero que no estan en
+/// `build_canonical_block_pairs`. Se aceptan al validar blueprints (B-03).
+const EXTRA_ENGINE_BLOCKS: &[&str] = &[
+    "minecraft:acacia_fence",
+    "minecraft:acacia_slab",
+    "minecraft:acacia_stairs",
+    "minecraft:activator_rail",
+    "minecraft:barrier",
+    "minecraft:birch_door",
+    "minecraft:birch_fence",
+    "minecraft:birch_slab",
+    "minecraft:birch_stairs",
+    "minecraft:birch_trapdoor",
+    "minecraft:blackstone_slab",
+    "minecraft:blackstone_wall",
+    "minecraft:brick_slab",
+    "minecraft:brick_stairs",
+    "minecraft:cake",
+    "minecraft:campfire",
+    "minecraft:carpet",
+    "minecraft:cave_air",
+    "minecraft:cobblestone_wall",
+    "minecraft:copper_door",
+    "minecraft:copper_trapdoor",
+    "minecraft:dandelion",
+    "minecraft:dark_oak_fence",
+    "minecraft:dark_oak_slab",
+    "minecraft:dark_oak_stairs",
+    "minecraft:daylight_detector",
+    "minecraft:daylight_detector_inverted",
+    "minecraft:detector_rail",
+    "minecraft:dragon_egg",
+    "minecraft:end_portal_frame",
+    "minecraft:farmland",
+    "minecraft:flowing_lava",
+    "minecraft:flowing_water",
+    "minecraft:glass_pane",
+    "minecraft:golden_rail",
+    "minecraft:heavy_weighted_pressure_plate",
+    "minecraft:honey_block",
+    "minecraft:iron_bars",
+    "minecraft:jungle_fence",
+    "minecraft:jungle_slab",
+    "minecraft:jungle_stairs",
+    "minecraft:ladder",
+    "minecraft:lectern",
+    "minecraft:light_weighted_pressure_plate",
+    "minecraft:lit_furnace",
+    "minecraft:lit_redstone_lamp",
+    "minecraft:moss_carpet",
+    "minecraft:nether_brick_slab",
+    "minecraft:nether_wart",
+    "minecraft:oak_button",
+    "minecraft:oak_pressure_plate",
+    "minecraft:piston_arm_collision",
+    "minecraft:poppy",
+    "minecraft:powered_comparator",
+    "minecraft:powered_repeater",
+    "minecraft:rail",
+    "minecraft:redstone_wire",
+    "minecraft:sandstone_slab",
+    "minecraft:sandstone_stairs",
+    "minecraft:short_grass",
+    "minecraft:slime",
+    "minecraft:smooth_stone_slab",
+    "minecraft:snow_layer",
+    "minecraft:soul_campfire",
+    "minecraft:soul_torch",
+    "minecraft:spruce_door",
+    "minecraft:spruce_slab",
+    "minecraft:spruce_stairs",
+    "minecraft:spruce_trapdoor",
+    "minecraft:sticky_piston_arm_collision",
+    "minecraft:stone_block_slab",
+    "minecraft:stone_block_slab2",
+    "minecraft:stone_block_slab3",
+    "minecraft:stone_block_slab4",
+    "minecraft:stone_brick_wall",
+    "minecraft:stone_button",
+    "minecraft:stone_pressure_plate",
+    "minecraft:stone_slab",
+    "minecraft:stone_stairs",
+    "minecraft:tallgrass",
+    "minecraft:trapdoor",
+    "minecraft:trapped_chest",
+    "minecraft:trip_wire",
+    "minecraft:tripwire_hook",
+    "minecraft:unlit_redstone_torch",
+    "minecraft:vine",
+    "minecraft:void_air",
+    "minecraft:white_carpet",
+    "minecraft:wooden_button",
+    "minecraft:wooden_door",
+    "minecraft:wooden_pressure_plate",
+    "minecraft:wooden_slab",
+];
+
+static KNOWN_BLOCK_NAMES: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+fn record_block_name(name: &str) {
+    let mut guard = KNOWN_BLOCK_NAMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .get_or_insert_with(HashSet::new)
+        .insert(name.to_string());
+}
+
+/// B-03: true si el nombre normalizado existe en el catalogo del motor.
+pub fn is_known_block_name(name: &str) -> bool {
+    static READY: OnceLock<()> = OnceLock::new();
+    READY.get_or_init(|| {
+        let _ = build_canonical_block_pairs();
+    });
+    if EXTRA_ENGINE_BLOCKS.contains(&name) {
+        return true;
+    }
+    let guard = KNOWN_BLOCK_NAMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.as_ref().is_some_and(|names| names.contains(name))
+}
 
 /// Construye el catálogo bidireccional ampliado Bedrock (`nbtx` hash) ↔ Java 1.21.4 (`state_id`),
 /// cubriendo 120+ bloques Survival, variantes Deepslate, construcción y bloques con estado/propiedades.
@@ -27,14 +152,17 @@ pub fn build_canonical_block_pairs() -> Vec<(u32, i32)> {
         ("minecraft:redstone_ore", 4518),
     ];
     for &(name, je) in core_blocks {
+        record_block_name(name);
         pairs.push((block_state_hash_nbtx_props(name, &[]), je));
     }
 
     // Fluidos base (liquid_depth = 0)
+    record_block_name("minecraft:water");
     pairs.push((
         block_state_hash_nbtx_props("minecraft:water", &[NbtProp::Int("liquid_depth", 0)]),
         86,
     ));
+    record_block_name("minecraft:lava");
     pairs.push((
         block_state_hash_nbtx_props("minecraft:lava", &[NbtProp::Int("liquid_depth", 0)]),
         102,
@@ -206,6 +334,7 @@ pub fn build_canonical_block_pairs() -> Vec<(u32, i32)> {
 
     let mut next_je: i32 = 11_000;
     for &name in survival_blocks {
+        record_block_name(name);
         pairs.push((block_state_hash_nbtx_props(name, &[]), next_je));
         next_je += 1;
     }
@@ -219,6 +348,7 @@ pub fn build_canonical_block_pairs() -> Vec<(u32, i32)> {
         "minecraft:nether_brick_stairs",
         "minecraft:quartz_stairs",
     ] {
+        record_block_name(stair);
         for dir in 0..=3i32 {
             pairs.push((
                 block_state_hash_nbtx_props(stair, &[NbtProp::Int("weirdo_direction", dir)]),
@@ -235,6 +365,7 @@ pub fn build_canonical_block_pairs() -> Vec<(u32, i32)> {
         "minecraft:stone_brick_slab",
         "minecraft:quartz_slab",
     ] {
+        record_block_name(slab);
         for half in ["bottom", "top"] {
             pairs.push((
                 block_state_hash_nbtx_props(slab, &[NbtProp::Str("minecraft:vertical_half", half)]),
@@ -251,6 +382,7 @@ pub fn build_canonical_block_pairs() -> Vec<(u32, i32)> {
         "minecraft:oak_trapdoor",
         "minecraft:iron_trapdoor",
     ] {
+        record_block_name(door_or_trap);
         for open in [0u8, 1u8] {
             pairs.push((
                 block_state_hash_nbtx_props(door_or_trap, &[NbtProp::Byte("open_bit", open)]),
@@ -267,6 +399,7 @@ pub fn build_canonical_block_pairs() -> Vec<(u32, i32)> {
         "minecraft:potatoes",
         "minecraft:beetroot",
     ] {
+        record_block_name(crop);
         for age in 0..=7i32 {
             pairs.push((
                 block_state_hash_nbtx_props(crop, &[NbtProp::Int("growth", age)]),
@@ -279,6 +412,7 @@ pub fn build_canonical_block_pairs() -> Vec<(u32, i32)> {
     // 3. Expansión data-driven Ola 28 (>500 bloques bidireccionales)
     let mut seen_be: std::collections::HashSet<u32> = pairs.iter().map(|&(be, _)| be).collect();
     let mut push_unique = |name: &str, props: &[NbtProp<'_>]| {
+        record_block_name(name);
         let h = block_state_hash_nbtx_props(name, props);
         if seen_be.insert(h) {
             pairs.push((h, next_je));

@@ -1,6 +1,10 @@
 use crate::world::{ChunkStore, OverworldGenerator, WorldGenerator};
 use bytes::Bytes;
 
+/// Topes de capas planas por dimension (B-04).
+const MAX_NETHER_FLAT_LAYERS: usize = 128;
+const MAX_END_FLAT_LAYERS: usize = 256;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(i32)]
 pub enum DimensionId {
@@ -105,13 +109,26 @@ impl NetherGenerator {
     }
 
     pub fn with_blueprint(mut self, bp: &crate::packs::NetherBlueprint) -> Self {
-        self.lava_level = bp.lava_level.clamp(0, 120);
+        // B-04: clamps completos y coherentes entre si (evita lava_level > floor_height).
         self.floor_height = bp.floor_height.clamp(1, 120);
         self.ceiling_height = bp.ceiling_height.clamp(self.floor_height + 2, 126);
+        let lava_max = self
+            .floor_height
+            .min(self.ceiling_height.saturating_sub(4))
+            .max(0);
+        self.lava_level = bp.lava_level.clamp(0, lava_max);
         self.quartz_rarity = bp.quartz_rarity.max(1);
         if let Some(ref layers) = bp.flat_layers {
+            if layers.len() > MAX_NETHER_FLAT_LAYERS {
+                log::warn!(
+                    "[NetherBlueprint] flat_layers recortado de {} a {} capas",
+                    layers.len(),
+                    MAX_NETHER_FLAT_LAYERS
+                );
+            }
             self.flat_layers = layers
                 .iter()
+                .take(MAX_NETHER_FLAT_LAYERS)
                 .map(|name| crate::world::resolve_blueprint_block_id(name, self.air_id))
                 .collect();
         }
@@ -201,13 +218,22 @@ impl TheEndGenerator {
     }
 
     pub fn with_blueprint(mut self, bp: &crate::packs::TheEndBlueprint) -> Self {
-        self.main_island_radius = bp.main_island_radius.max(4);
+        // B-04: radio de isla acotado para evitar coste/DoS de generacion.
+        self.main_island_radius = bp.main_island_radius.clamp(4, 256);
         self.pillars_enabled = bp.pillars_enabled;
         self.outer_islands_enabled = bp.outer_islands_enabled;
         self.outer_island_radius = bp.outer_island_radius.clamp(2, 28);
         if let Some(ref layers) = bp.flat_layers {
+            if layers.len() > MAX_END_FLAT_LAYERS {
+                log::warn!(
+                    "[TheEndBlueprint] flat_layers recortado de {} a {} capas",
+                    layers.len(),
+                    MAX_END_FLAT_LAYERS
+                );
+            }
             self.flat_layers = layers
                 .iter()
+                .take(MAX_END_FLAT_LAYERS)
                 .map(|name| crate::world::resolve_blueprint_block_id(name, self.air_id))
                 .collect();
         }
@@ -475,5 +501,32 @@ mod tests {
         assert_eq!(end.base_block(12, 70, 0), air); // sin pilares
         assert_eq!(end.base_block(15, 60, 0), air); // radio reducido a 10
         assert_eq!(end.base_block(8, 60, 0), 121);
+    }
+
+    #[test]
+    fn malicious_nether_and_end_blueprints_are_clamped() {
+        let nether = crate::packs::NetherBlueprint {
+            lava_level: 100,
+            floor_height: 10,
+            ceiling_height: 500,
+            quartz_rarity: 0,
+            flat_layers: Some(vec!["minecraft:netherrack".to_string(); 500]),
+        };
+        let gen = NetherGenerator::new(7, 0, 1, 2, 3, 4).with_blueprint(&nether);
+        assert_eq!(gen.floor_height, 10);
+        assert!(gen.ceiling_height >= gen.floor_height + 2);
+        assert!(gen.ceiling_height <= 126);
+        assert!(gen.lava_level >= 0);
+        assert!(gen.lava_level <= gen.floor_height.min(gen.ceiling_height.saturating_sub(4)));
+        assert_eq!(gen.flat_layers.len(), 128);
+
+        let end_bp = crate::packs::TheEndBlueprint {
+            main_island_radius: 999_999,
+            flat_layers: Some(vec!["minecraft:end_stone".to_string(); 1000]),
+            ..Default::default()
+        };
+        let end = TheEndGenerator::new(0, 121, 49).with_blueprint(&end_bp);
+        assert_eq!(end.main_island_radius, 256);
+        assert_eq!(end.flat_layers.len(), 256);
     }
 }

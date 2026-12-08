@@ -616,6 +616,8 @@ pub fn import_and_activate_bdpack(
 ) -> Result<InstalledBdpackInfo, String> {
     let entries = read_zip_entries(src_path)?;
     let (manifest, global_sha) = validate_entries_map(&entries)?;
+    // B-06: validar los blueprints ANTES de tocar el destino: si fallan, no queda nada a medias.
+    let bundled_blueprints = collect_bundled_blueprints(&entries)?;
     let root = bdpacks_root(engine_dir);
     std::fs::create_dir_all(&root).map_err(|e| format!("create_dir_all {:?}: {}", root, e))?;
 
@@ -640,7 +642,11 @@ pub fn import_and_activate_bdpack(
     std::fs::rename(&tmp_dir, &final_dir)
         .map_err(|e| format!("rename {:?}->{:?}: {}", tmp_dir, final_dir, e))?;
 
-    install_bundled_blueprints(engine_dir, &entries)?;
+    if let Err(err) = install_bundled_blueprints(engine_dir, &bundled_blueprints) {
+        // Rollback: el pack no debe quedar instalado si sus blueprints fallan.
+        let _ = std::fs::remove_dir_all(&final_dir);
+        return Err(err);
+    }
 
     let mut active_file = load_active_file(engine_dir);
     if auto_activate {
@@ -664,12 +670,11 @@ pub fn import_and_activate_bdpack(
     })
 }
 
-fn install_bundled_blueprints(
-    engine_dir: &Path,
+/// B-06: valida nombre, UTF-8 y esquema de cada blueprint sin escribir nada.
+fn collect_bundled_blueprints(
     entries: &BTreeMap<String, Vec<u8>>,
-) -> Result<Vec<String>, String> {
-    let engine_str = engine_dir.to_string_lossy();
-    let mut installed = Vec::new();
+) -> Result<Vec<(String, String)>, String> {
+    let mut collected = Vec::new();
     for (rel, raw_bytes) in entries {
         let clean = validate_entry_rel_path(rel)?;
         let Some(fname) = clean.strip_prefix("blueprints/") else {
@@ -681,19 +686,50 @@ fn install_bundled_blueprints(
         let valid_name = crate::json_packs::validate_pack_filename(fname)?;
         let content = std::str::from_utf8(raw_bytes)
             .map_err(|_| format!("Blueprint '{}' no es UTF-8 válido", clean))?;
-        crate::json_packs::ensure_default_packs(&engine_str)?;
-        let dest = engine_dir.join("packs").join("worlds").join(&valid_name);
+        crate::json_packs::validate_pack_schema("worlds", content)
+            .map_err(|err| format!("Blueprint '{}' inválido: {}", clean, err))?;
+        collected.push((valid_name, content.to_string()));
+    }
+    Ok(collected)
+}
+
+/// B-06: instala los blueprints ya validados (idempotente, no sobrescribe recetas locales).
+fn install_bundled_blueprints(
+    engine_dir: &Path,
+    blueprints: &[(String, String)],
+) -> Result<(), String> {
+    if blueprints.is_empty() {
+        return Ok(());
+    }
+    let engine_str = engine_dir.to_string_lossy();
+    crate::json_packs::ensure_default_packs(&engine_str)?;
+    let worlds_dir = engine_dir.join("packs").join("worlds");
+    std::fs::create_dir_all(&worlds_dir)
+        .map_err(|e| format!("create_dir_all {:?}: {}", worlds_dir, e))?;
+
+    let mut installed = Vec::new();
+    for (name, content) in blueprints {
+        let dest = worlds_dir.join(name);
         if dest.exists() {
             log::info!(
                 "[bdpack] Omitiendo blueprint '{}' porque ya existe una receta local en packs/worlds/",
-                valid_name
+                name
             );
             continue;
         }
-        crate::json_packs::save_pack(&engine_str, "worlds", &valid_name, content)?;
-        installed.push(valid_name);
+        atomic_write_bytes(&dest, content.as_bytes())?;
+        installed.push(name.clone());
     }
-    Ok(installed)
+    log::info!(
+        "[bdpack] {} blueprints instalados: {}",
+        installed.len(),
+        if installed.is_empty() {
+            "(ninguno nuevo)".to_string()
+        } else {
+            installed.join(", ")
+        }
+    );
+    Ok(())
 }
 
 pub fn list_installed_bdpacks(engine_dir: &Path) -> Vec<InstalledBdpackInfo> {
@@ -1017,6 +1053,40 @@ mod tests {
         let after: crate::json_packs::WorldBlueprint =
             serde_json::from_str(&std::fs::read_to_string(&installed_bp).unwrap()).unwrap();
         assert_eq!(after.name, "Edición Local Protegida");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bdpack_invalid_blueprint_does_not_leave_half_installed_pack() {
+        let dir = temp_dir("bp_atomic");
+        let engine_dir = dir.join("engine");
+        let bdpack_file = dir.join("bad_blueprint.bdpack");
+
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "registries/item_registry.bin.z".to_string(),
+            vec![0xa2, 0x01, 0x00],
+        );
+        entries.insert(
+            "blueprints/evil.bdworld.json".to_string(),
+            b"{ no es json valido".to_vec(),
+        );
+        let inspection =
+            write_bdpack_v1(&bdpack_file, "bad_bp", "world_bundle", &entries).expect("write");
+        assert!(inspection.valid);
+
+        let result = import_and_activate_bdpack(&bdpack_file, &engine_dir, true);
+        assert!(
+            result.is_err(),
+            "el blueprint invalido debe abortar la importacion"
+        );
+        assert!(!engine_dir.join("bdpacks").join("bad_bp").exists());
+        assert!(!engine_dir
+            .join("packs")
+            .join("worlds")
+            .join("evil.bdworld.json")
+            .exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

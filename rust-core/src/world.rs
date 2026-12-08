@@ -13,6 +13,16 @@ pub trait WorldGenerator: Send + Sync {
         1
     }
 
+    /// Altura de la superficie sólida en `(x, z)` para el spawn seguro (D-01).
+    fn spawn_surface_y(&self, _x: i32, _z: i32) -> i32 {
+        63
+    }
+
+    /// True si el generador depende de un blueprint custom (no puede usar la plantilla plana).
+    fn uses_blueprint(&self) -> bool {
+        false
+    }
+
     /// ID numérico Bedrock del bioma 3D en `(x, y, z)` (superficie o cueva según `y`).
     fn biome_at_3d(&self, x: i32, _y: i32, z: i32) -> i32 {
         self.column_biome(x, z)
@@ -64,6 +74,10 @@ impl WorldGenerator for FlatSpawnGenerator {
 
     fn clone_box(&self) -> Box<dyn WorldGenerator> {
         Box::new(*self)
+    }
+
+    fn spawn_surface_y(&self, _x: i32, _z: i32) -> i32 {
+        Self::SURFACE_Y
     }
 }
 
@@ -233,10 +247,48 @@ pub struct OverworldGenerator {
     pub blueprint: Option<CompiledOverworldBlueprint>,
 }
 
+/// Propiedades NBTX por defecto para bloques que exigen estado en Bedrock 26.60.
+fn blueprint_default_props(name: &str) -> &'static [crate::redstone::NbtProp<'static>] {
+    use crate::redstone::NbtProp;
+    const PILLAR_Y: &[NbtProp<'static>] = &[NbtProp::Str("pillar_axis", "y")];
+    const SLAB_BOTTOM: &[NbtProp<'static>] = &[NbtProp::Str("minecraft:vertical_half", "bottom")];
+    const STAIR_BASE: &[NbtProp<'static>] = &[
+        NbtProp::Int("weirdo_direction", 0),
+        NbtProp::Byte("upside_down_bit", 0),
+    ];
+
+    if matches!(
+        name,
+        "minecraft:deepslate"
+            | "minecraft:basalt"
+            | "minecraft:polished_basalt"
+            | "minecraft:smooth_basalt"
+            | "minecraft:quartz_pillar"
+            | "minecraft:hay_block"
+            | "minecraft:bamboo_block"
+            | "minecraft:stripped_bamboo_block"
+    ) || name.ends_with("_log")
+        || name.ends_with("_stem")
+        || name.ends_with("_wood")
+        || name.ends_with("_hyphae")
+        || name.contains("stripped_")
+    {
+        return PILLAR_Y;
+    }
+    if name.ends_with("_slab") || name.starts_with("minecraft:stone_block_slab") {
+        return SLAB_BOTTOM;
+    }
+    if name.ends_with("_stairs") {
+        return STAIR_BASE;
+    }
+    &[]
+}
+
 /// Resuelve cualquier nombre de bloque (`"minecraft:gold_block"`, `"sandstone"`, `"minecraft:water"`, etc.) al runtime hash V2225 real.
+/// B-03: un nombre fuera del catalogo cae a `minecraft:stone` con warning (nunca un hash huerfano).
 pub fn resolve_blueprint_block_id(name: &str, air_id: u32) -> u32 {
     let raw = name.trim().to_ascii_lowercase();
-    if raw.is_empty() || raw == "air" || raw == "minecraft:air" {
+    if raw.is_empty() {
         return air_id;
     }
     let canon = if raw.contains(':') {
@@ -244,6 +296,9 @@ pub fn resolve_blueprint_block_id(name: &str, air_id: u32) -> u32 {
     } else {
         format!("minecraft:{}", raw)
     };
+    if canon == "minecraft:air" {
+        return air_id;
+    }
     match canon.as_str() {
         "minecraft:water" | "minecraft:flowing_water" => {
             crate::redstone::block_state_hash_nbtx_props(
@@ -257,7 +312,17 @@ pub fn resolve_blueprint_block_id(name: &str, air_id: u32) -> u32 {
                 &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
             )
         }
-        _ => crate::redstone::block_state_hash_nbtx_props(&canon, &[]),
+        _ => {
+            if !crate::block_catalog::is_known_block_name(&canon) {
+                log::warn!(
+                    "[WorldBlueprint] Bloque desconocido '{}' (original '{}'); usando minecraft:stone",
+                    canon,
+                    name
+                );
+                return crate::redstone::block_state_hash_nbtx_props("minecraft:stone", &[]);
+            }
+            crate::redstone::block_state_hash_nbtx_props(&canon, blueprint_default_props(&canon))
+        }
     }
 }
 
@@ -288,19 +353,37 @@ pub struct CompiledOverworldBlueprint {
     pub flat_layers: Vec<u32>,
 }
 
+const MAX_BLUEPRINT_FLAT_LAYERS: usize = 384;
+const MAX_BLUEPRINT_ORES: usize = 64;
+const MAX_BLUEPRINT_BIOMES: usize = 64;
+
 impl CompiledOverworldBlueprint {
     pub fn from_blueprint(bp: &crate::packs::WorldBlueprint, air_id: u32) -> Self {
-        let mut flat_layers: Vec<u32> = bp
+        // B-01: topes anti-DoS/OOM. Un .bdworld.json o un .bdpack es contenido no confiable.
+        let bedrock_floor_y = bp.terrain.bedrock_floor_y.clamp(-64, 256);
+        let build_limit_y = bp.terrain.build_limit_y.clamp(bedrock_floor_y + 16, 320);
+        let base_height = bp
             .terrain
-            .flat_layers
-            .as_ref()
-            .map(|layers| {
-                layers
-                    .iter()
-                    .map(|name| resolve_blueprint_block_id(name, air_id))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .base_height
+            .clamp(bedrock_floor_y + 1, build_limit_y - 4);
+        let sea_level = bp
+            .terrain
+            .sea_level
+            .clamp(bedrock_floor_y, build_limit_y - 1);
+
+        let raw_layers = bp.terrain.flat_layers.as_deref().unwrap_or(&[]);
+        if raw_layers.len() > MAX_BLUEPRINT_FLAT_LAYERS {
+            log::warn!(
+                "[WorldBlueprint] flat_layers recortado de {} a {} capas",
+                raw_layers.len(),
+                MAX_BLUEPRINT_FLAT_LAYERS
+            );
+        }
+        let mut flat_layers: Vec<u32> = raw_layers
+            .iter()
+            .take(MAX_BLUEPRINT_FLAT_LAYERS)
+            .map(|name| resolve_blueprint_block_id(name, air_id))
+            .collect();
         if bp.terrain.preset == crate::packs::WorldPreset::Superflat && flat_layers.is_empty() {
             flat_layers = [
                 "minecraft:bedrock",
@@ -312,20 +395,43 @@ impl CompiledOverworldBlueprint {
             .map(|name| resolve_blueprint_block_id(name, air_id))
             .collect();
         }
+        let tree_chance = if bp.terrain.tree_chance.is_finite() {
+            bp.terrain.tree_chance.clamp(0.0, 1.0)
+        } else {
+            0.45
+        };
         let tree_chance_pct = if bp.structures.trees_enabled {
-            (bp.terrain.tree_chance.clamp(0.0, 1.0) * 100.0).round() as u64
+            (tree_chance * 100.0).round() as u64
         } else {
             0
         };
+        let raw_biomes = bp.terrain.allowed_biomes.len();
+        if raw_biomes > MAX_BLUEPRINT_BIOMES {
+            log::warn!(
+                "[WorldBlueprint] allowed_biomes recortado de {} a {} entradas",
+                raw_biomes,
+                MAX_BLUEPRINT_BIOMES
+            );
+        }
         let allowed_biomes = bp
             .terrain
             .allowed_biomes
             .iter()
+            .take(MAX_BLUEPRINT_BIOMES)
             .filter_map(|s| Biome::from_name(s))
             .collect();
+        let raw_ores = bp.ores.len();
+        if raw_ores > MAX_BLUEPRINT_ORES {
+            log::warn!(
+                "[WorldBlueprint] ores recortado de {} a {} reglas",
+                raw_ores,
+                MAX_BLUEPRINT_ORES
+            );
+        }
         let ores = bp
             .ores
             .iter()
+            .take(MAX_BLUEPRINT_ORES)
             .enumerate()
             .map(|(i, ore)| {
                 let (min_y, max_y) = if ore.min_y <= ore.max_y {
@@ -342,30 +448,38 @@ impl CompiledOverworldBlueprint {
                 }
             })
             .collect();
-        let height_scale = if bp.terrain.preset == crate::packs::WorldPreset::Amplified
-            && (bp.terrain.height_scale - 1.0).abs() < 1e-6
+        let raw_scale = bp.terrain.height_scale;
+        let height_scale = if !raw_scale.is_finite() {
+            1.0
+        } else if bp.terrain.preset == crate::packs::WorldPreset::Amplified
+            && (raw_scale - 1.0).abs() < 1e-6
         {
             2.2
         } else {
-            bp.terrain.height_scale.max(0.0)
+            raw_scale.clamp(0.0, 8.0)
         };
         Self {
             preset: bp.terrain.preset,
-            sea_level: bp.terrain.sea_level,
-            base_height: bp.terrain.base_height,
+            sea_level,
+            base_height,
             height_scale,
-            continent_freq: bp.terrain.continent_freq.max(0.001),
+            continent_freq: if bp.terrain.continent_freq.is_finite() {
+                bp.terrain.continent_freq.max(0.001)
+            } else {
+                0.008
+            },
             caves_enabled: bp.terrain.caves_enabled,
-            cave_threshold: (bp.terrain.cave_threshold as f32).clamp(0.05, 0.99),
+            cave_threshold: if bp.terrain.cave_threshold.is_finite() {
+                (bp.terrain.cave_threshold as f32).clamp(0.05, 0.99)
+            } else {
+                0.72
+            },
             aquifers_enabled: bp.terrain.aquifers_enabled,
             tree_chance_pct,
             allowed_biomes,
             ores,
-            bedrock_floor_y: bp.terrain.bedrock_floor_y,
-            build_limit_y: bp
-                .terrain
-                .build_limit_y
-                .max(bp.terrain.bedrock_floor_y + 16),
+            bedrock_floor_y,
+            build_limit_y,
             flat_layers,
         }
     }
@@ -781,44 +895,101 @@ impl OverworldGenerator {
                 -64
             };
         }
-        if let Some(ref bp) = self.blueprint {
+        // D-02: el bioma se evalua siempre, tambien en Amplified/base_height custom.
+        let biome = self.biome_at(x, z);
+        let Some(ref bp) = self.blueprint else {
+            // Sin blueprint: comportamiento historico.
             if (-4..=4).contains(&x) && (-4..=4).contains(&z) {
-                return 63.clamp(bp.bedrock_floor_y + 1, bp.build_limit_y - 4);
+                return 63;
             }
-            if bp.preset == crate::packs::WorldPreset::Amplified
-                || (bp.height_scale - 1.0).abs() > 1e-6
-                || bp.base_height != 61
-                || (bp.continent_freq - 0.008).abs() > 1e-6
-            {
-                let scale_px = ((0.128 / bp.continent_freq) as f32).clamp(4.0, 128.0);
-                let n = Self::smooth_noise_scaled(self.seed, x, z, scale_px);
-                let delta = ((n as f64 * 12.0) * bp.height_scale).round() as i32;
-                return (bp.base_height + delta)
-                    .clamp(bp.bedrock_floor_y + 1, bp.build_limit_y - 4);
+            let n = self.smooth_noise(x, z);
+            return match biome {
+                Biome::DeepOcean => 43 + (n * 5.0).round() as i32,
+                Biome::Ocean | Biome::WarmOcean | Biome::ColdOcean | Biome::FrozenOcean => {
+                    52 + (n * 5.0).round() as i32
+                }
+                Biome::River => 57 + (n * 2.0).round() as i32,
+                Biome::Swamp | Biome::MangroveSwamp => 60 + (n * 3.0).round() as i32,
+                Biome::Desert | Biome::Savanna | Biome::MushroomFields => {
+                    62 + (n * 4.0).round() as i32
+                }
+                Biome::Taiga | Biome::Jungle | Biome::PaleGarden => 62 + (n * 6.0).round() as i32,
+                Biome::Badlands => 63 + (n * 7.0).round() as i32,
+                Biome::Mountains | Biome::CherryGrove => 66 + (n * 16.0).round() as i32,
+                Biome::Plains
+                | Biome::Forest
+                | Biome::BirchForest
+                | Biome::DarkForest
+                | Biome::SnowyPlains => 61 + (n * 5.0).round() as i32,
+            };
+        };
+
+        let floor = bp.bedrock_floor_y + 1;
+        let ceiling = bp.build_limit_y - 4;
+        let default_profile = bp.preset != crate::packs::WorldPreset::Amplified
+            && (bp.height_scale - 1.0).abs() <= 1e-6
+            && bp.base_height == 61
+            && (bp.continent_freq - 0.008).abs() <= 1e-6;
+
+        if default_profile {
+            if (-4..=4).contains(&x) && (-4..=4).contains(&z) {
+                return 63.clamp(floor, ceiling);
             }
+            let n = self.smooth_noise(x, z);
+            let (base, amp) = match biome {
+                Biome::DeepOcean => (43, 5.0),
+                Biome::Ocean | Biome::WarmOcean | Biome::ColdOcean | Biome::FrozenOcean => {
+                    (52, 5.0)
+                }
+                Biome::River => (57, 2.0),
+                Biome::Swamp | Biome::MangroveSwamp => (60, 3.0),
+                Biome::Desert | Biome::Savanna | Biome::MushroomFields => (62, 4.0),
+                Biome::Taiga | Biome::Jungle | Biome::PaleGarden => (62, 6.0),
+                Biome::Badlands => (63, 7.0),
+                Biome::Mountains | Biome::CherryGrove => (66, 16.0),
+                Biome::Plains
+                | Biome::Forest
+                | Biome::BirchForest
+                | Biome::DarkForest
+                | Biome::SnowyPlains => (61, 5.0),
+            };
+            return (base + (n * amp).round() as i32).clamp(floor, ceiling);
         }
-        // Mantener (0, 0) en y=63 para que el spawn inicial coincida con SPAWN_EYE_Y.
-        if (-4..=4).contains(&x) && (-4..=4).contains(&z) {
-            return 63;
+
+        // Perfil custom: ruido escalado por continent_freq.
+        let scale_px = ((0.128 / bp.continent_freq) as f32).clamp(4.0, 128.0);
+        let n = Self::smooth_noise_scaled(self.seed, x, z, scale_px);
+        let sea = bp.sea_level;
+
+        // Oceanos y rios: lecho relativo a sea_level, siempre por debajo del agua.
+        if biome.is_ocean() || biome == Biome::River {
+            let offset = match biome {
+                Biome::DeepOcean => -14.0,
+                Biome::River => -5.0,
+                _ => -8.0,
+            };
+            let amp = match biome {
+                Biome::River => 2.0,
+                _ => 5.0,
+            };
+            let raw = sea + (offset + n * amp).round() as i32;
+            let hi = sea.saturating_sub(1).max(floor);
+            return raw.clamp(floor.min(hi), hi).min(ceiling);
         }
-        let n = self.smooth_noise(x, z);
-        match self.biome_at(x, z) {
-            Biome::DeepOcean => 43 + (n * 5.0).round() as i32,
-            Biome::Ocean | Biome::WarmOcean | Biome::ColdOcean | Biome::FrozenOcean => {
-                52 + (n * 5.0).round() as i32
-            }
-            Biome::River => 57 + (n * 2.0).round() as i32,
-            Biome::Swamp | Biome::MangroveSwamp => 60 + (n * 3.0).round() as i32,
-            Biome::Desert | Biome::Savanna | Biome::MushroomFields => 62 + (n * 4.0).round() as i32,
-            Biome::Taiga | Biome::Jungle | Biome::PaleGarden => 62 + (n * 6.0).round() as i32,
-            Biome::Badlands => 63 + (n * 7.0).round() as i32,
-            Biome::Mountains | Biome::CherryGrove => 66 + (n * 16.0).round() as i32,
-            Biome::Plains
-            | Biome::Forest
-            | Biome::BirchForest
-            | Biome::DarkForest
-            | Biome::SnowyPlains => 61 + (n * 5.0).round() as i32,
-        }
+
+        // Terrestre: perfil del bioma + desplazamiento de base_height + modulacion.
+        let profile = match biome {
+            Biome::Swamp | Biome::MangroveSwamp => 60,
+            Biome::Desert | Biome::Savanna | Biome::MushroomFields => 62,
+            Biome::Taiga | Biome::Jungle | Biome::PaleGarden => 62,
+            Biome::Badlands => 63,
+            Biome::Mountains | Biome::CherryGrove => 66,
+            _ => 61,
+        };
+        let shift = bp.base_height - 61;
+        let amp = 12.0f32 * bp.height_scale as f32;
+        let raw = profile + shift + (n * amp).round() as i32;
+        raw.clamp(floor, ceiling).max(bp.base_height)
     }
 
     fn tree_block_at(&self, x: i32, y: i32, z: i32) -> Option<u32> {
@@ -1032,6 +1203,14 @@ impl OverworldGenerator {
 }
 
 impl WorldGenerator for OverworldGenerator {
+    fn spawn_surface_y(&self, x: i32, z: i32) -> i32 {
+        self.surface_y(x, z)
+    }
+
+    fn uses_blueprint(&self) -> bool {
+        self.blueprint.is_some()
+    }
+
     fn biome_at_3d(&self, x: i32, y: i32, z: i32) -> i32 {
         let surface = self.biome_at(x, z).bedrock_id();
         if let Some(ref bp) = self.blueprint {
@@ -1271,6 +1450,16 @@ impl ChunkStore {
 
     pub fn air_id(&self) -> u32 {
         self.air_id
+    }
+
+    /// D-01: altura de superficie del generador para calcular el spawn seguro.
+    pub fn spawn_surface_y(&self, x: i32, z: i32) -> i32 {
+        self.generator.spawn_surface_y(x, z)
+    }
+
+    /// True si el generador usa un blueprint: el chunk no puede salir de la plantilla fija.
+    pub fn uses_blueprint(&self) -> bool {
+        self.generator.uses_blueprint()
     }
 
     /// Devuelve el `block_runtime_id` efectivo en `(x, y, z)`.
@@ -2480,5 +2669,171 @@ mod tests {
         assert!(!gen.is_cave(40, 15, 40));
         assert_eq!(gen.base_block(40, 15, 40), emerald_block);
         assert_eq!(gen.base_block(40, 5, 40), stone);
+    }
+
+    #[test]
+    fn malicious_world_blueprint_payload_is_clamped_without_panic() {
+        let mut bp = crate::packs::WorldBlueprint::default();
+        bp.terrain.bedrock_floor_y = -500;
+        bp.terrain.build_limit_y = 2_000_000_000;
+        bp.terrain.base_height = 1_000_000;
+        bp.terrain.sea_level = -999_999;
+        bp.terrain.height_scale = f64::NAN;
+        bp.terrain.flat_layers = Some(vec!["minecraft:stone".to_string(); 2000]);
+        bp.terrain.allowed_biomes = vec!["plains".to_string(); 200];
+        bp.ores = (0..200)
+            .map(|_| crate::packs::OreRule {
+                block: "minecraft:stone".to_string(),
+                min_y: 0,
+                max_y: 16,
+                ..Default::default()
+            })
+            .collect();
+
+        let compiled = CompiledOverworldBlueprint::from_blueprint(&bp, 0);
+        assert_eq!(compiled.bedrock_floor_y, -64);
+        assert!(compiled.build_limit_y <= 320);
+        assert!(compiled.build_limit_y >= compiled.bedrock_floor_y + 16);
+        assert!(compiled.base_height > compiled.bedrock_floor_y);
+        assert!(compiled.base_height <= compiled.build_limit_y - 4);
+        assert!(compiled.sea_level >= compiled.bedrock_floor_y);
+        assert!(compiled.sea_level < compiled.build_limit_y);
+        assert_eq!(compiled.height_scale, 1.0);
+        assert_eq!(compiled.flat_layers.len(), 384);
+        assert_eq!(compiled.ores.len(), 64);
+        assert_eq!(compiled.allowed_biomes.len(), 64);
+
+        // Un Amplified legítimo (height_scale = 1.0) sigue recibiendo el default 2.2.
+        let mut amp = crate::packs::WorldBlueprint::default();
+        amp.terrain.preset = crate::packs::WorldPreset::Amplified;
+        amp.terrain.height_scale = 1.0;
+        let amp_compiled = CompiledOverworldBlueprint::from_blueprint(&amp, 0);
+        assert_eq!(amp_compiled.height_scale, 2.2);
+    }
+
+    #[test]
+    fn resolve_blueprint_block_id_validates_and_applies_default_props() {
+        use crate::redstone::{block_state_hash_nbtx_props, NbtProp};
+        let air = 0xDEAD_BEEF;
+        let stone = block_state_hash_nbtx_props("minecraft:stone", &[]);
+
+        // Typo o nombre inventado: cae a stone, nunca a aire ni a un hash huerfano.
+        assert_eq!(
+            resolve_blueprint_block_id("minecraft:gold_blok", air),
+            stone
+        );
+        assert_eq!(
+            resolve_blueprint_block_id("minecraft:bloque_inventado", air),
+            stone
+        );
+        assert_ne!(resolve_blueprint_block_id("minecraft:gold_blok", air), air);
+
+        // Sin namespace se normaliza a minecraft:.
+        assert_eq!(
+            resolve_blueprint_block_id("gold_block", air),
+            block_state_hash_nbtx_props("minecraft:gold_block", &[])
+        );
+
+        // Propiedades NBTX por defecto.
+        assert_eq!(
+            resolve_blueprint_block_id("minecraft:oak_log", air),
+            block_state_hash_nbtx_props("minecraft:oak_log", &[NbtProp::Str("pillar_axis", "y")])
+        );
+        assert_eq!(
+            resolve_blueprint_block_id("minecraft:deepslate", air),
+            block_state_hash_nbtx_props("minecraft:deepslate", &[NbtProp::Str("pillar_axis", "y")])
+        );
+        assert_eq!(
+            resolve_blueprint_block_id("minecraft:water", air),
+            block_state_hash_nbtx_props("minecraft:water", &[NbtProp::Int("liquid_depth", 0)])
+        );
+    }
+
+    #[test]
+    fn amplified_keeps_oceans_and_rivers_below_sea_level() {
+        use crate::redstone::{block_state_hash_nbtx_props, NbtProp};
+        let air = 0;
+        let bedrock = 1;
+        let stone = 2;
+        let surface = 3;
+        let sand = 4;
+        let sandstone = 5;
+        let water =
+            block_state_hash_nbtx_props("minecraft:water", &[NbtProp::Int("liquid_depth", 0)]);
+
+        let mut bp = crate::packs::WorldBlueprint::default();
+        bp.terrain.preset = crate::packs::WorldPreset::Amplified;
+        bp.terrain.base_height = 76;
+        bp.terrain.height_scale = 2.35;
+        bp.terrain.sea_level = 62;
+
+        let gen = OverworldGenerator::new(2024, air, bedrock, stone, surface)
+            .with_biome_blocks(sand, sandstone, water)
+            .with_blueprint(&bp);
+
+        let sea = 62;
+        let mut terrestrial_ok = false;
+        let mut aquatic = 0;
+        for x in -64..=64 {
+            for z in -64..=64 {
+                let biome = gen.biome_at(x, z);
+                let sy = gen.surface_y(x, z);
+                if biome.is_ocean() || biome == Biome::River {
+                    assert!(
+                        sy < sea,
+                        "bioma {:?} en ({},{}) con surface={} >= sea_level",
+                        biome,
+                        x,
+                        z,
+                        sy
+                    );
+                    let at_sea = gen.base_block(x, sea, z);
+                    // FrozenOcean puede legitimamente devolver hielo en la superficie.
+                    assert!(
+                        at_sea == water || (biome == Biome::FrozenOcean && at_sea != air),
+                        "sin agua en {:?} ({},{})",
+                        biome,
+                        x,
+                        z
+                    );
+                    aquatic += 1;
+                } else if sy >= bp.terrain.base_height {
+                    terrestrial_ok = true;
+                }
+            }
+        }
+        assert!(aquatic > 0, "la semilla debe producir oceanos o rios");
+        assert!(terrestrial_ok, "debe haber columnas terrestres >= 76");
+    }
+
+    #[test]
+    fn superflat_spawn_chunk_is_not_the_flat_template() {
+        let air = 0u32;
+        let bedrock = 1u32;
+        let stone = 2u32;
+        let surface = 3u32;
+
+        let mut bp = crate::packs::WorldBlueprint::default();
+        bp.terrain.preset = crate::packs::WorldPreset::Superflat;
+        bp.terrain.bedrock_floor_y = -64;
+        bp.terrain.flat_layers = Some(vec![
+            "minecraft:bedrock".to_string(),
+            "minecraft:stone".to_string(),
+            "minecraft:stone".to_string(),
+            "minecraft:grass_block".to_string(),
+        ]);
+
+        let gen = OverworldGenerator::new(99, air, bedrock, stone, surface).with_blueprint(&bp);
+        let store = ChunkStore::new(air, Box::new(gen));
+        assert_eq!(store.spawn_surface_y(0, 0), -61);
+
+        let custom = store
+            .snapshot_chunk_build(0, 0)
+            .build_chunk_payload_for_dim(1, 0);
+        let template = crate::runtime::build_spawn_chunk_payload_nbtx();
+        assert_ne!(
+            custom, template,
+            "el chunk (0,0) de Superflat no debe ser el template plano y=63"
+        );
     }
 }
