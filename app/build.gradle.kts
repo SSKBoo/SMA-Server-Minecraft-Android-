@@ -95,8 +95,12 @@ android {
     }
 
     sourceSets {
-        getByName("main") {
-            jniLibs.srcDirs("src/main/jniLibs")
+        // Ola 49: cada flavor usa su propio .so (server-full vs mesh-client-only).
+        getByName("server") {
+            jniLibs.srcDirs("src/server/jniLibs")
+        }
+        getByName("client") {
+            jniLibs.srcDirs("src/client/jniLibs")
         }
     }
 }

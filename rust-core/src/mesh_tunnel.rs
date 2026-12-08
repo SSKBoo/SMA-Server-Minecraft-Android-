@@ -57,7 +57,7 @@ pub fn build_raknet_unconnected_pong(
     let payload = format!(
         "MCPE;{};{};1.26.60;1;10;{};BedrockDroid Mesh;Survival;1;{};{};",
         motd,
-        crate::runtime::TARGET_BEDROCK_PROTOCOL,
+        crate::TARGET_BEDROCK_PROTOCOL,
         server_guid,
         local_port,
         local_port

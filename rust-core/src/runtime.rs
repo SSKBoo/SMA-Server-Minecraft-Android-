@@ -967,7 +967,7 @@ pub(crate) fn cleanup_disconnected_peer(sid: u64, remote_addr: SocketAddr) {
 }
 
 pub const TARGET_BEDROCK_VERSION: &str = "26.60";
-pub const TARGET_BEDROCK_PROTOCOL: u32 = 2225;
+pub const TARGET_BEDROCK_PROTOCOL: u32 = crate::TARGET_BEDROCK_PROTOCOL;
 /// Versión semántica interna que espera bedrock-rs (V2225::GAME_VERSION) y clientes Android 26.60/26.62 en el MOTD.
 pub const MOTD_ADVERTISED_VERSION: &str = "1.26.60";
 

@@ -17,10 +17,18 @@ path = "src/bin/mesh_client_cli.rs"
 [[bin]]
 name = "bdpack-tool"
 path = "src/bin/bdpack_tool.rs"
+required-features = ["server-full"]
+
+[[bin]]
+name = "dev_server"
+path = "src/bin/dev_server.rs"
+required-features = ["server-full"]
 
 [features]
-# Fase 3: protocol-core + transport-nethernet (acacia-nethernet 0.1.0 + acacia-session 0.1.0) activos por defecto
-default = ["protocol-core", "transport-nethernet", "embedded-registries"]
+# Por defecto: servidor completo (comportamiento historico).
+default = ["server-full"]
+# Cliente Mesh slim: solo mesh_tunnel + hooks JNI del cliente.
+mesh-client-only = []
 embedded-registries = []
 protocol-core = [
     "dep:bedrock",
@@ -32,7 +40,27 @@ protocol-core = [
 auth-xbl = ["protocol-core", "bedrock/auth-ureq"]
 world-level = ["protocol-core", "bedrock/level"]
 transport-nethernet = []
-full-server = ["protocol-core", "auth-xbl", "world-level", "transport-nethernet"]
+# Todo el servidor (modulos runtime/world/storage y crates pesados).
+server-full = [
+    "protocol-core",
+    "auth-xbl",
+    "world-level",
+    "transport-nethernet",
+    "embedded-registries",
+    "dep:acacia-nethernet",
+    "dep:acacia-session",
+    "dep:p384",
+    "dep:sha1",
+    "dep:sha2",
+    "dep:aes",
+    "dep:ctr",
+    "dep:crc32fast",
+    "dep:uuid",
+    "dep:bytes",
+    "dep:flate2",
+    "dep:backtrace",
+]
+full-server = ["server-full"]
 
 [dependencies]
 # Protocolo y tipos core de Minecraft Bedrock (rev fijado para reproducibilidad CI)
@@ -40,23 +68,23 @@ bedrock = { git = "https://github.com/bedrock-crustaceans/bedrock-rs.git", rev =
 
 # Transporte NetherNet (WebRTC ICE/DTLS/SCTP + seÃƒÂ±alizaciÃƒÂ³n HTTP /v1/join) y capa de sesiÃƒÂ³n Bedrock 26.60+
 # Nota P3: crates.io publica acacia-nethernet 0.1.0 (depende de str0m ^0.24.0; Cargo.lock regenerado en CI toma el parche 0.24.x mÃƒÂ¡s reciente)
-acacia-nethernet = "0.1.0"
-acacia-session = "0.1.0"
-p384 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8"] }
+acacia-nethernet = { version = "0.1.0", optional = true }
+acacia-session = { version = "0.1.0", optional = true }
+p384 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8"], optional = true }
 rand_core = { version = "0.6", features = ["getrandom"] }
-sha1 = "0.10"
-sha2 = "0.10"
-aes = "0.8"
-ctr = "0.9"
-crc32fast = "1.5"
+sha1 = { version = "0.10", optional = true }
+sha2 = { version = "0.10", optional = true }
+aes = { version = "0.8", optional = true }
+ctr = { version = "0.9", optional = true }
+crc32fast = { version = "1.5", optional = true }
 
 # UUID v2225 (nbtx y facet se resuelven exclusivamente de forma unificada vÃƒÂ­a [patch.crates-io] para evitar ^4.0 en crates.io y duplicidad de facet-core)
-uuid = { version = "1.11.0", features = ["v4", "serde"] }
+uuid = { version = "1.11.0", features = ["v4", "serde"], optional = true }
 
 # Runtime asÃƒÂ­ncrono multi-hilo para NetherNet, seÃƒÂ±alizaciÃƒÂ³n HTTP y Game Loop
-tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 tokio-util = { version = "0.7", features = ["rt"] }
-bytes = "1.8"
+bytes = { version = "1.8", optional = true }
 
 # Puente JNI, red nativa, serializaciÃƒÂ³n y logging Android
 jni = "0.21"
@@ -64,8 +92,8 @@ socket2 = "0.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 log = "0.4"
-backtrace = "0.3"
-flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
+backtrace = { version = "0.3", optional = true }
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"], optional = true }
 
 # Túnel Mesh cifrado autocontenido (Noise IKpsk2 + X25519 + ChaCha20-Poly1305 + BLAKE2s)
 snow = { version = "0.10", default-features = false, features = ["default-resolver", "default-resolver-crypto", "std"] }
@@ -108,3 +136,4 @@ facet-macros-impl = { git = "https://github.com/SSKBoo/facet-SD.git", rev = "58a
 
 [patch."https://github.com/bedrock-crustaceans/nbtx"]
 nbtx = { git = "https://github.com/SSKBoo/nbtx-SD.git", rev = "956fe5425c57c918087cfb8ef0e556004d97e892" }
+

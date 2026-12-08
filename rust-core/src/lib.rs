@@ -1,68 +1,131 @@
 #![allow(unused_crate_dependencies)]
 
+#[cfg(feature = "server-full")]
 pub mod addons;
+#[cfg(feature = "server-full")]
 pub mod advancements;
+#[cfg(feature = "server-full")]
 pub mod anvil;
+#[cfg(feature = "server-full")]
 pub mod auth_online;
+#[cfg(feature = "server-full")]
 pub mod backup;
+#[cfg(feature = "server-full")]
 pub mod bdpack;
+#[cfg(feature = "server-full")]
 pub mod block_catalog;
+#[cfg(feature = "server-full")]
 pub mod bosses;
+#[cfg(feature = "server-full")]
 pub mod brewing;
+#[cfg(feature = "server-full")]
 pub mod bridge;
+#[cfg(feature = "server-full")]
 pub mod combat_mobility;
+#[cfg(feature = "server-full")]
 pub mod command_blocks;
+#[cfg(feature = "server-full")]
 pub mod config;
+#[cfg(feature = "server-full")]
 pub mod containers;
+#[cfg(feature = "server-full")]
 pub mod copper_sculk;
+#[cfg(feature = "server-full")]
 pub mod crafting;
+#[cfg(feature = "server-full")]
 pub mod datapacks;
+#[cfg(feature = "server-full")]
 pub mod dimensions;
+#[cfg(feature = "server-full")]
 pub mod drops;
+#[cfg(feature = "server-full")]
 pub mod effects;
+#[cfg(feature = "server-full")]
 pub mod enchanting;
+#[cfg(feature = "server-full")]
 pub mod entities;
+#[cfg(feature = "server-full")]
 pub mod experimental;
+#[cfg(feature = "server-full")]
 pub mod falling_blocks;
+#[cfg(feature = "server-full")]
 pub mod farming;
+#[cfg(feature = "server-full")]
 pub mod fishing;
+#[cfg(feature = "server-full")]
 pub mod fluids;
+#[cfg(feature = "server-full")]
 pub mod inventory;
+#[cfg(feature = "server-full")]
 pub mod item_catalog;
+#[cfg(feature = "server-full")]
 pub mod java_proto;
+#[cfg(feature = "server-full")]
 pub mod json_packs;
+#[cfg(feature = "server-full")]
 pub mod leveldb_store;
+#[cfg(feature = "server-full")]
 pub mod lighting;
+#[cfg(feature = "server-full")]
 pub mod maps_books;
 pub mod mesh_tunnel;
+#[cfg(feature = "server-full")]
 pub mod metrics;
 pub mod net;
+#[cfg(feature = "server-full")]
 pub mod packs;
+#[cfg(feature = "server-full")]
 pub mod pathfinding;
+#[cfg(feature = "server-full")]
 pub mod perf;
+#[cfg(feature = "server-full")]
 pub mod physics;
+#[cfg(feature = "server-full")]
 pub mod plugins_wasm;
+#[cfg(feature = "server-full")]
 pub mod portals;
+#[cfg(feature = "server-full")]
 pub mod projectiles;
+#[cfg(feature = "server-full")]
 pub mod raids;
+#[cfg(feature = "server-full")]
 pub mod redstone;
+#[cfg(feature = "server-full")]
 pub mod runtime;
+#[cfg(feature = "server-full")]
 pub mod scheduler;
+#[cfg(feature = "server-full")]
 pub mod scoreboard;
+#[cfg(feature = "server-full")]
 pub mod script_engine;
+#[cfg(feature = "server-full")]
 pub mod storage;
+#[cfg(feature = "server-full")]
 pub mod structures;
+#[cfg(feature = "server-full")]
 pub mod survival;
+#[cfg(feature = "server-full")]
 pub mod tools;
+#[cfg(feature = "server-full")]
 pub mod trading;
+#[cfg(feature = "server-full")]
 pub mod vehicles;
+#[cfg(feature = "server-full")]
 pub mod weather;
+#[cfg(feature = "server-full")]
 pub mod world;
 
-use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
+/// Protocolo Bedrock soportado por el motor (compartido entre server y cliente Mesh).
+pub const TARGET_BEDROCK_PROTOCOL: u32 = 2225;
+
+#[cfg(feature = "server-full")]
+use jni::objects::{GlobalRef, JValue};
+use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jint, jstring, JNI_FALSE, JNI_TRUE, JNI_VERSION_1_6};
 use jni::JNIEnv;
+#[cfg(feature = "server-full")]
 use std::path::PathBuf;
+#[cfg(feature = "server-full")]
 use std::sync::Arc;
 
 #[no_mangle]
@@ -71,10 +134,37 @@ pub extern "system" fn JNI_OnLoad(
     _reserved: *mut std::ffi::c_void,
 ) -> jint {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime::init_android_logging();
-        runtime::init_native_signal_handlers();
+        #[cfg(feature = "server-full")]
+        {
+            runtime::init_android_logging();
+            runtime::init_native_signal_handlers();
+        }
+        #[cfg(not(feature = "server-full"))]
+        {
+            init_client_logging();
+        }
     }));
     JNI_VERSION_1_6
+}
+
+/// Logging minimo para el cliente Mesh (sin runtime.rs). Instala un panic hook que
+/// solo escribe en logcat, sin tocar archivos ni callbacks del servidor.
+#[cfg(not(feature = "server-full"))]
+fn init_client_logging() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        #[cfg(target_os = "android")]
+        {
+            android_logger::init_once(
+                android_logger::Config::default()
+                    .with_max_level(log::LevelFilter::Info)
+                    .with_tag("BedrockDroidMesh"),
+            );
+        }
+        std::panic::set_hook(Box::new(|panic_info| {
+            log::error!("[RustPanic][mesh-client] {}", panic_info);
+        }));
+    });
 }
 
 fn into_jstring_or_null(env: &JNIEnv, text: String) -> jstring {
@@ -107,6 +197,19 @@ pub fn copy_jbyte_array_safe(env: &JNIEnv, array: &JByteArray) -> Result<Vec<u8>
     Ok(raw.into_iter().map(|b| b as u8).collect())
 }
 
+#[cfg(not(feature = "server-full"))]
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_registerCrashCallback(
+    _env: JNIEnv,
+    _class: JClass,
+    _crash_log_path: JString,
+    _listener: JObject,
+) {
+    init_client_logging();
+    log::info!("[RustJNI] registerCrashCallback (mesh-client-only): sin captura nativa de panics");
+}
+
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_registerCrashCallback(
     mut env: JNIEnv,
@@ -173,6 +276,17 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_regi
     }));
 }
 
+#[cfg(not(feature = "server-full"))]
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setCrashProtectionEnabled(
+    _env: JNIEnv,
+    _class: JClass,
+    _enabled: jboolean,
+) {
+    init_client_logging();
+}
+
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setCrashProtectionEnabled(
     _env: JNIEnv,
@@ -184,6 +298,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setC
     }));
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_registerPlayerCallback(
     env: JNIEnv,
@@ -253,6 +368,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_regi
     }));
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_pollConnectedPlayerStatus(
     env: JNIEnv,
@@ -275,6 +391,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_poll
     into_jstring_or_null(&env, json)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getLastBlueprintParseWarning(
     env: JNIEnv,
@@ -296,6 +413,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getL
     into_jstring_or_null(&env, warning)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_reloadPacksAndWorld(
     mut env: JNIEnv,
@@ -319,6 +437,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_relo
     into_jstring_or_null(&env, json)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_initRuntime(
     mut env: JNIEnv,
@@ -424,6 +543,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_init
     into_jstring_or_null(&env, msg)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_probeNetworkAndUpnp(
     env: JNIEnv,
@@ -468,6 +588,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_prob
     into_jstring_or_null(&env, report)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_readSoCTopologyJson(
     env: JNIEnv,
@@ -489,6 +610,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_read
     into_jstring_or_null(&env, json)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_sendPingCommand(
     env: JNIEnv,
@@ -517,6 +639,19 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_send
     into_jstring_or_null(&env, result)
 }
 
+#[cfg(not(feature = "server-full"))]
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_shutdownRuntime(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = mesh_tunnel::set_mesh_role_json("{\"role\":\"off\"}");
+        let _ = mesh_tunnel::stop_embedded_relay_json();
+    }));
+}
+
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_shutdownRuntime(
     _env: JNIEnv,
@@ -535,6 +670,17 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_shut
     }
 }
 
+#[cfg(not(feature = "server-full"))]
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_unregisterCallbacks(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    init_client_logging();
+    log::info!("[RustJNI] unregisterCallbacks (mesh-client-only): no-op");
+}
+
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_unregisterCallbacks(
     _env: JNIEnv,
@@ -546,6 +692,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_unre
     }));
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_pollServerMetricsJson(
     env: JNIEnv,
@@ -558,6 +705,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_poll
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_executeServerConsoleCommand(
     mut env: JNIEnv,
@@ -572,6 +720,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_exec
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_createWorldBackup(
     mut env: JNIEnv,
@@ -586,6 +735,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_crea
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listWorldBackupsJson(
     env: JNIEnv,
@@ -598,6 +748,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_list
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_restoreWorldBackup(
     mut env: JNIEnv,
@@ -612,6 +763,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_rest
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listScheduledTasksJson(
     env: JNIEnv,
@@ -624,6 +776,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_list
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_addScheduledTask(
     mut env: JNIEnv,
@@ -648,6 +801,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_addS
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_toggleScheduledTask(
     _env: JNIEnv,
@@ -666,6 +820,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_togg
     }
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_deleteScheduledTask(
     _env: JNIEnv,
@@ -683,6 +838,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_dele
     }
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setHardwareTier(
     mut env: JNIEnv,
@@ -698,6 +854,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setH
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getHardwareProfileJson(
     env: JNIEnv,
@@ -710,6 +867,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getH
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listWorldsJson(
     mut env: JNIEnv,
@@ -727,6 +885,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_list
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_createWorldJson(
     mut env: JNIEnv,
@@ -745,6 +904,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_crea
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_selectActiveWorld(
     mut env: JNIEnv,
@@ -761,6 +921,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_sele
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_inspectMcworldPlan(
     mut env: JNIEnv,
@@ -779,6 +940,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_insp
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_applyMcworldImport(
     mut env: JNIEnv,
@@ -798,6 +960,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_appl
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listWorldPacksJson(
     mut env: JNIEnv,
@@ -812,6 +975,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_list
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_toggleWorldPack(
     mut env: JNIEnv,
@@ -833,6 +997,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_togg
     }
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getOpsJson(
     mut env: JNIEnv,
@@ -847,6 +1012,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getO
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setOpLevel(
     mut env: JNIEnv,
@@ -868,6 +1034,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setO
     }
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listOnlinePlayersJson(
     env: JNIEnv,
@@ -880,6 +1047,25 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_list
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(not(feature = "server-full"))]
+#[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setMeshRoleJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    config_json: JString,
+) -> jstring {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cfg = get_jstring_safe(&mut env, &config_json).unwrap_or_default();
+        match mesh_tunnel::set_mesh_role_json(&cfg) {
+            Ok(snap) => serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string()),
+            Err(e) => format!("{{\"error\":{:?}}}", e),
+        }
+    }))
+    .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
+    into_jstring_or_null(&env, res)
+}
+
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setMeshRoleJson(
     mut env: JNIEnv,
@@ -899,8 +1085,13 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getM
     env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(runtime::get_mesh_status_json))
-        .unwrap_or_else(|_| "{}".to_string());
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        mesh_tunnel::mesh_manager()
+            .lock()
+            .map(|m| serde_json::to_string(&m.status()).unwrap_or_else(|_| "{}".to_string()))
+            .unwrap_or_else(|_| "{}".to_string())
+    }))
+    .unwrap_or_else(|_| "{}".to_string());
     into_jstring_or_null(&env, res)
 }
 
@@ -946,6 +1137,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getE
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listJsonPacksJson(
     mut env: JNIEnv,
@@ -967,6 +1159,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_list
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_readJsonPack(
     mut env: JNIEnv,
@@ -987,6 +1180,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_read
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_saveJsonPack(
     mut env: JNIEnv,
@@ -1009,6 +1203,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_save
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_selectActiveJsonPack(
     mut env: JNIEnv,
@@ -1029,6 +1224,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_sele
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_reloadJsonPacks(
     env: JNIEnv,
@@ -1054,7 +1250,13 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_crea
         let d = get_jstring_safe(&mut env, &direct_addr).unwrap_or_default();
         let r = get_jstring_safe(&mut env, &relay_url).unwrap_or_default();
         let room = get_jstring_safe(&mut env, &room_id).unwrap_or_default();
-        runtime::create_mesh_invite(&d, &r, &room)
+        mesh_tunnel::mesh_manager()
+            .lock()
+            .map(|m| match m.create_invite(&d, &r, &room) {
+                Ok(inv) => inv,
+                Err(e) => format!("ERR:{}", e),
+            })
+            .unwrap_or_else(|_| "ERR:mutex".to_string())
     }))
     .unwrap_or_else(|_| "ERR:panic".to_string());
     into_jstring_or_null(&env, res)
@@ -1065,8 +1267,13 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_rota
     env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(runtime::rotate_mesh_keypair))
-        .unwrap_or_default();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        mesh_tunnel::mesh_manager()
+            .lock()
+            .map(|mut m| m.rotate_keypair())
+            .unwrap_or_default()
+    }))
+    .unwrap_or_default();
     into_jstring_or_null(&env, res)
 }
 
@@ -1079,7 +1286,13 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setM
     let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if let Ok(bytes) = copy_jbyte_array_safe(&env, &secret) {
             if let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice()) {
-                return runtime::set_mesh_secret_key(arr);
+                return mesh_tunnel::mesh_manager()
+                    .lock()
+                    .map(|mut m| {
+                        m.set_secret_key(arr);
+                        true
+                    })
+                    .unwrap_or(false);
             }
         }
         false
@@ -1092,6 +1305,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setM
     }
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getExperimentalPacksJson(
     mut env: JNIEnv,
@@ -1106,6 +1320,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getE
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setExperimentalPackEnabled(
     mut env: JNIEnv,
@@ -1127,6 +1342,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setE
     }
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getOptionalAssetCatalogJson(
     mut env: JNIEnv,
@@ -1141,6 +1357,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getO
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_registerOptionalAssetPack(
     mut env: JNIEnv,
@@ -1159,6 +1376,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_regi
     into_jstring_or_null(&env, res)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_removeOptionalAssetPack(
     mut env: JNIEnv,
@@ -1179,6 +1397,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_remo
     }
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setCicadaLanguage(
     mut env: JNIEnv,
@@ -1200,6 +1419,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setC
     }
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_purgeVoiceConsent(
     mut env: JNIEnv,
@@ -1218,6 +1438,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_purg
     }
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getServerConfigJson(
     mut env: JNIEnv,
@@ -1232,6 +1453,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getS
     into_jstring_or_null(&env, out)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_updateServerConfigJson(
     mut env: JNIEnv,
@@ -1248,6 +1470,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_upda
     into_jstring_or_null(&env, out)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_inspectBdpackPlan(
     mut env: JNIEnv,
@@ -1262,6 +1485,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_insp
     into_jstring_or_null(&env, out)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_importAndActivateBdpack(
     mut env: JNIEnv,
@@ -1279,6 +1503,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_impo
     into_jstring_or_null(&env, out)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_listInstalledBdpacksJson(
     mut env: JNIEnv,
@@ -1293,6 +1518,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_list
     into_jstring_or_null(&env, out)
 }
 
+#[cfg(feature = "server-full")]
 #[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_setBdpackActive(
     mut env: JNIEnv,
