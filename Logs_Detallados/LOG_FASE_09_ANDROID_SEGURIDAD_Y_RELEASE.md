@@ -344,3 +344,33 @@ APKs Debug retirados de Drive y movidos a `C:\IA\_retired_debug_apks\`
 (`BedrockDroid-Server-v0.21.1-debug.apk`, `BedrockDroid-MeshClient-v0.21.1-debug.apk`).
 
 Logs 07/08/09 copiados tambien a `C:\IA\BedrockDroid_Audit_Logs\`.
+
+### 8.6 "Recargar" propio de JsonPackSection (nota menor)
+
+`reloadJsonPacks` (JNI) llamaba `packs::reload_active_packs` directo, sin limpiar el aviso previo.
+Ahora delega en `runtime::reload_json_packs(engine_dir)`, que:
+
+- Devuelve error sin tocar el aviso si `current_packs_engine_dir()` esta vacio.
+- Limpia `clear_blueprint_parse_warning()` una vez (entrada de usuario).
+- Recarga `reload_active_packs` y devuelve JSON con `ok`/`error`/`warning`.
+
+Test: `reload_json_packs_clears_previous_pack_warning` (pack roto -> warning; corregido ->
+`warning` vacio y `ok=true`).
+
+Rebuild asociado:
+
+```
+cargo test --lib --test-threads=12 -> 253 passed; 0 failed; 2 ignored
+cargo ndk ... --release --locked    -> OK en 2m 40s
+llvm-readelf LOAD                   -> 4/4 Align 0x4000
+gradle tests + debug + release      -> BUILD SUCCESSFUL (41s, cache)
+Kotlin tests server/client          -> 21 + 21, 0 failures
+apksigner / zipalign                -> OK
+```
+
+Drive (supersede los hashes de 8.5):
+
+| Archivo | SHA-256 |
+|---|---|
+| `BedrockDroid-Server-v0.21.1.apk` | `ED49F7B4986420207346E137C868C1B71D6DE66B7F28F10C6D2D258466019717` |
+| `BedrockDroid-MeshClient-v0.21.1.apk` | `814D317D92B8FA43853D50DD5010EAB43A21150FE5AC6E7D93AE7AF0B6C00F34` |

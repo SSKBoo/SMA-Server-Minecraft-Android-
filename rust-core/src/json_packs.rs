@@ -1000,4 +1000,37 @@ mod tests {
         set_active_world_blueprint(None);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn reload_json_packs_clears_previous_pack_warning() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = temp_engine_dir("reloadjsonwarn");
+        let dir_str = dir.to_str().unwrap();
+        ensure_default_packs(dir_str).unwrap();
+
+        let sel = load_active_packs(dir_str).unwrap();
+        let path = area_dir(dir_str, "worlds").unwrap().join(&sel.worlds);
+        let valid_json = fs::read_to_string(&path).unwrap();
+
+        fs::write(&path, "{ json roto").unwrap();
+        crate::storage::clear_blueprint_parse_warning();
+        reload_active_packs(dir_str).unwrap();
+        assert!(crate::storage::last_blueprint_parse_warning().is_some());
+
+        fs::write(&path, valid_json).unwrap();
+        let raw = crate::runtime::reload_json_packs(dir_str);
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["ok"], true, "respuesta: {}", raw);
+        assert!(
+            parsed["warning"].as_str().unwrap_or_default().is_empty(),
+            "Recargar debe limpiar el aviso previo: {}",
+            raw
+        );
+        assert!(crate::storage::last_blueprint_parse_warning().is_none());
+
+        set_active_world_blueprint(None);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -476,6 +476,32 @@ pub(crate) fn active_world_id_for_runtime() -> String {
     crate::storage::active_world_id(&wb, &fallback)
 }
 
+/// Recarga solo los JSON packs (boton "Recargar" de JsonPackSection) limpiando una vez
+/// el aviso previo. Mantiene la misma semantica que las demas entradas de usuario.
+pub fn reload_json_packs(engine_dir: &str) -> String {
+    let base = engine_dir.trim();
+    if base.is_empty() {
+        return serde_json::json!({
+            "error": "sin engine_dir de packs (abre un mundo o inicia el servidor)",
+        })
+        .to_string();
+    }
+    crate::storage::clear_blueprint_parse_warning();
+    match crate::packs::reload_active_packs(base) {
+        Ok(sel) => serde_json::json!({
+            "ok": true,
+            "active": sel,
+            "warning": crate::storage::last_blueprint_parse_warning().unwrap_or_default(),
+        })
+        .to_string(),
+        Err(e) => serde_json::json!({
+            "error": e,
+            "warning": crate::storage::last_blueprint_parse_warning().unwrap_or_default(),
+        })
+        .to_string(),
+    }
+}
+
 /// B-02: recarga packs + stores con un `engine_dir` explicito (funciona con el servidor
 /// detenido, sin depender de `ENGINE_CTX`). Limpia el aviso una sola vez y devuelve JSON
 /// con el warning resultante.

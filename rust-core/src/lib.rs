@@ -1036,10 +1036,7 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_relo
 ) -> jstring {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let dir = packs::current_packs_engine_dir();
-        match packs::reload_active_packs(&dir) {
-            Ok(sel) => serde_json::json!({ "ok": true, "active": sel }).to_string(),
-            Err(e) => serde_json::json!({ "error": e }).to_string(),
-        }
+        runtime::reload_json_packs(&dir)
     }))
     .unwrap_or_else(|_| "{\"error\":\"panic\"}".to_string());
     into_jstring_or_null(&env, res)
