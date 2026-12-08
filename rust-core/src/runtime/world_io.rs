@@ -1418,6 +1418,13 @@ mod tests {
         let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous_generator = server_config()
+            .lock()
+            .map(|c| c.generator.clone())
+            .unwrap_or_default();
+        if let Ok(mut cfg) = server_config().lock() {
+            cfg.generator = "overworld".to_string();
+        }
 
         let base = temp_base("freeze_prev");
         let wdir = base.join("MundoViejo");
@@ -1446,6 +1453,9 @@ mod tests {
         assert_eq!(second.seed, Some(4242));
 
         crate::packs::set_active_world_blueprint(None);
+        if let Ok(mut cfg) = server_config().lock() {
+            cfg.generator = previous_generator;
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

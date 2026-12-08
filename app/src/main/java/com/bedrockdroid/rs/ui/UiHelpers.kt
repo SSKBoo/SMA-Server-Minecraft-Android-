@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,7 +45,7 @@ fun HelpTooltipIcon(
         modifier = modifier.size(28.dp)
     ) {
         Icon(
-            imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+            imageVector = BedrockIcons.HelpOutline,
             contentDescription = "Ayuda: $title",
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(18.dp)

@@ -46,6 +46,8 @@ pub enum UnifiedEvent {
         z: i32,
         bedrock_id: u32,
         java_state_id: i32,
+        origin: ClientEdition,
+        actor_entity_id: Option<u64>,
     },
 }
 
@@ -150,6 +152,20 @@ pub fn pack_java_block_pos(x: i32, y: i32, z: i32) -> i64 {
         | (i64::from(y) & 0xFFF)
 }
 
+/// Inversa exacta de `pack_java_block_pos` con extension de signo 26/26/12.
+#[inline]
+pub fn unpack_java_block_pos(packed: i64) -> (i32, i32, i32) {
+    #[inline]
+    fn sign_extend(value: i32, bits: u32) -> i32 {
+        let shift = 32 - bits;
+        (value << shift) >> shift
+    }
+    let x = sign_extend(((packed >> 38) & 0x3FF_FFFF) as i32, 26);
+    let z = sign_extend(((packed >> 12) & 0x3FF_FFFF) as i32, 26);
+    let y = sign_extend((packed & 0xFFF) as i32, 12);
+    (x, y, z)
+}
+
 pub struct CanonicalBlockMap {
     pub bedrock_air: u32,
     pub bedrock_stone: u32,
@@ -168,6 +184,27 @@ impl CanonicalBlockMap {
         for (be, je) in pairs {
             be_to_je.insert(be, je);
             je_to_be.insert(je, be);
+        }
+        // Alias de propiedades obligatorias: el hash con estado resuelve al mismo
+        // java_state que su bloque base (sin duplicar entradas en je_to_be).
+        for (name, props) in [
+            (
+                "minecraft:oak_log",
+                &[crate::redstone::NbtProp::Str("pillar_axis", "y")][..],
+            ),
+            (
+                "minecraft:torch",
+                &[crate::redstone::NbtProp::Str(
+                    "torch_facing_direction",
+                    "top",
+                )][..],
+            ),
+        ] {
+            let base = block_state_hash_nbtx_props(name, &[]);
+            if let Some(&je) = be_to_je.get(&base) {
+                let alias = block_state_hash_nbtx_props(name, props);
+                be_to_je.insert(alias, je);
+            }
         }
         Self {
             bedrock_air,
@@ -228,24 +265,31 @@ mod tests {
     }
 
     #[test]
+    fn pack_and_unpack_java_block_pos_roundtrips_negative_coords() {
+        for &(x, y, z) in &[
+            (0i32, 0i32, 0i32),
+            (-1, -64, -15),
+            (12, 64, 34),
+            (-64, -1, -1),
+            (319, 319, -300_000),
+            (300_000, 64, -300_000),
+            (-300_000, -64, 300_000),
+            (33_554_431, 2047, -33_554_432),
+        ] {
+            let packed = pack_java_block_pos(x, y, z);
+            assert_eq!(
+                unpack_java_block_pos(packed),
+                (x, y, z),
+                "roundtrip fallo para {:?}",
+                (x, y, z)
+            );
+        }
+    }
+
+    #[test]
     fn pack_java_block_pos_handles_negative_coordinates() {
         let packed = pack_java_block_pos(-1, -64, -15);
-        // Desempaquetar con extensión de signo de 26/26/12 bits.
-        let ux = ((packed >> 38) & 0x3FF_FFFF) as i32;
-        let x = if (ux & 0x200_0000) != 0 {
-            ux | !0x3FF_FFFF
-        } else {
-            ux
-        };
-        let uz = ((packed >> 12) & 0x3FF_FFFF) as i32;
-        let z = if (uz & 0x200_0000) != 0 {
-            uz | !0x3FF_FFFF
-        } else {
-            uz
-        };
-        let uy = (packed & 0xFFF) as i32;
-        let y = if (uy & 0x800) != 0 { uy | !0xFFF } else { uy };
-        assert_eq!((x, y, z), (-1, -64, -15));
+        assert_eq!(unpack_java_block_pos(packed), (-1, -64, -15));
     }
 
     #[test]

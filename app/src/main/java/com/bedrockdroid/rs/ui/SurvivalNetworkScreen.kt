@@ -16,10 +16,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -298,9 +294,9 @@ fun SurvivalNetworkScreen(
                 }
                 networkReport?.let { net ->
                     val (stateBg, stateColor, stateIcon, stateTitle) = when (net.networkState) {
-                        NetworkStateKind.UPNP_OK -> Quad(Color(0xFF064E3B), Color(0xFF6EE7B7), Icons.Default.CheckCircle, "Estado: upnp_ok · Puerto público listo")
-                        NetworkStateKind.CGNAT -> Quad(Color(0xFF451A03), Color(0xFFFCD34D), Icons.Default.Warning, "Estado: cgnat · Usa Túnel Mesh / Relay UDP NM2")
-                        NetworkStateKind.LOCAL_ONLY -> Quad(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.onSurfaceVariant, Icons.Default.Info, "Estado: local_only · Sin UPnP IGD en router")
+                        NetworkStateKind.UPNP_OK -> Quad(Color(0xFF064E3B), Color(0xFF6EE7B7), BedrockIcons.CheckCircle, "Estado: upnp_ok · Puerto público listo")
+                        NetworkStateKind.CGNAT -> Quad(Color(0xFF451A03), Color(0xFFFCD34D), BedrockIcons.Warning, "Estado: cgnat · Usa Túnel Mesh / Relay UDP NM2")
+                        NetworkStateKind.LOCAL_ONLY -> Quad(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.onSurfaceVariant, BedrockIcons.Info, "Estado: local_only · Sin UPnP IGD en router")
                     }
                     Row(
                         modifier = Modifier

@@ -216,6 +216,14 @@ pub fn read_f64_be(buf: &[u8], pos: &mut usize) -> Result<f64, &'static str> {
     ))
 }
 
+pub fn read_f32_be(buf: &[u8], pos: &mut usize) -> Result<f32, &'static str> {
+    let slice = buf.get(*pos..*pos + 4).ok_or("EOF leyendo f32")?;
+    *pos += 4;
+    Ok(f32::from_be_bytes(
+        slice.try_into().map_err(|_| "slice f32")?,
+    ))
+}
+
 pub fn encode_packet(packet_id: i32, payload: &[u8]) -> Vec<u8> {
     let mut id_and_body = Vec::with_capacity(5 + payload.len());
     write_varint(packet_id, &mut id_and_body);
@@ -510,14 +518,31 @@ pub fn build_set_chunk_cache_center_packet(cx: i32, cz: i32) -> Vec<u8> {
     let mut p = Vec::with_capacity(10);
     write_varint(cx, &mut p);
     write_varint(cz, &mut p);
-    encode_packet(0x57, &p)
+    // 1.21.4 (769): "Update View Position" = 0x58 (0x57 es Camera).
+    encode_packet(0x58, &p)
 }
 
 pub fn build_set_default_spawn_position_packet(x: i32, y: i32, z: i32) -> Vec<u8> {
     let mut p = Vec::with_capacity(12);
     p.extend_from_slice(&crate::bridge::pack_java_block_pos(x, y, z).to_be_bytes());
     p.extend_from_slice(&0.0f32.to_be_bytes());
-    encode_packet(0x5a, &p)
+    // 1.21.4 (769): "Set Default Spawn Position" = 0x5b (0x5a es Set Cursor Item).
+    encode_packet(0x5b, &p)
+}
+
+/// `Unload Chunk (0x22)` en 1.21.4: chunkZ (i32 BE) y chunkX (i32 BE).
+pub fn build_forget_level_chunk_packet(cx: i32, cz: i32) -> Vec<u8> {
+    let mut p = Vec::with_capacity(8);
+    p.extend_from_slice(&cz.to_be_bytes());
+    p.extend_from_slice(&cx.to_be_bytes());
+    encode_packet(0x22, &p)
+}
+
+/// `Acknowledge Player Digging / BlockChangedAck (0x05)`: sequence VarInt.
+pub fn build_block_changed_ack_packet(sequence: i32) -> Vec<u8> {
+    let mut p = Vec::with_capacity(5);
+    write_varint(sequence, &mut p);
+    encode_packet(0x05, &p)
 }
 
 /// Construye `LevelChunkWithLight (0x28)` para Java 1.21.4 (769) traduciendo las 24 secciones desde `ChunkStore`.
@@ -768,6 +793,137 @@ pub fn build_remove_entities_packet(entity_id: i32) -> Vec<u8> {
     encode_packet(0x47, &p)
 }
 
+/// Paleta de 9 bloques de construccion para colocar desde Java (slot 0..=8).
+///
+/// Cada entrada usa las propiedades NBTX exactas registradas en `CanonicalBlockMap`
+/// (`pillar_axis = "y"` en `oak_log`, `torch_facing_direction = "top"` en `torch`).
+const JAVA_HOTBAR_SPECS: [(&str, &[crate::redstone::NbtProp<'_>]); 9] = [
+    ("minecraft:cobblestone", &[]),
+    ("minecraft:oak_planks", &[]),
+    ("minecraft:dirt", &[]),
+    ("minecraft:stone", &[]),
+    ("minecraft:glass", &[]),
+    (
+        "minecraft:oak_log",
+        &[crate::redstone::NbtProp::Str("pillar_axis", "y")],
+    ),
+    ("minecraft:sandstone", &[]),
+    ("minecraft:bricks", &[]),
+    (
+        "minecraft:torch",
+        &[crate::redstone::NbtProp::Str(
+            "torch_facing_direction",
+            "top",
+        )],
+    ),
+];
+
+fn java_hotbar_bedrock_id(slot: u8) -> u32 {
+    let (name, props) = JAVA_HOTBAR_SPECS[(slot as usize).min(JAVA_HOTBAR_SPECS.len() - 1)];
+    if crate::block_catalog::is_known_block_name(name) {
+        crate::redstone::block_state_hash_nbtx_props(name, props)
+    } else {
+        crate::redstone::block_state_hash_nbtx_props("minecraft:stone", &[])
+    }
+}
+
+/// Aplica un cambio Java en el Overworld respetando el orden world_store -> light_engine
+/// y devuelve el `java_state_id` equivalente.
+fn apply_java_block_change(x: i32, y: i32, z: i32, bedrock_id: u32) -> i32 {
+    if let Ok(mut store) = crate::runtime::world_store().lock() {
+        let previous = store.get_block(x, y, z);
+        store.set_block(x, y, z, bedrock_id);
+        if let Ok(mut light) =
+            crate::runtime::light_engine_for_dim(crate::dimensions::DimensionId::Overworld).lock()
+        {
+            light.on_block_changed(&store, (x, y, z), previous, bedrock_id);
+        }
+    }
+    if let Ok(mut cache) = crate::runtime::chunk_payload_cache().lock() {
+        cache.invalidate_block(0, x, z);
+    }
+    crate::bridge::bedrock_to_java_block(bedrock_id)
+}
+
+/// Estado Java real del bloque en `world_store` (para resincronizar al cliente).
+fn java_state_at(x: i32, y: i32, z: i32) -> i32 {
+    crate::runtime::world_store()
+        .lock()
+        .map(|s| crate::bridge::bedrock_to_java_block(s.get_block(x, y, z)))
+        .unwrap_or(1)
+}
+
+/// Bloques sobre los que Java puede colocar (aire y reemplazables basicos).
+fn java_block_is_replaceable(bedrock_id: u32) -> bool {
+    let air = crate::runtime::air_block_runtime_id();
+    if bedrock_id == 0 || bedrock_id == air {
+        return true;
+    }
+    let water = crate::redstone::block_state_hash_nbtx_props(
+        "minecraft:water",
+        &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
+    );
+    let lava = crate::redstone::block_state_hash_nbtx_props(
+        "minecraft:lava",
+        &[crate::redstone::NbtProp::Int("liquid_depth", 0)],
+    );
+    let short_grass = crate::redstone::block_state_hash_nbtx_props("minecraft:short_grass", &[]);
+    let tallgrass = crate::redstone::block_state_hash_nbtx_props("minecraft:tallgrass", &[]);
+    let snow_layer = crate::redstone::block_state_hash_nbtx_props("minecraft:snow_layer", &[]);
+    bedrock_id == water
+        || bedrock_id == lava
+        || bedrock_id == short_grass
+        || bedrock_id == tallgrass
+        || bedrock_id == snow_layer
+}
+
+fn java_block_in_reach(px: f64, py: f64, pz: f64, x: i32, y: i32, z: i32) -> bool {
+    let dx = px - (f64::from(x) + 0.5);
+    let dy = (py + 0.9) - (f64::from(y) + 0.5);
+    let dz = pz - (f64::from(z) + 0.5);
+    dx * dx + dy * dy + dz * dz <= 64.0
+}
+
+fn java_player_intersects_block(px: f64, py: f64, pz: f64, x: i32, y: i32, z: i32) -> bool {
+    let min_x = f64::from(x);
+    let min_y = f64::from(y);
+    let min_z = f64::from(z);
+    px + 0.3 > min_x
+        && px - 0.3 < min_x + 1.0
+        && py + 1.8 > min_y
+        && py < min_y + 1.0
+        && pz + 0.3 > min_z
+        && pz - 0.3 < min_z + 1.0
+}
+
+fn enqueue_java_chunk_square(
+    center_cx: i32,
+    center_cz: i32,
+    radius: i32,
+    loaded: &std::collections::HashSet<(i32, i32)>,
+    pending: &mut std::collections::VecDeque<(i32, i32)>,
+    pending_set: &mut std::collections::HashSet<(i32, i32)>,
+) {
+    let mut coords = Vec::new();
+    for dx in -radius..=radius {
+        for dz in -radius..=radius {
+            let c = (center_cx + dx, center_cz + dz);
+            if !loaded.contains(&c) && !pending_set.contains(&c) {
+                coords.push(c);
+            }
+        }
+    }
+    coords.sort_by_key(|&(cx, cz)| {
+        let dx = cx - center_cx;
+        let dz = cz - center_cz;
+        (dx * dx + dz * dz, cx.abs(), cz.abs())
+    });
+    for c in coords {
+        pending_set.insert(c);
+        pending.push_back(c);
+    }
+}
+
 /// Decodifica incrementalmente un frame `[VarInt len][VarInt pkt_id][payload]` desde `buf`.
 /// Devuelve `Ok(None)` sin consumir bytes si el paquete aún está incompleto (100% cancel-safe).
 pub fn try_decode_packet(buf: &mut Vec<u8>) -> Result<Option<(i32, Vec<u8>)>, String> {
@@ -837,6 +993,13 @@ pub async fn handle_java_connection(
     chunk_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut pending_chunks: std::collections::VecDeque<(i32, i32)> =
         std::collections::VecDeque::new();
+    let chunk_radius = i32::from(view_distance.clamp(2, 6));
+    let mut center_cx: i32 = 0;
+    let mut center_cz: i32 = 0;
+    let mut loaded_chunks: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+    let mut pending_set: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+    let mut selected_hotbar_slot: u8 = 0;
+    let mut player_pos: (f64, f64, f64) = (0.0, 64.0, 0.0);
 
     'conn: loop {
         if state == JavaConnState::Play {
@@ -870,6 +1033,7 @@ pub async fn handle_java_connection(
                             if !x.is_finite() || !y.is_finite() || !z.is_finite() {
                                 break 'conn;
                             }
+                            player_pos = (x, y, z);
                             if let Ok(mut map) = java_players().lock() {
                                 if let Some(p) = map.get_mut(&peer_addr) {
                                     p.x = x;
@@ -888,6 +1052,212 @@ pub async fn handle_java_connection(
                                     edition: crate::bridge::ClientEdition::Java,
                                 },
                             );
+                            let new_cx = (x.floor() as i32).div_euclid(16);
+                            let new_cz = (z.floor() as i32).div_euclid(16);
+                            if new_cx != center_cx || new_cz != center_cz {
+                                center_cx = new_cx;
+                                center_cz = new_cz;
+                                let _ = write_half
+                                    .write_all(&build_set_chunk_cache_center_packet(new_cx, new_cz))
+                                    .await;
+                                let old_pending = std::mem::take(&mut pending_chunks);
+                                for c in old_pending {
+                                    if (c.0 - new_cx).abs() <= chunk_radius + 1
+                                        && (c.1 - new_cz).abs() <= chunk_radius + 1
+                                    {
+                                        pending_set.insert(c);
+                                        pending_chunks.push_back(c);
+                                    } else {
+                                        pending_set.remove(&c);
+                                    }
+                                }
+                                enqueue_java_chunk_square(
+                                    new_cx,
+                                    new_cz,
+                                    chunk_radius,
+                                    &loaded_chunks,
+                                    &mut pending_chunks,
+                                    &mut pending_set,
+                                );
+                                let mut to_forget = Vec::new();
+                                for &(cx, cz) in loaded_chunks.iter() {
+                                    if (cx - new_cx).abs() > chunk_radius + 1
+                                        || (cz - new_cz).abs() > chunk_radius + 1
+                                    {
+                                        to_forget.push((cx, cz));
+                                    }
+                                }
+                                for (cx, cz) in to_forget {
+                                    let _ = write_half
+                                        .write_all(&build_forget_level_chunk_packet(cx, cz))
+                                        .await;
+                                    loaded_chunks.remove(&(cx, cz));
+                                }
+                            }
+                        }
+                    }
+                    0x27 => {
+                        // Serverbound PlayerAction (block_dig): status, location, face, sequence.
+                        let status = read_varint(&payload, &mut pos).ok();
+                        let packed = read_i64_be(&payload, &mut pos).ok();
+                        let _face = payload.get(pos).copied();
+                        pos = pos.saturating_add(1);
+                        let sequence = read_varint(&payload, &mut pos).ok();
+                        if let (Some(status), Some(packed), Some(sequence)) =
+                            (status, packed, sequence)
+                        {
+                            let (x, y, z) = crate::bridge::unpack_java_block_pos(packed);
+                            let accepted = matches!(status, 0 | 2)
+                                && (-63..=319).contains(&y)
+                                && java_block_in_reach(
+                                    player_pos.0,
+                                    player_pos.1,
+                                    player_pos.2,
+                                    x,
+                                    y,
+                                    z,
+                                );
+                            if accepted {
+                                let air = crate::runtime::air_block_runtime_id();
+                                let java_state_id = apply_java_block_change(x, y, z, air);
+                                crate::bridge::cross_play_bus().publish(
+                                    crate::bridge::UnifiedEvent::BlockUpdate {
+                                        x,
+                                        y,
+                                        z,
+                                        bedrock_id: air,
+                                        java_state_id,
+                                        origin: crate::bridge::ClientEdition::Java,
+                                        actor_entity_id: Some(entity_id_u64),
+                                    },
+                                );
+                                let _ = write_half
+                                    .write_all(&build_block_update_packet(x, y, z, java_state_id))
+                                    .await;
+                                let _ = write_half
+                                    .write_all(&build_block_changed_ack_packet(sequence))
+                                    .await;
+                            } else if (0..=2).contains(&status) {
+                                // Cancel dig / fuera de rango / fuera de alcance: resincronizar.
+                                // status 3/4/5 (drop/swap) no tocan bloques: sin resync.
+                                let java_state_id = java_state_at(x, y, z);
+                                let _ = write_half
+                                    .write_all(&build_block_update_packet(x, y, z, java_state_id))
+                                    .await;
+                                let _ = write_half
+                                    .write_all(&build_block_changed_ack_packet(sequence))
+                                    .await;
+                            }
+                        }
+                    }
+                    0x33 => {
+                        // Serverbound SetCarriedItem (held_item_slot): i16 BE.
+                        if let Ok(raw) = read_u16_be(&payload, &mut pos) {
+                            selected_hotbar_slot = (raw as i16).clamp(0, 8) as u8;
+                        }
+                    }
+                    0x3c => {
+                        // Serverbound UseItemOn (block_place).
+                        let hand = read_varint(&payload, &mut pos).ok();
+                        let packed = read_i64_be(&payload, &mut pos).ok();
+                        let face = read_varint(&payload, &mut pos).ok();
+                        let _cursor_x = read_f32_be(&payload, &mut pos);
+                        let _cursor_y = read_f32_be(&payload, &mut pos);
+                        let _cursor_z = read_f32_be(&payload, &mut pos);
+                        let _inside_block = payload.get(pos).copied();
+                        pos = pos.saturating_add(1);
+                        let _world_border_hit = payload.get(pos).copied();
+                        pos = pos.saturating_add(1);
+                        let sequence = read_varint(&payload, &mut pos).ok();
+                        if let (Some(hand), Some(packed), Some(face), Some(sequence)) =
+                            (hand, packed, face, sequence)
+                        {
+                            let (bx, by, bz) = crate::bridge::unpack_java_block_pos(packed);
+                            let face_ok = (0..=5).contains(&face);
+                            let (tx, ty, tz) = if face_ok {
+                                match face {
+                                    0 => (bx, by - 1, bz),
+                                    1 => (bx, by + 1, bz),
+                                    2 => (bx, by, bz - 1),
+                                    3 => (bx, by, bz + 1),
+                                    4 => (bx - 1, by, bz),
+                                    5 => (bx + 1, by, bz),
+                                    _ => (bx, by, bz),
+                                }
+                            } else {
+                                (bx, by, bz)
+                            };
+                            let target_id = crate::runtime::world_store()
+                                .lock()
+                                .map(|s| s.get_block(tx, ty, tz))
+                                .unwrap_or(0);
+                            let accepted = face_ok
+                                && (-64..=319).contains(&ty)
+                                && java_block_in_reach(
+                                    player_pos.0,
+                                    player_pos.1,
+                                    player_pos.2,
+                                    tx,
+                                    ty,
+                                    tz,
+                                )
+                                && !java_player_intersects_block(
+                                    player_pos.0,
+                                    player_pos.1,
+                                    player_pos.2,
+                                    tx,
+                                    ty,
+                                    tz,
+                                )
+                                && java_block_is_replaceable(target_id);
+                            if hand != 0 {
+                                // Mano secundaria: no se coloca nada; solo se confirma el sequence.
+                                let _ = write_half
+                                    .write_all(&build_block_changed_ack_packet(sequence))
+                                    .await;
+                            } else if accepted {
+                                let bedrock_id = java_hotbar_bedrock_id(selected_hotbar_slot);
+                                let java_state_id = apply_java_block_change(tx, ty, tz, bedrock_id);
+                                crate::bridge::cross_play_bus().publish(
+                                    crate::bridge::UnifiedEvent::BlockUpdate {
+                                        x: tx,
+                                        y: ty,
+                                        z: tz,
+                                        bedrock_id,
+                                        java_state_id,
+                                        origin: crate::bridge::ClientEdition::Java,
+                                        actor_entity_id: Some(entity_id_u64),
+                                    },
+                                );
+                                let _ = write_half
+                                    .write_all(&build_block_update_packet(
+                                        tx,
+                                        ty,
+                                        tz,
+                                        java_state_id,
+                                    ))
+                                    .await;
+                                let _ = write_half
+                                    .write_all(&build_block_changed_ack_packet(sequence))
+                                    .await;
+                            } else {
+                                // Cara invalida, destino ocupado o fuera de alcance:
+                                // resincronizar el bloque real y confirmar el sequence.
+                                let (rx, ry, rz) =
+                                    if face_ok { (tx, ty, tz) } else { (bx, by, bz) };
+                                let java_state_id = java_state_at(rx, ry, rz);
+                                let _ = write_half
+                                    .write_all(&build_block_update_packet(
+                                        rx,
+                                        ry,
+                                        rz,
+                                        java_state_id,
+                                    ))
+                                    .await;
+                                let _ = write_half
+                                    .write_all(&build_block_changed_ack_packet(sequence))
+                                    .await;
+                            }
                         }
                     }
                     _ => {}
@@ -927,6 +1297,8 @@ pub async fn handle_java_connection(
                             if write_half.write_all(&cpkt).await.is_err() {
                                 break 'conn;
                             }
+                            loaded_chunks.insert((cx, cz));
+                            pending_set.remove(&(cx, cz));
                         }
                     }
                 }
@@ -952,8 +1324,10 @@ pub async fn handle_java_connection(
                                     break;
                                 }
                             }
-                            crate::bridge::UnifiedEvent::BlockUpdate { x, y, z, java_state_id, .. } => {
-                                if write_half.write_all(&build_block_update_packet(x, y, z, java_state_id)).await.is_err() {
+                            crate::bridge::UnifiedEvent::BlockUpdate { x, y, z, java_state_id, actor_entity_id, .. } => {
+                                if actor_entity_id != Some(entity_id_u64)
+                                    && write_half.write_all(&build_block_update_packet(x, y, z, java_state_id)).await.is_err()
+                                {
                                     break;
                                 }
                             }
@@ -1208,6 +1582,8 @@ pub async fn handle_java_connection(
             JavaConnState::Configuration => {
                 if pkt_id == 0x03 {
                     state = JavaConnState::Play;
+                    let spawn_y = crate::runtime::world_io::current_world_spawn_y();
+                    player_pos = (0.0, f64::from(spawn_y), 0.0);
                     if let Ok(mut map) = java_players().lock() {
                         map.insert(
                             peer_addr,
@@ -1216,7 +1592,7 @@ pub async fn handle_java_connection(
                                 username: username.clone(),
                                 uuid,
                                 x: 0.0,
-                                y: 64.0,
+                                y: f64::from(spawn_y),
                                 z: 0.0,
                             },
                         );
@@ -1233,7 +1609,12 @@ pub async fn handle_java_connection(
                         break;
                     }
                     if write_half
-                        .write_all(&build_sync_player_position_packet(1, 0.0, 64.0, 0.0))
+                        .write_all(&build_sync_player_position_packet(
+                            1,
+                            0.0,
+                            f64::from(spawn_y),
+                            0.0,
+                        ))
                         .await
                         .is_err()
                     {
@@ -1253,13 +1634,16 @@ pub async fn handle_java_connection(
                         .write_all(&build_set_chunk_cache_center_packet(0, 0))
                         .await;
                     let _ = write_half
-                        .write_all(&build_set_default_spawn_position_packet(0, 64, 0))
+                        .write_all(&build_set_default_spawn_position_packet(0, spawn_y - 1, 0))
                         .await;
-                    for cx in -2..=2 {
-                        for cz in -2..=2 {
-                            pending_chunks.push_back((cx, cz));
-                        }
-                    }
+                    enqueue_java_chunk_square(
+                        0,
+                        0,
+                        chunk_radius,
+                        &loaded_chunks,
+                        &mut pending_chunks,
+                        &mut pending_set,
+                    );
                     for existing in crate::bridge::list_online_players() {
                         if existing.entity_id != entity_id_u64 {
                             let _ = write_half
@@ -1284,7 +1668,7 @@ pub async fn handle_java_connection(
                         uuid,
                         username: username.clone(),
                         x: 0.0,
-                        y: 64.0,
+                        y: f64::from(spawn_y),
                         z: 0.0,
                         edition: crate::bridge::ClientEdition::Java,
                     };
@@ -1295,7 +1679,7 @@ pub async fn handle_java_connection(
                             uuid,
                             username: username.clone(),
                             x: 0.0,
-                            y: 64.0,
+                            y: f64::from(spawn_y),
                             z: 0.0,
                             edition: crate::bridge::ClientEdition::Java,
                         },
@@ -1707,6 +2091,370 @@ mod tests {
         assert_eq!(buf.as_slice(), msg.as_slice());
     }
 
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn java_dynamic_chunk_streaming_loads_new_chunks_and_forgets_distant() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            if let Ok((sock, peer)) = listener.accept().await {
+                handle_java_connection(sock, peer, "ChunkTest".into(), 10, 2).await;
+            }
+        });
+
+        let mut c = join_java_play(addr).await;
+
+        // Drenar el anillo inicial (radio 2 => hasta 25 chunks); 9 bastan para luego olvidar.
+        let mut initial_chunks = 0usize;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+        while initial_chunks < 9 && tokio::time::Instant::now() < deadline {
+            let Ok(Ok((id, _))) =
+                tokio::time::timeout(std::time::Duration::from_secs(20), read_packet(&mut c)).await
+            else {
+                break;
+            };
+            if id == 0x28 {
+                initial_chunks += 1;
+            }
+        }
+        assert!(
+            initial_chunks >= 9,
+            "no llegaron chunks iniciales suficientes"
+        );
+
+        // Caminar 10 chunks en X: MovePlayerPos (0x1c).
+        let mut mv = Vec::new();
+        mv.extend_from_slice(&160.0f64.to_be_bytes());
+        mv.extend_from_slice(&64.0f64.to_be_bytes());
+        mv.extend_from_slice(&0.0f64.to_be_bytes());
+        mv.push(1); // on_ground
+        c.write_all(&encode_packet(0x1c, &mv)).await.unwrap();
+
+        let mut saw_center = false;
+        let mut saw_new_outside = false;
+        let mut forgotten: Vec<(i32, i32)> = Vec::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+        while (!saw_center || forgotten.is_empty() || !saw_new_outside)
+            && tokio::time::Instant::now() < deadline
+        {
+            let Ok(Ok((id, payload))) =
+                tokio::time::timeout(std::time::Duration::from_secs(20), read_packet(&mut c)).await
+            else {
+                break;
+            };
+            match id {
+                0x58 => {
+                    let mut p = 0;
+                    let cx = read_varint(&payload, &mut p).unwrap_or(i32::MIN);
+                    let cz = read_varint(&payload, &mut p).unwrap_or(i32::MIN);
+                    if cx == 10 && cz == 0 {
+                        saw_center = true;
+                    }
+                }
+                0x22 => {
+                    if payload.len() >= 8 {
+                        let cz = i32::from_be_bytes(payload[0..4].try_into().unwrap());
+                        let cx = i32::from_be_bytes(payload[4..8].try_into().unwrap());
+                        forgotten.push((cx, cz));
+                    }
+                }
+                0x28 if payload.len() >= 8 => {
+                    let cx = i32::from_be_bytes(payload[0..4].try_into().unwrap());
+                    let cz = i32::from_be_bytes(payload[4..8].try_into().unwrap());
+                    if cx.abs() > 2 || cz.abs() > 2 {
+                        saw_new_outside = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        assert!(saw_center, "falto SetChunkCacheCenter (0x58) con cx=10");
+        assert!(
+            saw_new_outside,
+            "no llegaron LevelChunkWithLight fuera del 5x5 inicial"
+        );
+        assert!(
+            !forgotten.is_empty(),
+            "no llego ForgetLevelChunk (0x22) al alejarse"
+        );
+        assert!(
+            forgotten.iter().any(|&(cx, _cz)| (cx - 10).abs() > 3),
+            "los chunks olvidados no estan fuera de radius+1: {:?}",
+            forgotten
+        );
+        drop(c);
+        let _ = srv.await;
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn java_break_and_place_block_updates_world_store_and_publishes_cross_play_event() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            if let Ok((sock, peer)) = listener.accept().await {
+                handle_java_connection(sock, peer, "BlockTest".into(), 10, 2).await;
+            }
+        });
+
+        let spawn_y = crate::runtime::world_io::current_world_spawn_y();
+        let (bx, by, bz) = (2i32, spawn_y - 1, 0i32);
+        let (px, py, pz) = (bx, spawn_y, bz);
+        let original_break = crate::runtime::world_store()
+            .lock()
+            .map(|s| s.get_block(bx, by, bz))
+            .unwrap_or(0);
+        let original_place = crate::runtime::world_store()
+            .lock()
+            .map(|s| s.get_block(px, py, pz))
+            .unwrap_or(0);
+
+        let mut c = join_java_play(addr).await;
+        let mut rx = crate::bridge::cross_play_bus().subscribe();
+
+        // Romper: PlayerAction (0x27) status=0, pos=(2,spawn_y-1,0), face=1, sequence=77.
+        let mut brk = Vec::new();
+        write_varint(0, &mut brk);
+        brk.extend_from_slice(&crate::bridge::pack_java_block_pos(bx, by, bz).to_be_bytes());
+        brk.push(1);
+        write_varint(77, &mut brk);
+        c.write_all(&encode_packet(0x27, &brk)).await.unwrap();
+
+        let mut saw_break_ack = false;
+        let mut saw_break_update = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+        while (!saw_break_ack || !saw_break_update) && tokio::time::Instant::now() < deadline {
+            let Ok(Ok((id, payload))) =
+                tokio::time::timeout(std::time::Duration::from_secs(20), read_packet(&mut c)).await
+            else {
+                break;
+            };
+            if id == 0x05 {
+                let mut p = 0;
+                if read_varint(&payload, &mut p).ok() == Some(77) {
+                    saw_break_ack = true;
+                }
+            } else if id == 0x09 && payload.len() >= 9 {
+                let packed = i64::from_be_bytes(payload[0..8].try_into().unwrap());
+                if crate::bridge::unpack_java_block_pos(packed) == (bx, by, bz) {
+                    saw_break_update = true;
+                }
+            }
+        }
+        assert!(
+            saw_break_ack,
+            "falto BlockChangedAck (0x05) con sequence 77"
+        );
+        assert!(saw_break_update, "falto BlockUpdate (0x09) del bloque roto");
+        let air = crate::runtime::air_block_runtime_id();
+        assert_eq!(
+            crate::runtime::world_store()
+                .lock()
+                .map(|s| s.get_block(bx, by, bz))
+                .unwrap_or(u32::MAX),
+            air,
+            "world_store no refleja el bloque roto"
+        );
+        let mut bus_break = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let crate::bridge::UnifiedEvent::BlockUpdate {
+                x, y, z, origin, ..
+            } = ev
+            {
+                if (x, y, z) == (bx, by, bz) && origin == crate::bridge::ClientEdition::Java {
+                    bus_break = true;
+                }
+            }
+        }
+        assert!(
+            bus_break,
+            "no se publico UnifiedEvent::BlockUpdate del break"
+        );
+
+        // Colocar: SetCarriedItem slot 0 (cobblestone) + UseItemOn sobre la cara superior del hueco.
+        let mut slot = Vec::new();
+        slot.extend_from_slice(&0i16.to_be_bytes());
+        c.write_all(&encode_packet(0x33, &slot)).await.unwrap();
+        let mut place = Vec::new();
+        write_varint(0, &mut place); // hand
+        place.extend_from_slice(&crate::bridge::pack_java_block_pos(bx, by, bz).to_be_bytes());
+        write_varint(1, &mut place); // face = +Y
+        place.extend_from_slice(&0.5f32.to_be_bytes());
+        place.extend_from_slice(&0.5f32.to_be_bytes());
+        place.extend_from_slice(&0.5f32.to_be_bytes());
+        place.push(0); // inside_block
+        place.push(0); // world_border_hit
+        write_varint(78, &mut place);
+        c.write_all(&encode_packet(0x3c, &place)).await.unwrap();
+
+        let mut saw_place_ack = false;
+        let mut saw_place_update = false;
+        let mut place_ids: Vec<i32> = Vec::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+        while (!saw_place_ack || !saw_place_update) && tokio::time::Instant::now() < deadline {
+            let Ok(Ok((id, payload))) =
+                tokio::time::timeout(std::time::Duration::from_secs(20), read_packet(&mut c)).await
+            else {
+                break;
+            };
+            place_ids.push(id);
+            if id == 0x05 {
+                let mut p = 0;
+                if read_varint(&payload, &mut p).ok() == Some(78) {
+                    saw_place_ack = true;
+                }
+            } else if id == 0x09 && payload.len() >= 9 {
+                let packed = i64::from_be_bytes(payload[0..8].try_into().unwrap());
+                if crate::bridge::unpack_java_block_pos(packed) == (px, py, pz) {
+                    saw_place_update = true;
+                }
+            }
+        }
+        assert!(
+            saw_place_ack,
+            "falto BlockChangedAck (0x05) con sequence 78; ids={:?} srv_finished={}",
+            place_ids,
+            srv.is_finished()
+        );
+        assert!(
+            saw_place_update,
+            "falto BlockUpdate (0x09) del bloque colocado"
+        );
+
+        let cobble = crate::redstone::block_state_hash_nbtx_props("minecraft:cobblestone", &[]);
+        assert_eq!(
+            crate::runtime::world_store()
+                .lock()
+                .map(|s| s.get_block(px, py, pz))
+                .unwrap_or(u32::MAX),
+            cobble,
+            "world_store no refleja el bloque colocado"
+        );
+        let mut bus_place = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let crate::bridge::UnifiedEvent::BlockUpdate {
+                x, y, z, origin, ..
+            } = ev
+            {
+                if (x, y, z) == (px, py, pz) && origin == crate::bridge::ClientEdition::Java {
+                    bus_place = true;
+                }
+            }
+        }
+        assert!(
+            bus_place,
+            "no se publico UnifiedEvent::BlockUpdate del place"
+        );
+
+        // Rechazo: romper bedrock en y=-64 debe responder Ack 79 + resync, sin mutar el mundo.
+        let bedrock = crate::runtime::world_store()
+            .lock()
+            .map(|s| s.get_block(0, -64, 0))
+            .unwrap_or(0);
+        let mut bad = Vec::new();
+        write_varint(0, &mut bad);
+        bad.extend_from_slice(&crate::bridge::pack_java_block_pos(0, -64, 0).to_be_bytes());
+        bad.push(1);
+        write_varint(79, &mut bad);
+        c.write_all(&encode_packet(0x27, &bad)).await.unwrap();
+        let mut saw_reject_ack = false;
+        let mut saw_reject_resync = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+        while (!saw_reject_ack || !saw_reject_resync) && tokio::time::Instant::now() < deadline {
+            let Ok(Ok((id, payload))) =
+                tokio::time::timeout(std::time::Duration::from_secs(20), read_packet(&mut c)).await
+            else {
+                break;
+            };
+            if id == 0x05 {
+                let mut p = 0;
+                if read_varint(&payload, &mut p).ok() == Some(79) {
+                    saw_reject_ack = true;
+                }
+            } else if id == 0x09 && payload.len() >= 8 {
+                let packed = i64::from_be_bytes(payload[0..8].try_into().unwrap());
+                if crate::bridge::unpack_java_block_pos(packed) == (0, -64, 0) {
+                    saw_reject_resync = true;
+                }
+            }
+        }
+        assert!(saw_reject_ack, "falto Ack del break rechazado (seq 79)");
+        assert!(
+            saw_reject_resync,
+            "falto BlockUpdate de resync tras break rechazado"
+        );
+        assert_eq!(
+            crate::runtime::world_store()
+                .lock()
+                .map(|s| s.get_block(0, -64, 0))
+                .unwrap_or(u32::MAX),
+            bedrock,
+            "un break rechazado no debe mutar el mundo"
+        );
+
+        // Restaurar el mundo para no contaminar otros tests.
+        if let Ok(mut store) = crate::runtime::world_store().lock() {
+            store.set_block(bx, by, bz, original_break);
+            store.set_block(px, py, pz, original_place);
+        }
+        if let Ok(mut cache) = crate::runtime::chunk_payload_cache().lock() {
+            cache.invalidate_block(0, bx, bz);
+            cache.invalidate_block(0, px, pz);
+        }
+        drop(c);
+        let _ = srv.await;
+    }
+
+    async fn join_java_play(addr: std::net::SocketAddr) -> tokio::net::TcpStream {
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut hs = Vec::new();
+        write_varint(JAVA_PROTOCOL_VERSION, &mut hs);
+        write_string("127.0.0.1", &mut hs);
+        hs.extend_from_slice(&25565u16.to_be_bytes());
+        write_varint(2, &mut hs);
+        c.write_all(&encode_packet(0x00, &hs)).await.unwrap();
+
+        let mut hello = Vec::new();
+        write_string("JavaTester", &mut hello);
+        hello.extend_from_slice(&[0u8; 16]);
+        c.write_all(&encode_packet(0x00, &hello)).await.unwrap();
+
+        loop {
+            let (id, _) = read_packet(&mut c).await.unwrap();
+            if id == 0x02 {
+                break;
+            }
+        }
+        c.write_all(&encode_packet(0x03, &[])).await.unwrap();
+        loop {
+            let (id, _) = read_packet(&mut c).await.unwrap();
+            if id == 0x03 {
+                break;
+            }
+        }
+        c.write_all(&encode_packet(0x03, &[])).await.unwrap();
+        loop {
+            let (id, _) = read_packet(&mut c).await.unwrap();
+            if id == 0x2c {
+                break;
+            }
+        }
+        loop {
+            let (id, _) = read_packet(&mut c).await.unwrap();
+            if id == 0x42 {
+                break;
+            }
+        }
+        c
+    }
+
     #[tokio::test]
     async fn java_login_acknowledged_without_login_start_is_rejected() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1766,5 +2514,30 @@ mod tests {
 
         crate::packs::set_active_java_pack(crate::packs::JavaEditionPack::default());
         crate::runtime::set_active_engine_profile(crate::runtime::EngineProfile::default());
+    }
+
+    #[test]
+    fn java_hotbar_blocks_roundtrip_distinct_non_stone_java_states() {
+        let mut states = Vec::new();
+        for slot in 0..9u8 {
+            let bedrock = java_hotbar_bedrock_id(slot);
+            let java = crate::bridge::bedrock_to_java_block(bedrock);
+            assert!(java > 0, "slot {slot} produjo java_state_id={java}");
+            states.push(java);
+        }
+        // Orden: 0 cobblestone, 1 oak_planks, 2 dirt, 3 stone, 4 glass, 5 oak_log,
+        // 6 sandstone, 7 bricks, 8 torch.
+        assert_eq!(states[3], 1, "el slot de stone debe mapear a 1");
+        for (slot, &state) in states.iter().enumerate() {
+            if slot != 3 {
+                assert_ne!(state, 1, "slot {slot} cayo al fallback stone (1)");
+            }
+        }
+        let unique: std::collections::HashSet<i32> = states.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            9,
+            "los 9 slots deben ser estados distintos: {states:?}"
+        );
     }
 }

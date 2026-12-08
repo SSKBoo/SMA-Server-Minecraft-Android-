@@ -18,21 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.Router
-import androidx.compose.material.icons.filled.SportsEsports
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VpnKey
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -332,7 +317,7 @@ fun PanelScreen(
                         )
                     ) {
                         Icon(
-                            imageVector = if (isRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                            imageVector = if (isRunning) BedrockIcons.Stop else BedrockIcons.PlayArrow,
                             contentDescription = if (isRunning) "Detener Servidor" else "Iniciar Servidor",
                             modifier = Modifier.size(18.dp)
                         )
@@ -599,7 +584,7 @@ fun PanelScreen(
                     Text("Tareas programadas", fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(onClick = { showNewTaskDialog = true }) {
-                            Icon(Icons.Default.Add, contentDescription = "Nueva tarea", modifier = Modifier.size(14.dp))
+                            Icon(BedrockIcons.Add, contentDescription = "Nueva tarea", modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(2.dp))
                             Text("Nueva", fontSize = 11.sp)
                         }
@@ -677,7 +662,7 @@ fun PanelScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(BedrockIcons.Hub, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text("Túnel Mesh", fontWeight = FontWeight.SemiBold)
                 }
                 Text(
@@ -742,11 +727,11 @@ fun PanelScreen(
                     }
                     if (meshRole == "off") {
                         Button(onClick = onOffClick, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.WifiOff, contentDescription = "Local", modifier = Modifier.size(18.dp))
+                            Icon(BedrockIcons.WifiOff, contentDescription = "Local", modifier = Modifier.size(18.dp))
                         }
                     } else {
                         OutlinedButton(onClick = onOffClick, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.WifiOff, contentDescription = "Local", modifier = Modifier.size(18.dp))
+                            Icon(BedrockIcons.WifiOff, contentDescription = "Local", modifier = Modifier.size(18.dp))
                         }
                     }
 
@@ -772,11 +757,11 @@ fun PanelScreen(
                     }
                     if (meshRole == "host") {
                         Button(onClick = onHostClick, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Router, contentDescription = "Host Mesh", modifier = Modifier.size(18.dp))
+                            Icon(BedrockIcons.Router, contentDescription = "Host Mesh", modifier = Modifier.size(18.dp))
                         }
                     } else {
                         OutlinedButton(onClick = onHostClick, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Router, contentDescription = "Host Mesh", modifier = Modifier.size(18.dp))
+                            Icon(BedrockIcons.Router, contentDescription = "Host Mesh", modifier = Modifier.size(18.dp))
                         }
                     }
 
@@ -821,11 +806,11 @@ fun PanelScreen(
                     }
                     if (meshRole == "client") {
                         Button(onClick = onClientClick, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.PhoneAndroid, contentDescription = "Cliente Mesh", modifier = Modifier.size(18.dp))
+                            Icon(BedrockIcons.PhoneAndroid, contentDescription = "Cliente Mesh", modifier = Modifier.size(18.dp))
                         }
                     } else {
                         OutlinedButton(onClick = onClientClick, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.PhoneAndroid, contentDescription = "Cliente Mesh", modifier = Modifier.size(18.dp))
+                            Icon(BedrockIcons.PhoneAndroid, contentDescription = "Cliente Mesh", modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -890,7 +875,7 @@ fun PanelScreen(
                             }
                         }
                     }) {
-                        Icon(Icons.Default.ContentPaste, contentDescription = "Pegar", modifier = Modifier.size(18.dp))
+                        Icon(BedrockIcons.ContentPaste, contentDescription = "Pegar", modifier = Modifier.size(18.dp))
                     }
                 }
                 OutlinedTextField(
@@ -951,9 +936,9 @@ fun PanelScreen(
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Default.Wifi, contentDescription = "QR LAN", modifier = Modifier.size(16.dp))
+                        Icon(BedrockIcons.Wifi, contentDescription = "QR LAN", modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(3.dp))
-                        Icon(Icons.Default.QrCode2, contentDescription = "QR LAN", modifier = Modifier.size(16.dp))
+                        Icon(BedrockIcons.QrCode2, contentDescription = "QR LAN", modifier = Modifier.size(16.dp))
                     }
                     // QR Externo (Fuera de red: WAN STUN + Relay NM2)
                     Button(
@@ -980,9 +965,9 @@ fun PanelScreen(
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Default.Public, contentDescription = "QR Fuera de red", modifier = Modifier.size(16.dp))
+                        Icon(BedrockIcons.Public, contentDescription = "QR Fuera de red", modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(3.dp))
-                        Icon(Icons.Default.QrCode2, contentDescription = "QR Fuera de red", modifier = Modifier.size(16.dp))
+                        Icon(BedrockIcons.QrCode2, contentDescription = "QR Fuera de red", modifier = Modifier.size(16.dp))
                     }
                     if (showQrDialog && revealedInvite.isNotEmpty()) {
                         val qrPayload = "bedrockdroid://mesh?invite=${Uri.encode(revealedInvite)}"
@@ -1012,23 +997,23 @@ fun PanelScreen(
                                         }
                                         if (!qrUseWan) {
                                             Button(onClick = { selectNetwork(false) }, modifier = Modifier.weight(1f)) {
-                                                Icon(Icons.Default.Wifi, contentDescription = "LAN", modifier = Modifier.size(16.dp))
+                                                Icon(BedrockIcons.Wifi, contentDescription = "LAN", modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
                                                 Text("LAN", fontSize = 11.sp)
                                             }
                                             OutlinedButton(onClick = { selectNetwork(true) }, modifier = Modifier.weight(1f)) {
-                                                Icon(Icons.Default.Public, contentDescription = "Externo", modifier = Modifier.size(16.dp))
+                                                Icon(BedrockIcons.Public, contentDescription = "Externo", modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
                                                 Text("Externo", fontSize = 11.sp)
                                             }
                                         } else {
                                             OutlinedButton(onClick = { selectNetwork(false) }, modifier = Modifier.weight(1f)) {
-                                                Icon(Icons.Default.Wifi, contentDescription = "LAN", modifier = Modifier.size(16.dp))
+                                                Icon(BedrockIcons.Wifi, contentDescription = "LAN", modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
                                                 Text("LAN", fontSize = 11.sp)
                                             }
                                             Button(onClick = { selectNetwork(true) }, modifier = Modifier.weight(1f)) {
-                                                Icon(Icons.Default.Public, contentDescription = "Externo", modifier = Modifier.size(16.dp))
+                                                Icon(BedrockIcons.Public, contentDescription = "Externo", modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
                                                 Text("Externo", fontSize = 11.sp)
                                             }
@@ -1071,7 +1056,7 @@ fun PanelScreen(
                                     statusMsg = "MeshInvite copiado."
                                     showQrDialog = false
                                 }) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copiar", modifier = Modifier.size(16.dp))
+                                    Icon(BedrockIcons.ContentCopy, contentDescription = "Copiar", modifier = Modifier.size(16.dp))
                                 }
                             },
                             dismissButton = {
@@ -1094,7 +1079,7 @@ fun PanelScreen(
                         modifier = Modifier.weight(0.8f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = "Copiar Invite", modifier = Modifier.size(18.dp))
+                        Icon(BedrockIcons.ContentCopy, contentDescription = "Copiar Invite", modifier = Modifier.size(18.dp))
                     }
                     Button(
                         onClick = {
@@ -1117,7 +1102,7 @@ fun PanelScreen(
                         modifier = Modifier.weight(0.8f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Default.SportsEsports, contentDescription = "Jugar", modifier = Modifier.size(18.dp))
+                        Icon(BedrockIcons.SportsEsports, contentDescription = "Jugar", modifier = Modifier.size(18.dp))
                     }
                     OutlinedButton(
                         onClick = {
@@ -1135,7 +1120,7 @@ fun PanelScreen(
                         modifier = Modifier.weight(0.8f),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Default.VpnKey, contentDescription = "Rotar X25519", modifier = Modifier.size(18.dp))
+                        Icon(BedrockIcons.VpnKey, contentDescription = "Rotar X25519", modifier = Modifier.size(18.dp))
                     }
                 }
                 if (revealedInvite.isNotEmpty()) {
@@ -1234,7 +1219,7 @@ fun PanelScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(BedrockIcons.Public, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text("Relay UDP NM2", fontWeight = FontWeight.SemiBold)
                 }
                 Text(
@@ -1271,7 +1256,7 @@ fun PanelScreen(
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
-                            imageVector = if (relayRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                            imageVector = if (relayRunning) BedrockIcons.Stop else BedrockIcons.PlayArrow,
                             contentDescription = if (relayRunning) "Detener Relay" else "Activar Relay",
                             modifier = Modifier.size(18.dp)
                         )
@@ -1289,7 +1274,7 @@ fun PanelScreen(
                             statusIsError = false
                             statusMsg = "Relay $relayPublicAddr asignado y copiado."
                         }) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Usar y copiar Relay", modifier = Modifier.size(18.dp))
+                            Icon(BedrockIcons.ContentCopy, contentDescription = "Usar y copiar Relay", modifier = Modifier.size(18.dp))
                         }
                     }
                 }

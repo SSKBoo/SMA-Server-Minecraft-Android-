@@ -1055,6 +1055,12 @@ pub fn start_async_engine(
                             crate::bridge::UnifiedEvent::PlayerLeave { entity_id, edition: crate::bridge::ClientEdition::Java, .. } => {
                                 publish_broadcast(crate::entities::build_v2225_remove_actor_bytes(entity_id as i64));
                             }
+                            crate::bridge::UnifiedEvent::BlockUpdate { x, y, z, bedrock_id, origin, .. } => {
+                                // Solo los cambios originados por Java; Bedrock ya los difundio por su canal.
+                                if origin == crate::bridge::ClientEdition::Java {
+                                    publish_broadcast(build_v2225_update_block_bytes(x, y, z, bedrock_id));
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -1857,6 +1863,8 @@ pub fn start_async_engine(
                                 z: fz,
                                 bedrock_id: f_bid,
                                 java_state_id: crate::bridge::bedrock_to_java_block(f_bid),
+                                origin: crate::bridge::ClientEdition::Bedrock,
+                                actor_entity_id: None,
                             },
                         );
                     }
@@ -2132,6 +2140,8 @@ pub fn start_async_engine(
                                     z: bz,
                                     bedrock_id: air_id,
                                     java_state_id: 0,
+                                    origin: crate::bridge::ClientEdition::Bedrock,
+                                    actor_entity_id: None,
                                 },
                             );
                         }

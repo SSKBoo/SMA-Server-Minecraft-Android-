@@ -337,6 +337,7 @@ pub(crate) fn decode_base64_segment(segment: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+#[cfg_attr(not(feature = "embedded-registries"), allow(dead_code))]
 pub(crate) fn decode_zlib_b64_bytes(b64: &str) -> Option<Bytes> {
     let compressed = decode_base64_segment(b64)?;
     let mut decoder = ZlibDecoder::new(compressed.as_slice());

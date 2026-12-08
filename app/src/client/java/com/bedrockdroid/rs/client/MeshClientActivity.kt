@@ -1,5 +1,6 @@
 package com.bedrockdroid.rs.client
 
+import com.bedrockdroid.rs.ui.BedrockIcons
 import android.Manifest
 import android.content.ClipData
 import android.content.Context
@@ -34,15 +35,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.SportsEsports
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
@@ -423,7 +415,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.QrCodeScanner, contentDescription = "Escanear QR", modifier = Modifier.size(20.dp))
+                            Icon(BedrockIcons.QrCodeScanner, contentDescription = "Escanear QR", modifier = Modifier.size(20.dp))
                         }
                         OutlinedButton(
                             enabled = !isActive,
@@ -441,7 +433,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.ContentPaste, contentDescription = "Pegar", modifier = Modifier.size(20.dp))
+                            Icon(BedrockIcons.ContentPaste, contentDescription = "Pegar", modifier = Modifier.size(20.dp))
                         }
                     }
                     Button(
@@ -461,7 +453,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
-                            Icons.Default.PowerSettingsNew,
+                            BedrockIcons.PowerSettingsNew,
                             contentDescription = if (isActive) "Desconectar" else "Conectar",
                             modifier = Modifier.size(18.dp)
                         )
@@ -525,7 +517,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Copiar dirección", modifier = Modifier.size(20.dp))
+                            Icon(BedrockIcons.ContentCopy, contentDescription = "Copiar dirección", modifier = Modifier.size(20.dp))
                         }
                         Button(
                             onClick = {
@@ -536,7 +528,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.SportsEsports, contentDescription = "Abrir Minecraft", modifier = Modifier.size(20.dp))
+                            Icon(BedrockIcons.SportsEsports, contentDescription = "Abrir Minecraft", modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -574,7 +566,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            Icons.Default.Public,
+                            BedrockIcons.Public,
                             contentDescription = null,
                             tint = Color(0xFF0F766E),
                             modifier = Modifier.size(18.dp)
@@ -627,7 +619,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(
-                                imageVector = if (relayRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                imageVector = if (relayRunning) BedrockIcons.Stop else BedrockIcons.PlayArrow,
                                 contentDescription = if (relayRunning) "Detener Relay" else "Activar Relay",
                                 modifier = Modifier.size(18.dp)
                             )
@@ -645,7 +637,7 @@ private fun MeshClientScreen(initialInvite: String = "") {
                                     Toast.makeText(context, "Relay $relayPublicAddr copiado", Toast.LENGTH_SHORT).show()
                                 }
                             ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = "Copiar Relay", modifier = Modifier.size(18.dp))
+                                Icon(BedrockIcons.ContentCopy, contentDescription = "Copiar Relay", modifier = Modifier.size(18.dp))
                             }
                         }
                     }

@@ -35,8 +35,8 @@ path = "tests/multi_bot_village_house_e2e.rs"
 required-features = ["server-full"]
 
 [features]
-# Por defecto: servidor completo (comportamiento historico).
-default = ["server-full"]
+# Por defecto: servidor completo (comportamiento historico) + registros embebidos.
+default = ["server-full", "embedded-registries"]
 # Cliente Mesh slim: solo mesh_tunnel + hooks JNI del cliente.
 mesh-client-only = []
 embedded-registries = []
@@ -54,7 +54,6 @@ transport-nethernet = []
 server-full = [
     "protocol-core",
     "transport-nethernet",
-    "embedded-registries",
     "dep:acacia-nethernet",
     "dep:acacia-session",
     "dep:p384",

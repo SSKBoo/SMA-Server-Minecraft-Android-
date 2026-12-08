@@ -1131,6 +1131,8 @@ pub(crate) fn handle_world_command(message: &str, peer_addr: SocketAddr) -> bool
                     z,
                     bedrock_id: norm_id,
                     java_state_id: crate::bridge::bedrock_to_java_block(norm_id),
+                    origin: crate::bridge::ClientEdition::Bedrock,
+                    actor_entity_id: None,
                 });
                 broadcast_redstone_updates(rs_updates);
                 invalidate_chunk_cache_block(0, x, z);

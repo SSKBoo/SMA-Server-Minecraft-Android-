@@ -1236,6 +1236,9 @@ mod tests {
 
     #[test]
     fn corrupt_world_blueprint_records_warning_instead_of_silent_none() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "bdr_storage_bp_{}",
             std::time::SystemTime::now()

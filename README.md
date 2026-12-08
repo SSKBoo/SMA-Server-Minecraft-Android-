@@ -2,7 +2,7 @@
 
 Servidor y cliente Mesh de Minecraft Bedrock nativo para Android `arm64-v8a` (Rust + Kotlin/Compose), con transporte NetherNet (protocolo `2225`, cliente `1.26.60` / `26.60+`) y puente cifrado Noise `IKpsk2`.
 
-## Estado actual (Fases 1–9 + Ola 49)
+## Estado actual (Fases 1-10 + Ola 49)
 
 - **Android API 36 & 16 KB**: `targetSdk = 36`, Predictive Back (`enableOnBackInvokedCallback`), binarios ELF `arm64-v8a` alineados a `0x4000` (16 KB) y `useLegacyPackaging = false`.
 - **Dos flavors con `.so` propio (`server` y `client`)**:
@@ -11,7 +11,7 @@ Servidor y cliente Mesh de Minecraft Bedrock nativo para Android `arm64-v8a` (Ru
 - **Motor y mundo (Rust)**:
   - Transporte NetherNet + señalización HTTP `/v1/join` dual-stack IPv4/IPv6.
   - Spawn multichunk estable, física multi-dimensión con `PartialAabbCache`, colisiones/step-up y parser completo `PlayerAuthInput (0x90)` v2225.
-  - Persistencia real en LevelDB (`0x31` contenedores, biomas 3D, `LightEngine` incremental, Redstone 26.x, inventario y crafteo).
+  - Persistencia real en LevelDB (`0x31` contenedores, biomas 3D, `LightEngine` incremental, Redstone 26.x, inventario y crafteo) con almacén propio en Rust (sin `libleveldb.so` externo).
   - Paquetes `.bdpack` y runtime WASM experimental; comandos de servidor (`/save`, `/setblock`, `/tp`, `/gamemode`, `/time`, consola).
 - **ABI**: `arm64-v8a` (`splits.abi.include("arm64-v8a")` en `app/build.gradle.kts`).
 

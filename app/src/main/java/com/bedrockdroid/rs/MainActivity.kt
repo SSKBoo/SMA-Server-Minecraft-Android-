@@ -1,5 +1,6 @@
 package com.bedrockdroid.rs
 
+import com.bedrockdroid.rs.ui.BedrockIcons
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -17,21 +18,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Science
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -343,7 +329,7 @@ class MainActivity : FragmentActivity() {
                                     if (isSubScreen) {
                                         IconButton(onClick = { currentTab = AppTab.PANEL }) {
                                             Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                imageVector = BedrockIcons.ArrowBack,
                                                 contentDescription = "Volver al Panel"
                                             )
                                         }
@@ -359,7 +345,7 @@ class MainActivity : FragmentActivity() {
                                             }
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Default.AccountCircle,
+                                                imageVector = BedrockIcons.AccountCircle,
                                                 contentDescription = "Usuario y Herramientas"
                                             )
                                         }
@@ -379,28 +365,28 @@ class MainActivity : FragmentActivity() {
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.PANEL,
                                     onClick = { currentTab = AppTab.PANEL },
-                                    icon = { Icon(Icons.Default.Info, contentDescription = "Panel") },
+                                    icon = { Icon(BedrockIcons.Info, contentDescription = "Panel") },
                                     label = navLabel("Panel"),
                                     alwaysShowLabel = !navIconsOnly
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.CONSOLE,
                                     onClick = { currentTab = AppTab.CONSOLE },
-                                    icon = { Icon(Icons.Default.Home, contentDescription = "Consola") },
+                                    icon = { Icon(BedrockIcons.Home, contentDescription = "Consola") },
                                     label = navLabel("Consola"),
                                     alwaysShowLabel = !navIconsOnly
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.WORLDS,
                                     onClick = { currentTab = AppTab.WORLDS },
-                                    icon = { Icon(Icons.Default.Public, contentDescription = "Mundos") },
+                                    icon = { Icon(BedrockIcons.Public, contentDescription = "Mundos") },
                                     label = navLabel("Mundos"),
                                     alwaysShowLabel = !navIconsOnly
                                 )
                                 NavigationBarItem(
                                     selected = currentTab == AppTab.SETTINGS,
                                     onClick = { currentTab = AppTab.SETTINGS },
-                                    icon = { Icon(Icons.Default.Settings, contentDescription = "Ajustes") },
+                                    icon = { Icon(BedrockIcons.Settings, contentDescription = "Ajustes") },
                                     label = navLabel("Ajustes"),
                                     alwaysShowLabel = !navIconsOnly
                                 )
@@ -639,7 +625,7 @@ class MainActivity : FragmentActivity() {
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
-                                                imageVector = Icons.Default.Person,
+                                                imageVector = BedrockIcons.Person,
                                                 contentDescription = "Foto de usuario",
                                                 modifier = Modifier.size(30.dp),
                                                 tint = MaterialTheme.colorScheme.onPrimaryContainer
@@ -682,7 +668,7 @@ class MainActivity : FragmentActivity() {
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Icon(
-                                        imageVector = if (isRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                        imageVector = if (isRunning) BedrockIcons.Stop else BedrockIcons.PlayArrow,
                                         contentDescription = if (isRunning) "Detener" else "Iniciar",
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -765,7 +751,7 @@ class MainActivity : FragmentActivity() {
                                         onClick = { navigateFromSheet(AppTab.LAB) },
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Icon(Icons.Default.Science, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(BedrockIcons.Science, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("Lab")
                                     }
@@ -773,7 +759,7 @@ class MainActivity : FragmentActivity() {
                                         onClick = { navigateFromSheet(AppTab.ENGINES) },
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(BedrockIcons.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("Motores")
                                     }
@@ -786,7 +772,7 @@ class MainActivity : FragmentActivity() {
                                         onClick = { navigateFromSheet(AppTab.SURVIVAL) },
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(BedrockIcons.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("24/7 y Red")
                                     }
@@ -804,7 +790,7 @@ class MainActivity : FragmentActivity() {
                                                 }
                                             }
                                         ) {
-                                            Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(BedrockIcons.Warning, contentDescription = null, modifier = Modifier.size(16.dp))
                                         }
                                         Spacer(Modifier.width(6.dp))
                                         Text("Crash")
@@ -814,7 +800,7 @@ class MainActivity : FragmentActivity() {
                                     onClick = { showChangelogDialog = true },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(BedrockIcons.History, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Novedades y Cambios")
                                 }

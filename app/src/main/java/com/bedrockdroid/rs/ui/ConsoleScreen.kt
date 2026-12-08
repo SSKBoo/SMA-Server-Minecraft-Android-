@@ -20,17 +20,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -173,7 +162,7 @@ fun StatusCard(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.PlayArrow,
+                            imageVector = BedrockIcons.PlayArrow,
                             contentDescription = "Iniciar servidor",
                             modifier = Modifier.size(15.dp)
                         )
@@ -195,7 +184,7 @@ fun StatusCard(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Close,
+                            imageVector = BedrockIcons.Close,
                             contentDescription = "Detener servidor",
                             modifier = Modifier.size(15.dp)
                         )
@@ -380,7 +369,7 @@ fun StatusCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Icon(
-                        imageVector = Icons.Default.Info,
+                        imageVector = BedrockIcons.Info,
                         contentDescription = "Aviso sobre loopback en Android",
                         tint = Color(0xFF0284C7),
                         modifier = Modifier.size(14.dp)
@@ -659,7 +648,7 @@ fun ConsoleScreen(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Share,
+                            imageVector = BedrockIcons.Share,
                             contentDescription = "Exportar logs",
                             tint = Color(0xFF34D399),
                             modifier = Modifier.size(15.dp)
@@ -676,7 +665,7 @@ fun ConsoleScreen(
                     }
                     IconButton(onClick = onClearLogs, modifier = Modifier.size(30.dp)) {
                         Icon(
-                            imageVector = Icons.Default.Delete,
+                            imageVector = BedrockIcons.Delete,
                             contentDescription = "Limpiar consola",
                             tint = Color(0xFF94A3B8),
                             modifier = Modifier.size(16.dp)
@@ -687,7 +676,7 @@ fun ConsoleScreen(
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
-                            imageVector = if (isMaximized) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            imageVector = if (isMaximized) BedrockIcons.FullscreenExit else BedrockIcons.Fullscreen,
                             contentDescription = if (isMaximized) "Salir de Pantalla Completa" else "Pantalla Completa",
                             tint = if (isMaximized) Color(0xFF34D399) else Color(0xFFE2E8F0),
                             modifier = Modifier.size(20.dp)
@@ -763,7 +752,7 @@ fun ConsoleScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Search,
+                            imageVector = BedrockIcons.Search,
                             contentDescription = null,
                             tint = Color(0xFF94A3B8),
                             modifier = Modifier.size(16.dp)
@@ -795,7 +784,7 @@ fun ConsoleScreen(
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(24.dp)) {
                                 Icon(
-                                    imageVector = Icons.Default.Close,
+                                    imageVector = BedrockIcons.Close,
                                     contentDescription = "Limpiar búsqueda",
                                     tint = Color(0xFF94A3B8),
                                     modifier = Modifier.size(14.dp)
@@ -854,7 +843,7 @@ fun ConsoleScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Check,
+                            imageVector = BedrockIcons.Check,
                             contentDescription = "Copiar todo",
                             modifier = Modifier.size(16.dp)
                         )
@@ -992,7 +981,7 @@ fun ConsoleScreen(
                     ),
                     modifier = Modifier.size(44.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Ejecutar comando")
+                    Icon(BedrockIcons.Send, contentDescription = "Ejecutar comando")
                 }
             }
         }

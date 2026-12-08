@@ -836,6 +836,10 @@ pub fn build_canonical_block_pairs() -> Vec<(u32, i32)> {
         }
     }
 
+    // Variantes NBTX con estado obligatorio (p.ej. pillar_axis en troncos) se
+    // registran como alias hash->java_state en CanonicalBlockMap, sin duplicar
+    // state_ids en la tabla bidireccional (ver bridge.rs).
+
     pairs
 }
 

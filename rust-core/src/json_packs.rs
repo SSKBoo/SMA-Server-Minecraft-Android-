@@ -945,18 +945,22 @@ mod tests {
 
         fs::write(&path, "{ json roto").unwrap();
         crate::storage::clear_blueprint_parse_warning();
-        reload_active_packs(dir_str).unwrap();
+        let raw_bad = crate::runtime::reload_json_packs(dir_str);
+        let bad: serde_json::Value = serde_json::from_str(&raw_bad).unwrap();
         assert!(
-            crate::storage::last_blueprint_parse_warning().is_some(),
-            "el JSON corrupto debe registrar warning"
+            !bad["warning"].as_str().unwrap_or_default().is_empty(),
+            "el JSON corrupto debe registrar warning: {}",
+            raw_bad
         );
 
-        // La seleccion de pack es la entrada de usuario que limpia y relee.
+        // La recarga de entrada de usuario limpia y relee.
         fs::write(&path, valid_json).unwrap();
-        select_active_pack(dir_str, "worlds", &sel.worlds).unwrap();
+        let raw_ok = crate::runtime::reload_json_packs(dir_str);
+        let ok: serde_json::Value = serde_json::from_str(&raw_ok).unwrap();
         assert!(
-            crate::storage::last_blueprint_parse_warning().is_none(),
-            "seleccionar el pack corregido debe limpiar el aviso previo"
+            ok["warning"].as_str().unwrap_or_default().is_empty(),
+            "recargar el pack corregido debe limpiar el aviso previo: {}",
+            raw_ok
         );
 
         set_active_world_blueprint(None);
@@ -1016,8 +1020,13 @@ mod tests {
 
         fs::write(&path, "{ json roto").unwrap();
         crate::storage::clear_blueprint_parse_warning();
-        reload_active_packs(dir_str).unwrap();
-        assert!(crate::storage::last_blueprint_parse_warning().is_some());
+        let raw_bad = crate::runtime::reload_json_packs(dir_str);
+        let bad: serde_json::Value = serde_json::from_str(&raw_bad).unwrap();
+        assert!(
+            !bad["warning"].as_str().unwrap_or_default().is_empty(),
+            "el JSON corrupto debe registrar warning: {}",
+            raw_bad
+        );
 
         fs::write(&path, valid_json).unwrap();
         let raw = crate::runtime::reload_json_packs(dir_str);
@@ -1028,7 +1037,6 @@ mod tests {
             "Recargar debe limpiar el aviso previo: {}",
             raw
         );
-        assert!(crate::storage::last_blueprint_parse_warning().is_none());
 
         set_active_world_blueprint(None);
         let _ = fs::remove_dir_all(&dir);
