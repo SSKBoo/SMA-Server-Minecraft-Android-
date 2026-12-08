@@ -5,10 +5,9 @@ Servidor y cliente Mesh de Minecraft Bedrock nativo para Android `arm64-v8a` (Ru
 ## Estado actual (Fases 1–9 + Ola 49)
 
 - **Android API 36 & 16 KB**: `targetSdk = 36`, Predictive Back (`enableOnBackInvokedCallback`), binarios ELF `arm64-v8a` alineados a `0x4000` (16 KB) y `useLegacyPackaging = false`.
-- **Dos flavors con `.so` propio**: `server` (server-full, ~9.5 MB de APK) y `client` Mesh slim (`mesh-client-only`, ~2.6 MB de APK, `.so` ~1.2 MB).
-- **Dos flavors (`server` y `client`)**:
-  - `server` (`com.bedrockdroid.rs`): servidor Bedrock nativo con foreground service `specialUse`, exportación/respaldo de mundo y consola admin.
-  - `client` (`com.bedrockdroid.rs.client`): cliente Mesh (`MeshClientActivity` / `MeshClientService`) con validación de deep-links `bedrockdroid://mesh?invite=...` y QR.
+- **Dos flavors con `.so` propio (`server` y `client`)**:
+  - `server` (`com.bedrockdroid.rs`, perfil `server-full`, APK ~9.6 MiB, `.so` ~7.6 MiB): servidor Bedrock nativo con foreground service `specialUse`, exportación/respaldo de mundo y consola admin.
+  - `client` (`com.bedrockdroid.rs.client`, perfil `mesh-client-only`, APK ~2.5 MiB, `.so` ~1.2 MiB): cliente Mesh slim (`MeshClientActivity` / `MeshClientService`) con validación de deep-links `bedrockdroid://mesh?invite=...` y QR.
 - **Motor y mundo (Rust)**:
   - Transporte NetherNet + señalización HTTP `/v1/join` dual-stack IPv4/IPv6.
   - Spawn multichunk estable, física multi-dimensión con `PartialAabbCache`, colisiones/step-up y parser completo `PlayerAuthInput (0x90)` v2225.
@@ -42,8 +41,8 @@ cargo ndk -t arm64-v8a -o ../app/src/client/jniLibs build --release --locked \
   --no-default-features --features mesh-client-only
 ```
 
-Cada flavor empaqueta su propio `.so`: `app/src/server/jniLibs` (server-full, con LevelDB)
-y `app/src/client/jniLibs` (mesh-client-only, sin runtime del servidor ni LevelDB).
+Cada flavor empaqueta su propio `libbedrock_android_core.so`: `app/src/server/jniLibs` (`server-full`, con almacén LevelDB propio en Rust, sin `libleveldb.so` externo)
+y `app/src/client/jniLibs` (`mesh-client-only`, solo túnel Noise/relay y hooks JNI del cliente).
 No hay `app/src/main/jniLibs`.
 
 ### Tests Kotlin y APKs (flavors `server` y `client`)
