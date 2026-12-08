@@ -162,3 +162,22 @@ F. Correcciones de cierre (notas menores)
     * MeshClient: 5044D0740334582D6C23A98F3CCA126EBBDAEBCCC16618C1C884F502A55DEC24
 - NOTA_MAESTRA sigue en Google Docs (puntero .gdoc): requiere actualizacion manual
   (HEAD de fase 10, 257 tests server / 12 client, .so 7.99/1.22 MB, APKs 10.08/2.68 MB).
+
+--------------------------------------------------------------------------------
+G. Fix de riesgo runtime en BedrockIcons.Hub (post-review)
+--------------------------------------------------------------------------------
+- `Hub` era el unico icono con flags de arco SVG pegados (`a2 2 0 100 4 ...`).
+  Como `BedrockIcons` usa `addPathNodes(...)` en `by lazy`, un parser estricto podia
+  lanzar `IllegalArgumentException` al abrir pantallas que lo usan (Panel).
+- Path reescrito con flags explicitos:
+  `a2 2 0 1 0 0 4 2 2 0 0 0 0 -4z` (los tres circulos).
+- Test nuevo `app/src/test/.../ui/BedrockIconsTest.kt`: instancia los 36 iconos,
+  valida 24x24 dp / viewport 24 y que tengan nodos (0 IllegalArgumentException).
+
+Rebuild y resellado:
+  Kotlin tests server/client -> 22 + 22, 0 failures
+  apksigner -> OK; zipalign -c -P 16 4 -> 0,0,0,0
+  SHA-256 finales:
+    Server     BA2BBA7A77DC73D4C31688032B1600D1E5D19192CC7BC5965A4B0AACB4D4A2DD
+    MeshClient E3F014ED426C6C834493785CD9B7A7EFD3013B6E805992DC168F5E0D8DE60690
+  (mismos bytes que el corte anterior; el cambio es de contenido de path/firma)
