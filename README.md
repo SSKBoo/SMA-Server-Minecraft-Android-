@@ -23,15 +23,27 @@ Servidor y cliente Mesh de Minecraft Bedrock nativo para Android `arm64-v8a` (Ru
 - Rust MSRV `1.98` (CI fijado en `1.100.0`) con target `aarch64-linux-android`
 - Gradle `8.10.2` y `cargo-ndk` (`cargo-deny` recomendado para validar licencias/advisories)
 
-### Librería nativa (`arm64-v8a`)
+### Librería nativa (`arm64-v8a`, dos perfiles)
 ```bash
 cd rust-core
 cargo fmt --check
 cargo clippy --locked --lib -- -D warnings
+cargo clippy --locked --lib --no-default-features --features mesh-client-only -- -D warnings
 cargo test --locked --lib
+cargo test --locked --lib --no-default-features --features mesh-client-only
 cargo deny check licenses advisories
-cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release --locked
+
+# Servidor completo (runtime/world/storage)
+cargo ndk -t arm64-v8a -o ../app/src/server/jniLibs build --release --locked
+
+# Cliente Mesh slim (solo túnel Noise/relay y hooks JNI del cliente)
+cargo ndk -t arm64-v8a -o ../app/src/client/jniLibs build --release --locked \
+  --no-default-features --features mesh-client-only
 ```
+
+Cada flavor empaqueta su propio `.so`: `app/src/server/jniLibs` (server-full, con LevelDB)
+y `app/src/client/jniLibs` (mesh-client-only, sin runtime del servidor ni LevelDB).
+No hay `app/src/main/jniLibs`.
 
 ### Tests Kotlin y APKs (flavors `server` y `client`)
 ```bash

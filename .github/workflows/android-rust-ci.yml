@@ -43,9 +43,17 @@ jobs:
         working-directory: rust-core
         run: cargo clippy --locked --lib -- -D warnings
 
+      - name: cargo clippy mesh-client-only -- -D warnings
+        working-directory: rust-core
+        run: cargo clippy --locked --lib --no-default-features --features mesh-client-only -- -D warnings
+
       - name: cargo test --locked
         working-directory: rust-core
         run: cargo test --locked --lib
+
+      - name: cargo test mesh-client-only
+        working-directory: rust-core
+        run: cargo test --locked --lib --no-default-features --features mesh-client-only
 
       - name: cargo deny check (licenses & advisories)
         uses: EmbarkStudios/cargo-deny-action@v2
@@ -89,23 +97,43 @@ jobs:
       - name: Instalar cargo-ndk
         run: cargo install cargo-ndk
 
-      - name: Compilar .so Android (arm64-v8a)
+      - name: Compilar .so servidor (server-full)
         working-directory: rust-core
         run: |
-          mkdir -p ../app/src/main/jniLibs
-          cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release --locked
-          ls -lh ../app/src/main/jniLibs/arm64-v8a/*.so
+          mkdir -p ../app/src/server/jniLibs ../app/src/client/jniLibs
+          cargo ndk -t arm64-v8a -o ../app/src/server/jniLibs build --release --locked
+          ls -lh ../app/src/server/jniLibs/arm64-v8a/*.so
 
-      - name: Verificar alineación ELF 16 KB (arm64-v8a)
+      - name: Compilar .so cliente (mesh-client-only)
+        working-directory: rust-core
+        run: |
+          cargo ndk -t arm64-v8a -o ../app/src/client/jniLibs build --release --locked --no-default-features --features mesh-client-only
+          ls -lh ../app/src/client/jniLibs/arm64-v8a/*.so
+
+      - name: Verificar 16 KB y tamaño del .so cliente
         run: |
           READELF="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          "${READELF}" -l app/src/main/jniLibs/arm64-v8a/libbedrock_android_core.so | grep -E "LOAD.*0x4000"
+          for so in \
+            app/src/server/jniLibs/arm64-v8a/libbedrock_android_core.so \
+            app/src/client/jniLibs/arm64-v8a/libbedrock_android_core.so; do
+            echo "== $so =="
+            ls -l "$so"
+            loads=$("${READELF}" -l "$so" | grep -c "LOAD")
+            bad=$("${READELF}" -l "$so" | grep "LOAD" | grep -vc "0x4000" || true)
+            test "$loads" -ge 4
+            test "$bad" -eq 0
+          done
+          client_bytes=$(stat -c%s app/src/client/jniLibs/arm64-v8a/libbedrock_android_core.so)
+          echo "cliente .so = ${client_bytes} bytes"
+          test "$client_bytes" -lt 4000000
 
-      - name: Publicar librerías nativas
+      - name: Publicar librerías nativas por flavor
         uses: actions/upload-artifact@v4
         with:
           name: bedrockdroid-rs-native-libs
-          path: app/src/main/jniLibs/
+          path: |
+            app/src/server/jniLibs/
+            app/src/client/jniLibs/
           if-no-files-found: error
 
   # Job 3: pruebas unitarias Kotlin y APKs (server + client, debug + release)
@@ -121,7 +149,13 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: bedrockdroid-rs-native-libs
-          path: app/src/main/jniLibs/
+          path: app/src/
+
+      - name: Verificar jniLibs por flavor
+        run: |
+          ls -lh app/src/server/jniLibs/arm64-v8a/*.so app/src/client/jniLibs/arm64-v8a/*.so
+          test -f app/src/server/jniLibs/arm64-v8a/libbedrock_android_core.so
+          test -f app/src/client/jniLibs/arm64-v8a/libbedrock_android_core.so
 
       - name: Configurar JDK 17 (Temurin)
         uses: actions/setup-java@v5
