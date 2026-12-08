@@ -297,6 +297,29 @@ pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_getL
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_reloadPacksAndWorld(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_dir: JString,
+) -> jstring {
+    let dir = get_jstring_safe(&mut env, &engine_dir).unwrap_or_default();
+    let json = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime::reload_packs_and_world(&dir)
+    })) {
+        Ok(res) => res,
+        Err(payload) => {
+            let msg = format!(
+                "[Rust Panic] JNI reloadPacksAndWorld: {}",
+                runtime::panic_payload_to_string(payload)
+            );
+            runtime::report_rust_crash(&msg);
+            r#"{"ok":false,"warning":"","packs_error":"panic","bdpacks_error":null}"#.to_string()
+        }
+    };
+    into_jstring_or_null(&env, json)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_bedrockdroid_rs_nativebridge_RustCoreBridge_initRuntime(
     mut env: JNIEnv,
     _class: JClass,

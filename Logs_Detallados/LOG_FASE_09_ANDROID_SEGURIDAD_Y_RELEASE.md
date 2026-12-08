@@ -261,11 +261,25 @@ Sin commit. Fases 7 y 8 siguen en el mismo working tree.
 
 ### 8.1 B-02 "Reintentar" no limpiaba el aviso
 
-`WorldsAdminScreen` llamaba solo a `refreshAll()` (lecturas). Ahora el boton ejecuta
-`RustCoreBridge.executeServerConsoleCommandSafe("/reload")` en IO y despues `refreshAll()`.
-`/reload` relee `server.properties`, `reload_active_packs`, `reload_active_bdpacks` y
-`reload_world_stores`, que son los que limpian el warning en Rust. Si el JSON sigue corrupto,
-el banner reaparece con el error actualizado.
+Primer intento: el boton ejecutaba `/reload`. La revision encontro dos bordes:
+
+1. Con el servidor detenido, `current_world_base()` devuelve `""` y `/reload` no hace nada.
+2. Estando activo, `reload_active_packs` registraba el warning del pack pero
+   `reload_world_stores` lo borraba al iniciar si el `world_blueprint.json` del mundo estaba sano.
+
+Diseno final (sin depender de `ENGINE_CTX` y sin pisar avisos):
+
+- `clear_blueprint_parse_warning()` vive **solo en entradas de usuario**: `/reload` (una vez),
+  `select_active_pack`, `select_active_world` y el nuevo `reload_packs_and_world`.
+- `reload_active_packs` y `reload_world_stores` ya **no limpian**: solo registran el error que
+  encuentran al leer.
+- Nuevo JNI `reloadPacksAndWorld(engineDir)` -> `runtime::reload_packs_and_world`:
+  limpia una vez, recarga packs + bdpacks + stores con el `laneDir` explicito y devuelve JSON
+  con `ok`, `warning`, `packs_error` y `bdpacks_error`. Funciona con el servidor detenido.
+- `Reintentar` llama `RustCoreBridge.reloadPacksAndWorldSafe(laneDir)` y despues `refreshAll()`.
+  Si el JSON sigue roto, el warning vuelve con el error actual; si se corrigio, queda vacio.
+- Test nuevo: `reload_packs_and_world_keeps_pack_warning_without_engine_ctx` (pack roto +
+  store sano -> warning sobrevive; pack corregido -> warning vacio).
 
 ### 8.2 `use_dynamic_chunks` falso en VoidSkyblock / Superflat con superficie 63
 
@@ -289,7 +303,7 @@ reciben la plantilla plana.
   blueprint y calcula la superficie con `seed = None` (fallback de config).
 
 Test nuevo: `legacy_flat_world_freezes_flat_blueprint_instead_of_overworld` (world_io).
-Total Rust: **251 passed; 0 failed; 2 ignored**.
+Total Rust: **252 passed; 0 failed; 2 ignored**.
 
 ### 8.4 README
 
@@ -301,11 +315,11 @@ Las rutas de salida ahora listan `*-release.apk` (firmado) y aclaran que CI publ
 ```
 cargo fmt --check                     -> 0
 cargo clippy --all-targets -D warnings-> 0
-cargo test --lib --test-threads=12     -> 251 passed; 0 failed; 2 ignored
+cargo test --lib --test-threads=12     -> 252 passed; 0 failed; 2 ignored
 cargo test --test multi_bot_...        -> 1 passed
-cargo ndk ... --release --locked       -> OK en 2m 13s
+cargo ndk ... --release --locked       -> OK en 2m 12s
 llvm-readelf LOAD                      -> 4/4 Align 0x4000
-gradle tests + assembleDebug/Release   -> BUILD SUCCESSFUL (3m 12s)
+gradle tests + assembleDebug/Release   -> BUILD SUCCESSFUL (3m 09s)
 Kotlin tests (server/client)           -> 21 + 21, 0 failures
 apksigner (Release)                    -> Verifies (v2)
 zipalign -c -P 16 4 (4 APKs)           -> 0,0,0,0
@@ -323,8 +337,8 @@ Drive (solo Release, actualizados a las 18:31):
 
 | Archivo | SHA-256 |
 |---|---|
-| `BedrockDroid-Server-v0.21.1.apk` | `1C93FEE66170EED1C5A79731C654B139587C96C0DABC0DEA9210665E87915803` |
-| `BedrockDroid-MeshClient-v0.21.1.apk` | `0BACA1691C0DF996A15DA5FA0654AE6C51A030C392DDB9DEAB9449C560C3FEF2` |
+| `BedrockDroid-Server-v0.21.1.apk` | `C3AD01E41492255E18BA5D507A804090454F0CBF72B23A56C991B0DCC819F1C5` |
+| `BedrockDroid-MeshClient-v0.21.1.apk` | `C1D1F3337A97E6F8BD51CC59B01B990F365251A05AC76131DA66C927342A4742` |
 
 APKs Debug retirados de Drive y movidos a `C:\IA\_retired_debug_apks\`
 (`BedrockDroid-Server-v0.21.1-debug.apk`, `BedrockDroid-MeshClient-v0.21.1-debug.apk`).

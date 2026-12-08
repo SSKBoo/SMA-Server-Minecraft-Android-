@@ -220,9 +220,9 @@ fun WorldsAdminScreen(
                     )
                     TextButton(onClick = {
                         scope.launch(Dispatchers.IO) {
-                            // /reload relee packs + world stores y limpia el warning en Rust;
-                            // si el JSON sigue roto, el banner reaparece con el error actual.
-                            RustCoreBridge.executeServerConsoleCommandSafe("/reload")
+                            // Recarga con laneDir explicito: funciona tambien con el servidor detenido.
+                            // Limpia el aviso una vez y relee packs + world stores sin pisarlo.
+                            RustCoreBridge.reloadPacksAndWorldSafe(laneDir)
                             refreshAll()
                         }
                     }) { Text("Reintentar") }

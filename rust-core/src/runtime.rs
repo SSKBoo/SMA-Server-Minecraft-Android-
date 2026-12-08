@@ -476,6 +476,33 @@ pub(crate) fn active_world_id_for_runtime() -> String {
     crate::storage::active_world_id(&wb, &fallback)
 }
 
+/// B-02: recarga packs + stores con un `engine_dir` explicito (funciona con el servidor
+/// detenido, sin depender de `ENGINE_CTX`). Limpia el aviso una sola vez y devuelve JSON
+/// con el warning resultante.
+pub fn reload_packs_and_world(engine_dir: &str) -> String {
+    let base = engine_dir.trim();
+    if base.is_empty() {
+        return serde_json::json!({
+            "ok": false,
+            "error": "engine_dir vacío",
+            "warning": crate::storage::last_blueprint_parse_warning().unwrap_or_default(),
+        })
+        .to_string();
+    }
+    crate::storage::clear_blueprint_parse_warning();
+    let packs_error = crate::packs::reload_active_packs(base).err();
+    let bdpacks_error = crate::bdpack::reload_active_bdpacks(std::path::Path::new(base)).err();
+    world_io::reload_world_stores(base);
+    let warning = crate::storage::last_blueprint_parse_warning().unwrap_or_default();
+    serde_json::json!({
+        "ok": packs_error.is_none() && bdpacks_error.is_none(),
+        "warning": warning,
+        "packs_error": packs_error,
+        "bdpacks_error": bdpacks_error,
+    })
+    .to_string()
+}
+
 pub fn task_scheduler() -> &'static Mutex<crate::scheduler::TaskScheduler> {
     TASK_SCHEDULER.get_or_init(|| {
         let mut s = crate::scheduler::TaskScheduler::new();

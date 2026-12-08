@@ -87,6 +87,15 @@ object RustCoreBridge {
         }
     }
 
+    fun reloadPacksAndWorldSafe(engineDir: String): String {
+        if (!nativeLoaded) return ""
+        return try {
+            reloadPacksAndWorld(engineDir)
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
     fun initRuntimeSafe(
         engineDir: String,
         serverName: String,
@@ -622,6 +631,9 @@ object RustCoreBridge {
 
     @JvmStatic
     external fun getLastBlueprintParseWarning(): String
+
+    @JvmStatic
+    external fun reloadPacksAndWorld(engineDir: String): String
 
     @JvmStatic
     external fun initRuntime(

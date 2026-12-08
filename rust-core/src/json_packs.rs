@@ -703,6 +703,8 @@ pub fn select_active_pack(
     area: &str,
     filename: &str,
 ) -> Result<ActivePacksSelection, String> {
+    // Entrada de usuario: limpiar el aviso anterior antes de releer.
+    crate::storage::clear_blueprint_parse_warning();
     let canon_area = normalize_area(area)?;
     let clean_name = validate_pack_filename(filename)?;
     let target_path = area_dir(engine_dir, canon_area)?.join(&clean_name);
@@ -764,9 +766,6 @@ pub fn load_selected_world_blueprint(engine_dir: &str) -> Option<WorldBlueprint>
 }
 
 pub fn reload_active_packs(engine_dir: &str) -> Result<ActivePacksSelection, String> {
-    // B-02: limpiar el aviso anterior antes de releer; si el JSON ya esta corregido,
-    // no debe quedar pegado en la UI.
-    crate::storage::clear_blueprint_parse_warning();
     set_active_packs_engine_dir(engine_dir);
     let sel = load_active_packs(engine_dir)?;
 
@@ -952,11 +951,50 @@ mod tests {
             "el JSON corrupto debe registrar warning"
         );
 
+        // La seleccion de pack es la entrada de usuario que limpia y relee.
         fs::write(&path, valid_json).unwrap();
-        reload_active_packs(dir_str).unwrap();
+        select_active_pack(dir_str, "worlds", &sel.worlds).unwrap();
         assert!(
             crate::storage::last_blueprint_parse_warning().is_none(),
-            "recargar un JSON valido debe limpiar el aviso previo"
+            "seleccionar el pack corregido debe limpiar el aviso previo"
+        );
+
+        set_active_world_blueprint(None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reload_packs_and_world_keeps_pack_warning_without_engine_ctx() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = temp_engine_dir("packwarn");
+        let dir_str = dir.to_str().unwrap();
+        ensure_default_packs(dir_str).unwrap();
+
+        let sel = load_active_packs(dir_str).unwrap();
+        let path = area_dir(dir_str, "worlds").unwrap().join(&sel.worlds);
+        let valid_json = fs::read_to_string(&path).unwrap();
+
+        fs::write(&path, "{ json roto").unwrap();
+        crate::storage::clear_blueprint_parse_warning();
+
+        // Recarga con engine_dir explicito (servidor detenido): packs + world stores.
+        let raw = crate::runtime::reload_packs_and_world(dir_str);
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(
+            !parsed["warning"].as_str().unwrap_or_default().is_empty(),
+            "el warning del pack debe sobrevivir al reload de world stores: {}",
+            raw
+        );
+
+        fs::write(&path, valid_json).unwrap();
+        let raw2 = crate::runtime::reload_packs_and_world(dir_str);
+        let parsed2: serde_json::Value = serde_json::from_str(&raw2).unwrap();
+        assert!(
+            parsed2["warning"].as_str().unwrap_or_default().is_empty(),
+            "tras corregir el pack el warning debe quedar vacio: {}",
+            raw2
         );
 
         set_active_world_blueprint(None);

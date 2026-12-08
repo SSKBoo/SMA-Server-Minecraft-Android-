@@ -414,8 +414,6 @@ pub(crate) fn frozen_blueprint_for_world(
 
 /// Reconstruye los stores de Overworld/Nether/End en RAM sin reiniciar el proceso (GAP-04).
 pub fn reload_world_stores(world_base: &str) {
-    // B-02: un warning viejo no debe sobrevivir a una recarga del mundo.
-    crate::storage::clear_blueprint_parse_warning();
     let (frozen_bp, world_seed, active_id) = if !world_base.trim().is_empty() {
         let fallback = server_config()
             .lock()
@@ -1038,6 +1036,8 @@ pub fn select_active_world(world_base: &str, world_id: &str) -> String {
     };
     match crate::storage::set_active_world_id(&base, world_id) {
         Ok(id) => {
+            // Entrada de usuario: limpiar avisos previos antes de releer el mundo.
+            crate::storage::clear_blueprint_parse_warning();
             reload_world_stores(&base);
             serde_json::json!({ "ok": true, "active_world_id": id }).to_string()
         }

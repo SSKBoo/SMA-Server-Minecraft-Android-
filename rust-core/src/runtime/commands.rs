@@ -70,6 +70,8 @@ pub fn execute_console_command(cmd: &str) -> String {
     }
     if trimmed.eq_ignore_ascii_case("/reload") {
         if !world_base.trim().is_empty() {
+            // B-02: limpiar una sola vez al inicio; los sub-reloads solo registran sus propios errores.
+            crate::storage::clear_blueprint_parse_warning();
             let cfg = crate::config::ServerConfig::load_or_create(&world_base);
             if let Ok(mut g) = server_config().lock() {
                 *g = cfg;
