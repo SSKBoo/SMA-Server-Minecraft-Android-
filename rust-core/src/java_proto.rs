@@ -105,6 +105,8 @@ pub struct JavaPlayerInfo {
     pub x: f64,
     pub y: f64,
     pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
 }
 
 static JAVA_PLAYERS: OnceLock<Mutex<HashMap<SocketAddr, JavaPlayerInfo>>> = OnceLock::new();
@@ -747,21 +749,48 @@ pub fn build_add_player_entity_packet(
     y: f64,
     z: f64,
 ) -> Vec<u8> {
+    build_add_player_entity_packet_rot(entity_id, uuid, x, y, z, 0.0, 0.0, 0.0)
+}
+
+/// `AddEntity (0x01)` 1.21.4 con rotacion real (angulos i8 en pasos 256/360).
+#[allow(clippy::too_many_arguments)]
+pub fn build_add_player_entity_packet_rot(
+    entity_id: i32,
+    uuid: &[u8; 16],
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+    head_yaw: f32,
+) -> Vec<u8> {
     let mut p = Vec::with_capacity(64);
     write_varint(entity_id, &mut p);
     p.extend_from_slice(uuid);
-    write_varint(148, &mut p); // minecraft:player
+    write_varint(148, &mut p); // minecraft:player en 1.21.4
     p.extend_from_slice(&x.to_be_bytes());
     p.extend_from_slice(&y.to_be_bytes());
     p.extend_from_slice(&z.to_be_bytes());
-    p.push(0);
-    p.push(0);
-    p.push(0);
-    write_varint(0, &mut p);
+    p.push(java_angle(pitch));
+    p.push(java_angle(yaw));
+    p.push(java_angle(head_yaw));
+    write_varint(0, &mut p); // object data
     p.extend_from_slice(&0i16.to_be_bytes());
     p.extend_from_slice(&0i16.to_be_bytes());
     p.extend_from_slice(&0i16.to_be_bytes());
     encode_packet(0x01, &p)
+}
+
+/// Convierte grados a angulo i8 de Minecraft (pasos de 256/360).
+fn java_angle(degrees: f32) -> u8 {
+    let normalized = if degrees.is_finite() {
+        degrees.rem_euclid(360.0)
+    } else {
+        0.0
+    };
+    // Los angulos de Minecraft son i8 con wrap; el cast directo saturaria 128->127.
+    let steps = (normalized * 256.0 / 360.0).round() as i32;
+    (steps & 0xFF) as u8
 }
 
 pub fn build_teleport_entity_packet(
@@ -772,7 +801,20 @@ pub fn build_teleport_entity_packet(
     yaw: f32,
     pitch: f32,
 ) -> Vec<u8> {
-    let mut p = Vec::with_capacity(68);
+    build_teleport_entity_packet_ex(entity_id, x, y, z, yaw, pitch, true)
+}
+
+/// `EntityTeleport (0x77)` 1.21.4: posicion + delta + rotacion + flags(u32) + on_ground.
+pub fn build_teleport_entity_packet_ex(
+    entity_id: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+    on_ground: bool,
+) -> Vec<u8> {
+    let mut p = Vec::with_capacity(72);
     write_varint(entity_id, &mut p);
     p.extend_from_slice(&x.to_be_bytes());
     p.extend_from_slice(&y.to_be_bytes());
@@ -782,8 +824,25 @@ pub fn build_teleport_entity_packet(
     p.extend_from_slice(&0.0f64.to_be_bytes());
     p.extend_from_slice(&yaw.to_be_bytes());
     p.extend_from_slice(&pitch.to_be_bytes());
-    p.push(1);
-    encode_packet(0x20, &p)
+    p.extend_from_slice(&0u32.to_be_bytes()); // flags: todos absolutos
+    p.push(u8::from(on_ground));
+    encode_packet(0x77, &p)
+}
+
+/// `SetHeadRotation (0x4d)` 1.21.4: entity_id + head_yaw (i8 angle).
+pub fn build_set_head_rotation_packet(entity_id: i32, head_yaw: f32) -> Vec<u8> {
+    let mut p = Vec::with_capacity(8);
+    write_varint(entity_id, &mut p);
+    p.push(java_angle(head_yaw));
+    encode_packet(0x4d, &p)
+}
+
+/// `PlayerInfoRemove (0x3f)` 1.21.4: array de UUIDs.
+pub fn build_player_info_remove_packet(uuid: &[u8; 16]) -> Vec<u8> {
+    let mut p = Vec::with_capacity(20);
+    write_varint(1, &mut p);
+    p.extend_from_slice(uuid);
+    encode_packet(0x3f, &p)
 }
 
 pub fn build_remove_entities_packet(entity_id: i32) -> Vec<u8> {
@@ -875,6 +934,32 @@ fn java_block_is_replaceable(bedrock_id: u32) -> bool {
         || bedrock_id == short_grass
         || bedrock_id == tallgrass
         || bedrock_id == snow_layer
+}
+
+/// Nivel OP del jugador Java segun ops.json del mundo activo.
+fn java_command_level(username: &str) -> u8 {
+    let base = crate::runtime::current_world_base();
+    let ops = crate::config::OpList::load(&base);
+    ops.entries()
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(username))
+        .map(|(_, level)| *level)
+        .unwrap_or(0)
+}
+
+fn dispatch_java_command(cmd: &str, username: &str) -> String {
+    let required = crate::config::required_op_level_for_command(cmd);
+    if required > 0 {
+        let level = java_command_level(username);
+        if level < required {
+            let head = cmd.split_whitespace().next().unwrap_or(cmd);
+            return format!(
+                "No tienes permisos (nivel {} requerido) para {}.",
+                required, head
+            );
+        }
+    }
+    crate::runtime::execute_console_command(cmd)
 }
 
 fn java_block_in_reach(px: f64, py: f64, pz: f64, x: i32, y: i32, z: i32) -> bool {
@@ -1000,6 +1085,8 @@ pub async fn handle_java_connection(
     let mut pending_set: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
     let mut selected_hotbar_slot: u8 = 0;
     let mut player_pos: (f64, f64, f64) = (0.0, 64.0, 0.0);
+    let mut player_yaw: f32 = 0.0;
+    let mut player_pitch: f32 = 0.0;
 
     'conn: loop {
         if state == JavaConnState::Play {
@@ -1021,39 +1108,102 @@ pub async fn handle_java_connection(
                             );
                         }
                     }
+                    0x05 | 0x06 => {
+                        // ChatCommand / ChatCommandSigned: el comando es el primer string.
+                        if let Ok(raw_cmd) = read_string(&payload, &mut pos, 256) {
+                            let trimmed = raw_cmd.trim();
+                            if !trimmed.is_empty() {
+                                let cmd = if trimmed.starts_with('/') {
+                                    trimmed.to_string()
+                                } else {
+                                    format!("/{}", trimmed)
+                                };
+                                let reply = std::panic::catch_unwind(|| {
+                                    dispatch_java_command(&cmd, &username)
+                                })
+                                .unwrap_or_else(|_| {
+                                    "Error interno ejecutando el comando.".to_string()
+                                });
+                                for line in reply.lines() {
+                                    let _ =
+                                        write_half.write_all(&build_system_chat_packet(line)).await;
+                                }
+                            }
+                        }
+                    }
                     0x1a => {
                         let _ = read_i64_be(&payload, &mut pos);
                     }
-                    0x1c | 0x1d => {
-                        if let (Ok(x), Ok(y), Ok(z)) = (
-                            read_f64_be(&payload, &mut pos),
-                            read_f64_be(&payload, &mut pos),
-                            read_f64_be(&payload, &mut pos),
-                        ) {
-                            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-                                break 'conn;
+                    0x1c..=0x1e => {
+                        let mut new_pos = player_pos;
+                        let mut new_yaw = player_yaw;
+                        let mut new_pitch = player_pitch;
+                        let mut valid = true;
+                        if pkt_id == 0x1e {
+                            match (
+                                read_f32_be(&payload, &mut pos),
+                                read_f32_be(&payload, &mut pos),
+                            ) {
+                                (Ok(yaw), Ok(pitch)) if yaw.is_finite() && pitch.is_finite() => {
+                                    new_yaw = yaw;
+                                    new_pitch = pitch;
+                                }
+                                _ => valid = false,
                             }
-                            player_pos = (x, y, z);
+                        } else {
+                            match (
+                                read_f64_be(&payload, &mut pos),
+                                read_f64_be(&payload, &mut pos),
+                                read_f64_be(&payload, &mut pos),
+                            ) {
+                                (Ok(x), Ok(y), Ok(z))
+                                    if x.is_finite() && y.is_finite() && z.is_finite() =>
+                                {
+                                    new_pos = (x, y, z);
+                                }
+                                _ => valid = false,
+                            }
+                            if valid && pkt_id == 0x1d {
+                                match (
+                                    read_f32_be(&payload, &mut pos),
+                                    read_f32_be(&payload, &mut pos),
+                                ) {
+                                    (Ok(yaw), Ok(pitch))
+                                        if yaw.is_finite() && pitch.is_finite() =>
+                                    {
+                                        new_yaw = yaw;
+                                        new_pitch = pitch;
+                                    }
+                                    _ => valid = false,
+                                }
+                            }
+                        }
+                        if valid {
+                            player_pos = new_pos;
+                            player_yaw = new_yaw;
+                            player_pitch = new_pitch;
                             if let Ok(mut map) = java_players().lock() {
                                 if let Some(p) = map.get_mut(&peer_addr) {
-                                    p.x = x;
-                                    p.y = y;
-                                    p.z = z;
+                                    p.x = new_pos.0;
+                                    p.y = new_pos.1;
+                                    p.z = new_pos.2;
+                                    p.yaw = new_yaw;
+                                    p.pitch = new_pitch;
                                 }
                             }
                             crate::bridge::cross_play_bus().publish(
                                 crate::bridge::UnifiedEvent::PlayerMove {
                                     entity_id: entity_id_u64,
-                                    x,
-                                    y,
-                                    z,
-                                    yaw: 0.0,
-                                    pitch: 0.0,
+                                    x: new_pos.0,
+                                    y: new_pos.1,
+                                    z: new_pos.2,
+                                    yaw: new_yaw,
+                                    pitch: new_pitch,
                                     edition: crate::bridge::ClientEdition::Java,
                                 },
                             );
-                            let new_cx = (x.floor() as i32).div_euclid(16);
-                            let new_cz = (z.floor() as i32).div_euclid(16);
+                            let new_cx = (new_pos.0.floor() as i32).div_euclid(16);
+                            let new_cz = (new_pos.2.floor() as i32).div_euclid(16);
                             if new_cx != center_cx || new_cz != center_cz {
                                 center_cx = new_cx;
                                 center_cz = new_cz;
@@ -1337,9 +1487,11 @@ pub async fn handle_java_connection(
                             }
                             crate::bridge::UnifiedEvent::PlayerMove { entity_id: eid, x, y, z, yaw, pitch, .. } if eid != entity_id_u64 => {
                                 let _ = write_half.write_all(&build_teleport_entity_packet(eid as i32, x, y, z, yaw, pitch)).await;
+                                let _ = write_half.write_all(&build_set_head_rotation_packet(eid as i32, yaw)).await;
                             }
-                            crate::bridge::UnifiedEvent::PlayerLeave { entity_id: eid, .. } if eid != entity_id_u64 => {
+                            crate::bridge::UnifiedEvent::PlayerLeave { entity_id: eid, uuid: leaver, .. } if eid != entity_id_u64 => {
                                 let _ = write_half.write_all(&build_remove_entities_packet(eid as i32)).await;
+                                let _ = write_half.write_all(&build_player_info_remove_packet(&leaver)).await;
                             }
                             _ => {}
                         }
@@ -1594,6 +1746,8 @@ pub async fn handle_java_connection(
                                 x: 0.0,
                                 y: f64::from(spawn_y),
                                 z: 0.0,
+                                yaw: 0.0,
+                                pitch: 0.0,
                             },
                         );
                     }
@@ -2539,5 +2693,261 @@ mod tests {
             9,
             "los 9 slots deben ser estados distintos: {states:?}"
         );
+    }
+
+    fn parse_system_chat(payload: &[u8]) -> Option<String> {
+        if payload.first().copied() != Some(0x08) || payload.len() < 3 {
+            return None;
+        }
+        let len = u16::from_be_bytes([payload[1], payload[2]]) as usize;
+        String::from_utf8(payload.get(3..3 + len)?.to_vec()).ok()
+    }
+
+    async fn wait_player_move(
+        rx: &mut tokio::sync::broadcast::Receiver<crate::bridge::UnifiedEvent>,
+        yaw: f32,
+        pitch: f32,
+    ) -> bool {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            let Ok(Ok(ev)) =
+                tokio::time::timeout(std::time::Duration::from_millis(500), rx.recv()).await
+            else {
+                continue;
+            };
+            if let crate::bridge::UnifiedEvent::PlayerMove {
+                yaw: got_yaw,
+                pitch: got_pitch,
+                edition: crate::bridge::ClientEdition::Java,
+                ..
+            } = ev
+            {
+                if (got_yaw - yaw).abs() < 0.01 && (got_pitch - pitch).abs() < 0.01 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn java_entity_packets_match_1_21_4_wire_layout() {
+        let uuid = [0xABu8; 16];
+        let add = build_add_player_entity_packet_rot(42, &uuid, 1.5, 64.0, -2.5, 90.0, 45.0, 90.0);
+        let mut p = 0usize;
+        let len = read_varint(&add, &mut p).unwrap() as usize;
+        assert_eq!(len, add.len() - p);
+        assert_eq!(read_varint(&add, &mut p).unwrap(), 0x01);
+        assert_eq!(read_varint(&add, &mut p).unwrap(), 42);
+        assert_eq!(&add[p..p + 16], &uuid);
+        p += 16;
+        assert_eq!(read_varint(&add, &mut p).unwrap(), 148);
+        assert_eq!(read_f64_be(&add, &mut p).unwrap(), 1.5);
+        assert_eq!(read_f64_be(&add, &mut p).unwrap(), 64.0);
+        assert_eq!(read_f64_be(&add, &mut p).unwrap(), -2.5);
+        assert_eq!(add[p] as i8, 32); // pitch 45
+        p += 1;
+        assert_eq!(add[p] as i8, 64); // yaw 90
+        p += 1;
+        assert_eq!(add[p] as i8, 64); // head yaw 90
+        p += 1;
+        assert_eq!(read_varint(&add, &mut p).unwrap(), 0);
+        assert_eq!(&add[p..p + 6], &[0u8; 6]);
+        p += 6;
+        assert_eq!(p, add.len());
+
+        let tp = build_teleport_entity_packet_ex(9, 1.0, 2.0, 3.0, 90.0, -45.0, true);
+        let mut p = 0usize;
+        let len = read_varint(&tp, &mut p).unwrap() as usize;
+        assert_eq!(len, tp.len() - p);
+        assert_eq!(read_varint(&tp, &mut p).unwrap(), 0x77);
+        assert_eq!(read_varint(&tp, &mut p).unwrap(), 9);
+        assert_eq!(read_f64_be(&tp, &mut p).unwrap(), 1.0);
+        assert_eq!(read_f64_be(&tp, &mut p).unwrap(), 2.0);
+        assert_eq!(read_f64_be(&tp, &mut p).unwrap(), 3.0);
+        assert_eq!(read_f64_be(&tp, &mut p).unwrap(), 0.0);
+        assert_eq!(read_f64_be(&tp, &mut p).unwrap(), 0.0);
+        assert_eq!(read_f64_be(&tp, &mut p).unwrap(), 0.0);
+        assert_eq!(read_f32_be(&tp, &mut p).unwrap(), 90.0);
+        assert_eq!(read_f32_be(&tp, &mut p).unwrap(), -45.0);
+        let flags = u32::from_be_bytes(tp[p..p + 4].try_into().unwrap());
+        assert_eq!(flags, 0);
+        p += 4;
+        assert_eq!(tp[p], 1);
+        p += 1;
+        assert_eq!(p, tp.len());
+
+        let head = build_set_head_rotation_packet(9, 180.0);
+        let mut p = 0usize;
+        let len = read_varint(&head, &mut p).unwrap() as usize;
+        assert_eq!(len, head.len() - p);
+        assert_eq!(read_varint(&head, &mut p).unwrap(), 0x4d);
+        assert_eq!(read_varint(&head, &mut p).unwrap(), 9);
+        assert_eq!(head[p] as i8, -128);
+
+        let remove = build_player_info_remove_packet(&uuid);
+        let mut p = 0usize;
+        let len = read_varint(&remove, &mut p).unwrap() as usize;
+        assert_eq!(len, remove.len() - p);
+        assert_eq!(read_varint(&remove, &mut p).unwrap(), 0x3f);
+        assert_eq!(read_varint(&remove, &mut p).unwrap(), 1);
+        assert_eq!(&remove[p..p + 16], &uuid);
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn java_move_pos_rot_and_rot_publish_real_yaw_pitch() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            if let Ok((sock, peer)) = listener.accept().await {
+                handle_java_connection(sock, peer, "RotTest".into(), 10, 2).await;
+            }
+        });
+        let c = join_java_play(addr).await;
+        let mut rx = crate::bridge::cross_play_bus().subscribe();
+        // Drenar chunks del servidor para que su write_all no bloquee el read loop.
+        let (mut rh, mut wh) = c.into_split();
+        let drain = tokio::spawn(async move { while read_packet(&mut rh).await.is_ok() {} });
+
+        let mut mv = Vec::new();
+        mv.extend_from_slice(&10.0f64.to_be_bytes());
+        mv.extend_from_slice(&64.0f64.to_be_bytes());
+        mv.extend_from_slice(&5.0f64.to_be_bytes());
+        mv.extend_from_slice(&90.0f32.to_be_bytes());
+        mv.extend_from_slice(&45.0f32.to_be_bytes());
+        mv.push(1);
+        wh.write_all(&encode_packet(0x1d, &mv)).await.unwrap();
+        assert!(
+            wait_player_move(&mut rx, 90.0, 45.0).await,
+            "0x1d no propago yaw/pitch reales"
+        );
+
+        let mut rot = Vec::new();
+        rot.extend_from_slice(&180.0f32.to_be_bytes());
+        rot.extend_from_slice(&(-10.0f32).to_be_bytes());
+        rot.push(1);
+        wh.write_all(&encode_packet(0x1e, &rot)).await.unwrap();
+        assert!(
+            wait_player_move(&mut rx, 180.0, -10.0).await,
+            "0x1e no propago la nueva rotacion"
+        );
+        drop(wh);
+        drain.abort();
+        let _ = srv.await;
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn java_chat_command_executes_and_replies_via_system_chat() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous_seed = crate::runtime::server_config()
+            .lock()
+            .map(|c| c.level_seed)
+            .unwrap_or(12345);
+        if let Ok(mut cfg) = crate::runtime::server_config().lock() {
+            cfg.level_seed = 424242;
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            if let Ok((sock, peer)) = listener.accept().await {
+                handle_java_connection(sock, peer, "CmdTest".into(), 10, 2).await;
+            }
+        });
+        let mut c = join_java_play(addr).await;
+
+        let mut help = Vec::new();
+        write_string("/help", &mut help);
+        c.write_all(&encode_packet(0x05, &help)).await.unwrap();
+        let mut seed = Vec::new();
+        write_string("seed", &mut seed); // sin slash: debe normalizarse
+        c.write_all(&encode_packet(0x06, &seed)).await.unwrap();
+
+        let mut saw_help = false;
+        let mut saw_seed = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while (!saw_help || !saw_seed) && tokio::time::Instant::now() < deadline {
+            let Ok(Ok((id, payload))) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), read_packet(&mut c)).await
+            else {
+                break;
+            };
+            if id == 0x73 {
+                if let Some(text) = parse_system_chat(&payload) {
+                    if text.contains("/reload") {
+                        saw_help = true;
+                    }
+                    if text.contains("424242") {
+                        saw_seed = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_help, "no llego SystemChat con la respuesta de /help");
+        assert!(saw_seed, "no llego SystemChat con la semilla de /seed");
+        if let Ok(mut cfg) = crate::runtime::server_config().lock() {
+            cfg.level_seed = previous_seed;
+        }
+        drop(c);
+        let _ = srv.await;
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn java_player_leave_emits_remove_entities_and_player_info_remove() {
+        let _guard = crate::runtime::tests::GLOBAL_WORLD_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            if let Ok((sock, peer)) = listener.accept().await {
+                handle_java_connection(sock, peer, "LeaveTest".into(), 10, 2).await;
+            }
+        });
+        let mut c = join_java_play(addr).await;
+
+        let leaver_uuid = [0x5Au8; 16];
+        crate::bridge::cross_play_bus().publish(crate::bridge::UnifiedEvent::PlayerLeave {
+            entity_id: 777,
+            uuid: leaver_uuid,
+            edition: crate::bridge::ClientEdition::Bedrock,
+        });
+
+        let mut saw_remove_entity = false;
+        let mut saw_info_remove = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while (!saw_remove_entity || !saw_info_remove) && tokio::time::Instant::now() < deadline {
+            let Ok(Ok((id, payload))) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), read_packet(&mut c)).await
+            else {
+                break;
+            };
+            if id == 0x47 {
+                let mut p = 0;
+                if read_varint(&payload, &mut p).ok() == Some(1)
+                    && read_varint(&payload, &mut p).ok() == Some(777)
+                {
+                    saw_remove_entity = true;
+                }
+            } else if id == 0x3f {
+                let mut p = 0;
+                if read_varint(&payload, &mut p).ok() == Some(1)
+                    && payload.get(p..p + 16) == Some(&leaver_uuid[..])
+                {
+                    saw_info_remove = true;
+                }
+            }
+        }
+        assert!(saw_remove_entity, "falto RemoveEntities (0x47)");
+        assert!(saw_info_remove, "falto PlayerInfoRemove (0x3f)");
+        drop(c);
+        let _ = srv.await;
     }
 }
